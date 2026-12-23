@@ -5,31 +5,10 @@ mod common;
 use std::path::Path;
 
 use cairn_repo::{
-    ChangeKind, CommitDetails, GraphOptions, History, Intent, LineStats, Oid, RefName, SearchQuery,
+    ChangeKind, CommitDetails, GraphOptions, Intent, LineStats, Oid, RefName, SearchQuery,
     SearchResults, Snapshot,
 };
-use common::{Harness, Seen, git, open, small_fixture_clone, write_commit_graph};
-
-/// The newest whole graph of `repo` that `wanted` accepts.
-fn graph(seen: &mut Seen, harness: &Harness, wanted: impl Fn(&History) -> bool) -> History {
-    let find = |seen: &Seen| {
-        seen.all.iter().rev().find_map(|s| match s {
-            Snapshot::Graph(graph) => {
-                let history = graph.result.as_ref().expect("the walk succeeds");
-                (history.complete && wanted(history)).then(|| history.clone())
-            }
-            _ => None,
-        })
-    };
-    seen.until(harness, |seen| find(seen).is_some());
-    find(seen).unwrap()
-}
-
-fn ids(history: &History) -> Vec<String> {
-    (1..history.layout.len())
-        .map(|row| history.layout.id(row).to_string())
-        .collect()
-}
+use common::{Harness, Seen, git, graph, ids, open, small_fixture_clone, write_commit_graph};
 
 /// What git lists from these tips, in the graph's order.
 fn rev_list(repo: &Path, tips: &[&str]) -> Vec<String> {

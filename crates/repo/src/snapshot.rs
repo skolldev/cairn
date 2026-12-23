@@ -1,19 +1,20 @@
 //! What the Repo service publishes for the UI to show.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cairn_graph::Layout;
 
 use crate::Intent;
+use crate::Submodule;
 use crate::SwitchTarget;
 use crate::network::{self, PushRejection};
-use crate::writes::branches;
+use crate::writes::{branches, worktrees};
 use crate::{
-    AuthFailure, CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions,
-    LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState, ResetMode,
-    SearchQuery, TokensSnapshot, switch, writes,
+    AuthFailure, Blame, CommitDetails, CommitSummary, Compared, DiffRequest, FileChange, FileDiff,
+    FileHistory, GraphOptions, HeadMove, LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs,
+    RepoPath, RepoState, ResetMode, SearchQuery, TokensSnapshot, Undo, UndoStep, switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -39,6 +40,8 @@ pub enum Snapshot {
     Unstaged(Arc<ChangesSnapshot>),
     /// Files in the worktree that git doesn't track and doesn't ignore.
     Untracked(Arc<UntrackedSnapshot>),
+    /// The files in the directories [`Intent::ShowUntrackedIn`] named.
+    UntrackedIn(Arc<UntrackedInSnapshot>),
     /// Ahead/behind counts of the branches [`Intent::ShowCounts`] named. Unlike the other
     /// Slots, one generation can publish more than once, each time with more counted: a
     /// later one of the same generation replaces an earlier one.
@@ -59,6 +62,17 @@ pub enum Snapshot {
     Search(Arc<SearchSnapshot>),
     /// The accounts Cairn has a token for: the answer to [`Intent::ShowTokens`].
     Tokens(Arc<TokensSnapshot>),
+    /// What moved HEAD lately, newest first: the answer to [`Intent::ShowHeadMoves`].
+    HeadMoves(Arc<HeadMovesSnapshot>),
+    /// The submodules, by path: the answer to [`Intent::ShowSubmodules`].
+    Submodules(Arc<SubmodulesSnapshot>),
+    /// The history [`Intent::ShowFileHistory`] asked for, published as it is found, as the graph
+    /// is.
+    FileHistory(Arc<FileHistorySnapshot>),
+    /// The blame [`Intent::ShowBlame`] asked for, published as it is found too.
+    Blame(Arc<BlameSnapshot>),
+    /// The files [`Intent::ShowComparison`] asked about.
+    Comparison(Arc<ComparisonSnapshot>),
     /// Where one Job stands: queued, running with its output so far, or done.
     Job(Arc<JobSnapshot>),
     /// A Quit or a Force quit has finished: exit the process. Published once, and after the
@@ -109,6 +123,11 @@ pub enum JobKind {
         /// Without any username or password.
         url: String,
     },
+    /// `git submodule update --init` of these, or of all when there are none here.
+    UpdateSubmodules {
+        paths: Vec<RepoPath>,
+        recursive: bool,
+    },
     Init {
         path: PathBuf,
     },
@@ -130,6 +149,7 @@ impl JobKind {
             | JobKind::Push(_)
             | JobKind::PullFetch
             | JobKind::Clone { .. }
+            | JobKind::UpdateSubmodules { .. }
             | JobKind::AddToken { .. } => false,
         }
     }
@@ -170,6 +190,7 @@ pub struct JobSnapshot {
     pub follows: Option<JobId>,
     /// Nobody asked for it now: a fetch that [`Intent::AutoFetch`] started, which needn't be shown.
     pub automatic: bool,
+    pub(crate) undo: Option<Undo>,
 }
 
 impl JobSnapshot {
@@ -192,6 +213,7 @@ impl JobSnapshot {
                 name: name.clone(),
                 at: at.clone(),
             },
+            JobKind::Write(LocalWrite::Undo(UndoStep::SwitchBack { to, .. })) => to.clone(),
             _ => return None,
         };
         let refusal = switch::refusal(error)?;
@@ -230,6 +252,22 @@ impl JobSnapshot {
         network::remote_links(&self.output)
     }
 
+    /// Takes back what this Job did, if it succeeded and that can be done without losing anything:
+    /// a commit, an amend, a merge, a rebase, a reset, a switch, a deleted branch or tag, a dropped
+    /// stash, a discard. An undo that moved HEAD offers to go forward again.
+    ///
+    /// An offer stands until something else happens, so it is the newest Job's to make. Taken
+    /// later, its Job fails if the repository has moved on, and changes nothing.
+    pub fn undo(&self) -> Option<Undo> {
+        let discarded = || {
+            Some(Undo {
+                what: "Bring back what was discarded".to_owned(),
+                intent: self.restore_discarded()?,
+            })
+        };
+        self.undo.clone().or_else(discarded)
+    }
+
     /// Undoes what this Job discarded, if it has ended and kept a copy. For a hard reset, only the
     /// untracked files it replaced.
     pub fn restore_discarded(&self) -> Option<Intent> {
@@ -252,6 +290,18 @@ impl JobSnapshot {
         }
         let copy = writes::kept(&self.output)?;
         Some(Intent::Write(LocalWrite::RestoreDiscarded(copy)))
+    }
+
+    /// The worktree git refused to remove only because it has changed or untracked files. Removing
+    /// it with `force` loses them, so offer that behind a confirmation.
+    pub fn dirty_worktree(&self) -> Option<&Path> {
+        match (&self.kind, &self.state) {
+            (
+                JobKind::Write(LocalWrite::RemoveWorktree { path, force: false }),
+                JobState::Done(Err(error)),
+            ) => worktrees::is_dirty(error).then_some(path),
+            _ => None,
+        }
     }
 
     /// The branch git refused to delete only because it isn't merged. Deleting it with `force`
@@ -286,6 +336,8 @@ pub type ChangesSnapshot = SlotSnapshot<Vec<FileChange>>;
 /// Untracked paths, sorted. A directory whose contents are all untracked is one entry
 /// ending in `/`, as `git status` shows it, unless `status.showUntrackedFiles=all`.
 pub type UntrackedSnapshot = SlotSnapshot<Vec<RepoPath>>;
+/// One answer for each directory asked for, in the same order.
+pub type UntrackedInSnapshot = SlotSnapshot<Vec<UntrackedDirectory>>;
 /// Ahead/behind counts against each branch's upstream.
 pub type CountsSnapshot = SlotSnapshot<Counts>;
 pub type GraphSnapshot = SlotSnapshot<History>;
@@ -294,7 +346,25 @@ pub type CommitsSnapshot = SlotSnapshot<Vec<CommitSummary>>;
 pub type CommitSnapshot = SlotSnapshot<CommitDetails>;
 pub type DiffSnapshot = SlotSnapshot<DiffAnswer>;
 pub type StateSnapshot = SlotSnapshot<RepoState>;
+pub type HeadMovesSnapshot = SlotSnapshot<Vec<HeadMove>>;
+pub type SubmodulesSnapshot = SlotSnapshot<Vec<Submodule>>;
 pub type SearchSnapshot = SlotSnapshot<SearchResults>;
+pub type FileHistorySnapshot = SlotSnapshot<FileHistory>;
+pub type BlameSnapshot = SlotSnapshot<Blame>;
+pub type ComparisonSnapshot = SlotSnapshot<Compared>;
+
+/// The untracked files in one directory, which the Untracked list shows as a single `dir/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UntrackedDirectory {
+    /// As it was asked for.
+    pub path: RepoPath,
+    /// Every file in it and below it, sorted. A repository in there is one entry ending in `/`.
+    pub files: Vec<RepoPath>,
+    /// There are more, which aren't listed.
+    pub more: bool,
+    /// It is a git repository of its own, so its files are not this one's to stage.
+    pub is_repository: bool,
+}
 
 /// The history the graph shows. Row 0 is the working tree (ADR 0012), whose id is all zeros.
 #[derive(Clone, Debug)]

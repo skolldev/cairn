@@ -21,13 +21,14 @@ mod excludes;
 mod history;
 mod index;
 mod refs;
+mod submodules;
 mod untracked;
-mod walk;
 
 pub use discover::repository_around;
 pub use excludes::Excludes;
 pub use history::WalkOptions;
 pub use index::{Index, IndexChanges};
+pub use submodules::ModuleConfig;
 
 use std::fmt;
 use std::ops::ControlFlow;
@@ -95,9 +96,24 @@ impl Repo {
         config::value(&self.0.to_thread_local(), key)
     }
 
+    /// Whether this key is set to true.
+    pub fn config_is_true(&self, key: &str) -> bool {
+        config::is_true(&self.0.to_thread_local(), key)
+    }
+
+    /// The path at this key, such as `commit.template`, with a `~` in it resolved.
+    pub fn config_path(&self, key: &str) -> Option<PathBuf> {
+        config::path(&self.0.to_thread_local(), key)
+    }
+
     /// Each remote with a URL, by name, and the first URL it has, which git fetches from.
     pub fn remotes(&self) -> Vec<(String, String)> {
         config::remotes(&self.0.to_thread_local())
+    }
+
+    /// The submodules `.gitmodules` in the worktree names, or the index's when it isn't there.
+    pub fn submodules(&self) -> Result<Vec<ModuleConfig>, ReadError> {
+        submodules::read(&self.0.to_thread_local())
     }
 
     /// Every ref Cairn shows: local and remote branches, tags, stashes and HEAD.
@@ -126,6 +142,25 @@ impl Repo {
         untracked::read(&self.0.to_thread_local(), index, interrupt)
     }
 
+    /// The untracked, unignored files in the directory `dir` one by one, sorted, whatever
+    /// `status.showUntrackedFiles` says, and whether there are more than the `most` given. `None`
+    /// when `dir` is a repository of its own.
+    pub fn untracked_files_in(
+        &self,
+        dir: &RepoPath,
+        most: usize,
+        interrupt: &AtomicBool,
+    ) -> Result<Option<(Vec<RepoPath>, bool)>, ReadError> {
+        let index = self.index()?;
+        untracked::read_in(
+            &self.0.to_thread_local(),
+            &index,
+            dir.as_bytes(),
+            most,
+            interrupt,
+        )
+    }
+
     /// [`untracked_in`](Self::untracked_in) again after the worktree changed only at
     /// `changed`, relative paths with `/` separators, starting from `last`, the list it gave
     /// against the index `before`. `changed` must include every path tracked in only one of
@@ -149,17 +184,9 @@ impl Repo {
         )
     }
 
-    /// Whether [`walk`](Self::walk) can use a commit-graph, as git would. Only then does gix
-    /// walk history: without one, `git rev-list` is the engine that passed (#13).
+    /// Whether there is a commit-graph, and git would use it here too.
     pub fn has_commit_graph(&self) -> Result<bool, ReadError> {
-        walk::has_commit_graph(&self.0.to_thread_local())
-    }
-
-    /// History from all refs and HEAD, in the order of `git rev-list --topo-order
-    /// --date-order --all`, except that commits of equal date may swap places. Setting
-    /// `interrupt` ends the walk early with an error.
-    pub fn walk(&self, interrupt: &AtomicBool) -> Result<Vec<Oid>, ReadError> {
-        walk::read(&self.0.to_thread_local(), interrupt)
+        history::has_commit_graph(&self.0.to_thread_local())
     }
 
     /// The commits `options` reaches, each with its parents, as raw id bytes and in the order
@@ -234,5 +261,11 @@ impl Repo {
     /// with line endings converted and clean filters run, as config and `.gitattributes` say.
     pub fn as_stored(&self, path: &RepoPath, content: &[u8]) -> Result<Vec<u8>, ReadError> {
         content::as_stored(&self.0.to_thread_local(), path, content)
+    }
+
+    /// The mode of what `commit` has at `path`, such as `0o100644`, or `None` if it has nothing
+    /// there. A directory counts.
+    pub fn mode_at(&self, commit: &Oid, path: &RepoPath) -> Result<Option<u32>, ReadError> {
+        content::mode_at(&self.0.to_thread_local(), commit, path)
     }
 }

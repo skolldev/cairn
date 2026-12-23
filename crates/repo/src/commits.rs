@@ -59,18 +59,27 @@ pub(crate) fn details(path: &Path, job: &JobContext, id: &Oid) -> Result<CommitD
 
 /// The files a commit changed against its first parent, or against nothing without one.
 fn files(path: &Path, stop: &Stop, id: &Oid) -> Result<Vec<CommitFile>, String> {
-    let args = [
+    let args = ["--root", "--no-commit-id", "--diff-merges=first-parent"];
+    changed_files(path, stop, &args, &[id])
+}
+
+/// The files `git diff-tree <args> <ids>` lists, with renames detected and lines counted. Sorted
+/// by path.
+pub(crate) fn changed_files(
+    path: &Path,
+    stop: &Stop,
+    args: &[&str],
+    ids: &[&Oid],
+) -> Result<Vec<CommitFile>, String> {
+    let list = [
         "diff-tree",
         "-r",
         "-z",
-        "--root",
-        "--no-commit-id",
-        "--diff-merges=first-parent",
         "--find-renames",
         "--raw",
         "--numstat",
     ];
-    let out = git(path, stop, &args, &[id])?;
+    let out = git(path, stop, &[&list[..], args].concat(), ids)?;
     let mut records = out.records().peekable();
     let changes = status::parse_raw(&mut records)?;
     let counts: Vec<&[u8]> = records.collect();
@@ -163,29 +172,33 @@ fn summaries_from_git(path: &Path, stop: &Stop, ids: &[Oid]) -> Result<Vec<Commi
         "--ignore-missing",
         "-z",
         "--date=raw",
-        "--format=%H%n%P%n%an%n%ae%n%ad%n%cn%n%ce%n%cd%n%s",
+        "--encoding=UTF-8",
+        SUMMARY_FORMAT,
     ];
     let out = git(path, stop, &args, &ids)?;
-    out.records()
-        .map(|record| {
-            let text = String::from_utf8_lossy(record);
-            let fields: Vec<&str> = text.splitn(9, '\n').collect();
-            let [id, parents, an, ae, ad, cn, ce, cd, subject] = fields[..] else {
-                return Err(format!("unexpected git log output: {text:?}"));
-            };
-            Ok(CommitSummary {
-                id: Oid::from_hex(id),
-                parents: parents.split_whitespace().map(Oid::from_hex).collect(),
-                author: signature(an, ae, ad),
-                committer: signature(cn, ce, cd),
-                subject: subject.to_owned(),
-            })
-        })
-        .collect()
+    out.records().map(parse_summary).collect()
+}
+
+/// What `git log`, with `--date=raw` too, prints for [`parse_summary`].
+pub(crate) const SUMMARY_FORMAT: &str = "--format=%H%n%P%n%an%n%ae%n%ad%n%cn%n%ce%n%cd%n%s";
+
+pub(crate) fn parse_summary(record: &[u8]) -> Result<CommitSummary, String> {
+    let text = String::from_utf8_lossy(record);
+    let fields: Vec<&str> = text.splitn(9, '\n').collect();
+    let [id, parents, an, ae, ad, cn, ce, cd, subject] = fields[..] else {
+        return Err(format!("unexpected git log output: {text:?}"));
+    };
+    Ok(CommitSummary {
+        id: Oid::from_hex(id),
+        parents: parents.split_whitespace().map(Oid::from_hex).collect(),
+        author: signature(an, ae, ad),
+        committer: signature(cn, ce, cd),
+        subject: subject.to_owned(),
+    })
 }
 
 /// A name, an email and a raw git date, such as `1700000000 +0130`.
-fn signature(name: &str, email: &str, date: &str) -> Signature {
+pub(crate) fn signature(name: &str, email: &str, date: &str) -> Signature {
     let (time, zone) = date.split_once(' ').unwrap_or((date, ""));
     let zone: i32 = zone.parse().unwrap_or_default();
     Signature {

@@ -109,6 +109,45 @@ pub(crate) fn os(bytes: Vec<u8>) -> Option<std::ffi::OsString> {
     }
 }
 
+/// The arguments that make `diff-files` answer for submodules as `git status` does, which counts
+/// untracked files in one as a change unless told to list none. `diff-files` neither does that nor
+/// reads `diff.ignoreSubmodules`. An option decides for every submodule, over its own `ignore`
+/// setting. So where one has that set, the others are given one: before the subcommand, where the
+/// option comes after it.
+fn like_status_in_submodules(workdir: &Path) -> (Vec<String>, Option<String>) {
+    if !workdir.join(".gitmodules").exists() {
+        return Default::default();
+    }
+    let read = || {
+        let repo = cairn_read::Repo::open(workdir)?;
+        let modules = repo.submodules()?;
+        Ok::<_, cairn_read::ReadError>((repo, modules))
+    };
+    let Ok((repo, modules)) = read() else {
+        return Default::default();
+    };
+    let ignore = repo.config("diff.ignoreSubmodules").unwrap_or_else(|| {
+        let shown = repo.config("status.showUntrackedFiles");
+        let hidden = shown.is_some_and(|value| {
+            ["no", "false", "off", "0"].contains(&value.to_ascii_lowercase().as_str())
+        });
+        if hidden { "untracked" } else { "none" }.to_owned()
+    });
+    if !modules.iter().any(|module| module.ignore_is_set) {
+        return (Vec::new(), Some(format!("--ignore-submodules={ignore}")));
+    }
+    let each = modules.iter().filter(|module| !module.ignore_is_set);
+    let config = each
+        .flat_map(|module| {
+            [
+                "-c".to_owned(),
+                format!("submodule.{}.ignore={ignore}", module.name),
+            ]
+        })
+        .collect();
+    (config, None)
+}
+
 /// `diff-files` for every entry, or only those `pathspecs` match, without the stat-only ones.
 fn unstaged_of(
     workdir: &Path,
@@ -116,7 +155,10 @@ fn unstaged_of(
     pathspecs: Vec<std::ffi::OsString>,
 ) -> Result<Vec<FileChange>, String> {
     let git = Git::shared().map_err(|e| e.to_string())?;
-    let mut args: Vec<std::ffi::OsString> = vec!["diff-files".into(), "-z".into()];
+    let (config, option) = like_status_in_submodules(workdir);
+    let mut args: Vec<std::ffi::OsString> = config.into_iter().map(Into::into).collect();
+    args.extend(["diff-files".into(), "-z".into()]);
+    args.extend(option.map(Into::into));
     if !pathspecs.is_empty() {
         args.push("--".into());
         args.extend(pathspecs);

@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::{
-    CommitDetails, CommitSummary, Counts, DiffAnswer, FileChange, Generation, History, JobId,
-    JobSnapshot, Refs, RepoPath, RepoState, SearchResults, SlotSnapshot, TokensSnapshot,
+    Blame, CommitDetails, CommitSummary, Compared, Counts, DiffAnswer, FileChange, FileHistory,
+    Generation, HeadMove, History, JobId, JobSnapshot, Refs, RepoPath, RepoState, SearchResults,
+    SlotSnapshot, Submodule, TokensSnapshot, UntrackedDirectory,
 };
 
 /// Snapshots waiting for the UI, coalesced to the newest per Slot.
@@ -23,6 +24,9 @@ pub(crate) struct Pending {
     pub(crate) staged: Latest<Vec<FileChange>>,
     pub(crate) unstaged: Latest<Vec<FileChange>>,
     pub(crate) untracked: Latest<Vec<RepoPath>>,
+    pub(crate) untracked_in: Latest<Vec<UntrackedDirectory>>,
+    pub(crate) head_moves: Latest<Vec<HeadMove>>,
+    pub(crate) submodules: Latest<Vec<Submodule>>,
     pub(crate) counts: Latest<Counts>,
     pub(crate) graph: Latest<History>,
     pub(crate) commits: Latest<Vec<CommitSummary>>,
@@ -30,6 +34,9 @@ pub(crate) struct Pending {
     pub(crate) diff: Latest<DiffAnswer>,
     pub(crate) state: Latest<RepoState>,
     pub(crate) search: Latest<SearchResults>,
+    pub(crate) file_history: Latest<FileHistory>,
+    pub(crate) blame: Latest<Blame>,
+    pub(crate) comparison: Latest<Compared>,
     pub(crate) tokens: Option<Arc<TokensSnapshot>>,
     /// The newest Snapshot of each Job, by id.
     pub(crate) jobs: BTreeMap<JobId, Arc<JobSnapshot>>,
@@ -45,6 +52,9 @@ impl Pending {
             && self.staged.pending.is_none()
             && self.unstaged.pending.is_none()
             && self.untracked.pending.is_none()
+            && self.untracked_in.pending.is_none()
+            && self.head_moves.pending.is_none()
+            && self.submodules.pending.is_none()
             && self.counts.pending.is_none()
             && self.graph.pending.is_none()
             && self.commits.pending.is_none()
@@ -52,6 +62,9 @@ impl Pending {
             && self.diff.pending.is_none()
             && self.state.pending.is_none()
             && self.search.pending.is_none()
+            && self.file_history.pending.is_none()
+            && self.blame.pending.is_none()
+            && self.comparison.pending.is_none()
             && self.tokens.is_none()
             && self.jobs.is_empty()
             && !self.quit
@@ -77,11 +90,6 @@ impl<T> Default for Latest<T> {
 }
 
 impl<T> Latest<T> {
-    fn forget(&mut self) {
-        self.pending = None;
-        self.failed = false;
-    }
-
     pub(crate) fn take(&mut self) -> Option<Arc<SlotSnapshot<T>>> {
         self.pending.take()
     }
@@ -92,18 +100,15 @@ impl Outbox {
     /// drained or not: the UI would take it for the new one's, and act on files by those names.
     pub(crate) fn opened(&self, path: &Path) {
         let mut pending = self.pending.lock().unwrap();
-        pending.open = Some(path.to_path_buf());
-        pending.refs.forget();
-        pending.staged.forget();
-        pending.unstaged.forget();
-        pending.untracked.forget();
-        pending.counts.forget();
-        pending.graph.forget();
-        pending.commits.forget();
-        pending.commit.forget();
-        pending.diff.forget();
-        pending.state.forget();
-        pending.search.forget();
+        // Every Slot starts over, one added later too. What isn't a repository's stays.
+        *pending = Pending {
+            open: Some(path.to_path_buf()),
+            tokens: pending.tokens.take(),
+            jobs: std::mem::take(&mut pending.jobs),
+            quit: pending.quit,
+            quit_published: pending.quit_published,
+            ..Pending::default()
+        };
     }
 
     /// Publishes a Job's Snapshot, replacing any undrained one of the same Job. A Job

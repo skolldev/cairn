@@ -1,9 +1,11 @@
-//! What the refs, status and history Read Jobs run, through gix or the CLI fallback.
+//! What the refs and status Read Jobs run, through gix or the CLI fallback.
 
 use std::path::Path;
 
+use cairn_write::Stop;
+
 use crate::scheduler::JobContext;
-use crate::{FileChange, Oid, Refs, RepoPath, fallback, narrow, status};
+use crate::{FileChange, Refs, RepoPath, UntrackedDirectory, fallback, narrow, status};
 
 /// Reads refs with gix or the CLI fallback.
 pub(crate) fn read_refs(
@@ -15,26 +17,6 @@ pub(crate) fn read_refs(
         cairn_read::Repo::open(path)
             .and_then(|repo| repo.refs())
             .map_err(|e| e.message().to_owned())
-    })
-}
-
-/// Walks history with the engine that passed for this repository (#13). No commit-graph
-/// means `git rev-list`, which is not a gix failure. A gix error, a broken commit-graph's
-/// included, retries through git like any other read.
-pub(crate) fn read_history(
-    path: &Path,
-    job: &JobContext,
-    mode: &fallback::ReadMode,
-) -> Result<Vec<Oid>, String> {
-    let message = |e: cairn_read::ReadError| e.message().to_owned();
-    let opened = cairn_read::Repo::open(path)
-        .and_then(|repo| repo.has_commit_graph().map(|graph| (repo, graph)))
-        .map_err(message);
-    if let Ok((_, false)) = opened {
-        return fallback::walk(path, job.cli_stop());
-    }
-    mode.read(path, job, fallback::walk, || {
-        opened?.0.walk(job.gix_interrupt()).map_err(message)
     })
 }
 
@@ -96,6 +78,40 @@ pub(crate) fn read_untracked(
     record_scope(changed_only);
     reading.finish(&result, read_against);
     result
+}
+
+/// More files than this in one directory aren't listed: nobody picks one out of so many by eye,
+/// and a directory of build output holds hundreds of thousands.
+const MOST_IN_A_DIRECTORY: usize = 5000;
+
+/// Reads the untracked files in each of `directories` with gix or the CLI fallback.
+pub(crate) fn read_untracked_in(
+    path: &Path,
+    job: &JobContext,
+    mode: &fallback::ReadMode,
+    directories: &[RepoPath],
+) -> Result<Vec<UntrackedDirectory>, String> {
+    let read = |dir: &RepoPath| {
+        let by_git =
+            |path: &Path, stop: &Stop| fallback::untracked_in(path, stop, dir, MOST_IN_A_DIRECTORY);
+        mode.read(path, job, by_git, || {
+            let (files, more, is_repository) = cairn_read::Repo::open(path)
+                .and_then(|repo| {
+                    repo.untracked_files_in(dir, MOST_IN_A_DIRECTORY, job.gix_interrupt())
+                })
+                .map_err(|e| e.message().to_owned())?
+                .map_or((Vec::new(), false, true), |(files, more)| {
+                    (files, more, false)
+                });
+            Ok(UntrackedDirectory {
+                path: dir.clone(),
+                files,
+                more,
+                is_repository,
+            })
+        })
+    };
+    directories.iter().map(read).collect()
 }
 
 pub(crate) fn read_staged(path: &Path, job: &JobContext) -> Result<Vec<FileChange>, String> {

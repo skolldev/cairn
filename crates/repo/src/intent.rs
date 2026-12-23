@@ -88,6 +88,35 @@ pub enum Intent {
     /// Read this file's diff. [`Snapshot::Diff`] answers now, and again when the file or the
     /// index changes under it. `None` ends that.
     ShowDiff(Option<DiffRequest>),
+    /// Show the files in these directories of the Untracked list, the ones that are expanded, in
+    /// place of those named before. [`Snapshot::UntrackedIn`] answers now, and again when they
+    /// change. An empty list ends that.
+    ShowUntrackedIn(Vec<RepoPath>),
+    /// List what moved HEAD lately, the newest this many, from its reflog.
+    /// [`Snapshot::HeadMoves`] answers now, and again whenever the refs move. 0 ends that.
+    ShowHeadMoves(usize),
+    /// Show the submodules, or stop: reading them runs git in each. [`Snapshot::Submodules`]
+    /// answers now, and again when one of them changes.
+    ShowSubmodules(bool),
+    /// Clone and check out these submodules, or all of them when there are none here, as a Network
+    /// Job: `git submodule update --init`. `recursive` does the same for the submodules in them.
+    /// Each ends up at the commit this repository records, on no branch, so the caller confirms
+    /// it for one that [has moved](crate::Submodule::has_moved).
+    UpdateSubmodules {
+        paths: Vec<RepoPath>,
+        recursive: bool,
+    },
+    /// Read which commits changed this file, following it back through its renames.
+    /// [`Snapshot::FileHistory`] answers with the commits so far, until it is complete, and
+    /// again when HEAD moves if it starts there. `None` ends that.
+    ShowFileHistory(Option<FileHistoryRequest>),
+    /// Read which commit last changed each line of this file. [`Snapshot::Blame`] answers with
+    /// the lines so far, until it is complete, and again when a working tree file or HEAD
+    /// changes. `None` ends that.
+    ShowBlame(Option<BlameRequest>),
+    /// Read which files differ between two commits. [`Snapshot::Comparison`] answers. `None`
+    /// ends it.
+    ShowComparison(Option<Comparison>),
     /// Search every commit the graph shows, in the graph's order. [`Snapshot::Search`] answers
     /// with the hits so far, until it is done. `None` ends the search.
     Search(Option<SearchQuery>),
@@ -185,6 +214,38 @@ pub enum DiffSource {
     Commit(Oid),
     /// One commit vs another.
     Between { from: Oid, to: Oid },
+}
+
+/// One file's history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileHistoryRequest {
+    /// The file's path in the commit the history starts from, whether or not that still has it.
+    pub path: RepoPath,
+    /// `None` starts from HEAD, wherever it moves. The path is then the one the index has, if a
+    /// rename is staged.
+    pub from: Option<Oid>,
+}
+
+/// One file's blame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlameRequest {
+    /// The file's path in that commit, or in the working tree.
+    pub path: RepoPath,
+    /// `None` is the working tree.
+    pub at: Option<Oid>,
+    /// Look past a change of whitespace alone for the commit before it.
+    pub ignore_whitespace: bool,
+}
+
+/// Two commits to compare.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    /// The older side.
+    pub from: Oid,
+    pub to: Oid,
+    /// Compare with the commit both came from instead of with `from`: what `to` has done since
+    /// it left, as `git diff <from>...<to>` shows it.
+    pub merge_base: bool,
 }
 
 /// Matches a commit whose message, author's name or email holds the text, whatever the case,

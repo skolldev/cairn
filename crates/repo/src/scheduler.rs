@@ -446,8 +446,8 @@ impl LaneShared {
 impl Drop for JobQueue {
     fn drop(&mut self) {
         {
-            // Under the lock, or a worker that has just looked and isn't waiting yet would miss
-            // the wake, and the join below would never end.
+            // Under the queue's lock, or a worker between looking at `closing` and waiting
+            // would miss both, and never end (#115).
             let _queue = self.shared.queue.lock().unwrap();
             self.shared.closing.store(true, Ordering::Release);
         }
