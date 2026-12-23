@@ -1,1 +1,483 @@
+//! Staging, unstaging and committing in the real window, with real git behind it.
 
+use std::path::{Path, PathBuf};
+
+use cairn_repo::DiffSource;
+use gpui::{Modifiers, TestAppContext};
+
+use crate::testing::{App, git, hermetic, open, repo_with_commit};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    repo: PathBuf,
+}
+
+/// A repository whose files are committed, and then each has another line.
+fn changed(files: &[&str]) -> Fixture {
+    hermetic();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_commit(dir.path(), "repo");
+    who(&repo);
+    for file in files {
+        let file = repo.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "one\n").unwrap();
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "--quiet", "-m", "files"]);
+    for file in files {
+        std::fs::write(repo.join(file), "one\ntwo\n").unwrap();
+    }
+    Fixture { _dir: dir, repo }
+}
+
+/// Lets git commit in `repo` as the app runs it, without the tests' own `-c` options.
+fn who(repo: &Path) {
+    git(repo, &["config", "user.name", "Cairn Test"]);
+    git(repo, &["config", "user.email", "test@cairn.invalid"]);
+}
+
+fn hook(repo: &Path, name: &str, body: &str) {
+    let hook = repo.join(".git/hooks").join(name);
+    std::fs::write(&hook, format!("#!/bin/sh\n{body}")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn staged(repo: &Path) -> Vec<String> {
+    let out = git(repo, &["diff", "--cached", "--name-only", "--no-renames"]);
+    out.lines().map(str::to_owned).collect()
+}
+
+fn head_message(repo: &Path) -> String {
+    git(repo, &["log", "-1", "--format=%B"]).trim().to_owned()
+}
+
+impl App<'_> {
+    /// Waits until `selector` is drawn.
+    fn until_shown(&mut self, selector: &str) {
+        self.until(&format!("{selector} is shown"), |app| {
+            app.draw();
+            app.shown(selector)
+        });
+    }
+
+    fn until_gone(&mut self, selector: &str) {
+        self.until(&format!("{selector} is gone"), |app| {
+            app.draw();
+            !app.shown(selector)
+        });
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+        self.draw();
+    }
+
+    fn click_with(&mut self, selector: &str, modifiers: Modifiers) {
+        let at = self.bounds(selector).unwrap().center();
+        self.cx.simulate_click(at, modifiers);
+        self.cx.run_until_parked();
+        self.draw();
+    }
+
+    /// Puts the pointer on a row, which shows its button, and clicks that.
+    fn click_button_of(&mut self, row: &str, button: &str) {
+        let at = self.bounds(row).unwrap().center();
+        self.cx.simulate_mouse_move(at, None, Modifiers::default());
+        self.draw();
+        self.click(button);
+    }
+
+    fn type_message(&mut self, message: &str) {
+        self.click("commit:message");
+        self.cx.simulate_input(message);
+        self.draw();
+    }
+
+    fn message(&mut self) -> String {
+        self.workspace.read_with(self.cx, |workspace, cx| {
+            let panel = workspace.commit_panel.read(cx);
+            panel.commit_box.read(cx).message(cx)
+        })
+    }
+
+    /// The path and source of the file whose diff is open.
+    fn open_file(&mut self) -> Option<(String, DiffSource)> {
+        self.workspace.read_with(self.cx, |workspace, cx| {
+            let file = workspace.selection.read(cx).file()?;
+            Some((file.path.to_string(), file.source.clone()))
+        })
+    }
+
+    fn open_path(&mut self) -> Option<String> {
+        self.open_file().map(|(path, _)| path)
+    }
+
+    /// Waits for git to have exactly these files staged, and for the window to show them.
+    fn until_staged(&mut self, repo: &Path, files: &[&str]) {
+        let count = format!("count:Staged:{}", files.len());
+        self.until(&format!("{files:?} are staged"), |app| {
+            app.draw();
+            staged(repo) == files && app.shown(&count)
+        });
+    }
+}
+
+#[gpui::test]
+fn space_stages_a_file_and_goes_on_to_the_next(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt", "b/b.txt", "c.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Unstaged:3");
+
+    app.click("status:M:a.txt");
+    assert_eq!(
+        app.open_file(),
+        Some(("a.txt".into(), DiffSource::Unstaged))
+    );
+
+    app.keys("space");
+    // At once, not when git is done.
+    assert_eq!(app.open_path().as_deref(), Some("b/b.txt"));
+    app.until_staged(&f.repo, &["a.txt"]);
+
+    app.keys("enter");
+    app.until_staged(&f.repo, &["a.txt", "b/b.txt"]);
+    assert_eq!(app.open_path().as_deref(), Some("c.txt"));
+
+    app.keys("space");
+    app.until_staged(&f.repo, &["a.txt", "b/b.txt", "c.txt"]);
+    assert_eq!(app.open_path(), None, "a diff of nothing is open");
+}
+
+#[gpui::test]
+fn the_last_file_of_a_list_gives_way_to_the_one_before_it(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt", "b.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Unstaged:2");
+
+    app.click("status:M:a.txt");
+    app.keys("down space");
+    app.until_staged(&f.repo, &["b.txt"]);
+    assert_eq!(app.open_path().as_deref(), Some("a.txt"));
+}
+
+#[gpui::test]
+fn a_shift_click_selects_a_range_and_stages_all_of_it(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt", "b.txt", "c.txt", "d.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Unstaged:4");
+
+    app.click("status:M:b.txt");
+    app.click_with("status:M:d.txt", Modifiers::shift());
+    app.keys("space");
+    app.until_staged(&f.repo, &["b.txt", "c.txt", "d.txt"]);
+
+    // Back out: two that aren't neighbours.
+    app.click("status:M:b.txt");
+    let toggle = app.cx.update(|_, cx| Modifiers::secondary_key(cx));
+    app.click_with("status:M:d.txt", toggle);
+    app.keys("space");
+    app.until_staged(&f.repo, &["c.txt"]);
+}
+
+#[gpui::test]
+fn shift_and_the_arrows_grow_and_shrink_the_selection(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt", "b.txt", "c.txt", "d.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Unstaged:4");
+
+    app.click("status:M:b.txt");
+    app.keys("shift-down shift-down shift-up space");
+    app.until_staged(&f.repo, &["b.txt", "c.txt"]);
+}
+
+#[gpui::test]
+fn select_all_stays_within_its_list(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt", "b.txt", "c.txt"]);
+    git(&f.repo, &["add", "a.txt"]);
+    std::fs::write(f.repo.join("new file.txt"), "new\n").unwrap();
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("status:?:new file.txt");
+
+    app.click("status:M:b.txt");
+    app.keys(if cfg!(target_os = "macos") {
+        "cmd-a space"
+    } else {
+        "ctrl-a space"
+    });
+    app.until_staged(&f.repo, &["a.txt", "b.txt", "c.txt", "new file.txt"]);
+    app.until_shown("count:Unstaged:0");
+}
+
+#[gpui::test]
+fn a_rows_button_acts_on_that_row_alone(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt", "b.txt", "c.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Unstaged:3");
+
+    app.click("status:M:a.txt");
+    app.click_button_of("status:M:c.txt", "unstaged:act:c.txt");
+    app.until_staged(&f.repo, &["c.txt"]);
+    // It isn't where the user was, so what is open stays open.
+    assert_eq!(app.open_path().as_deref(), Some("a.txt"));
+
+    app.click_button_of("staged:c.txt", "staged:act:c.txt");
+    app.until_staged(&f.repo, &[]);
+}
+
+#[gpui::test]
+fn unstaging_a_rename_takes_back_both_of_its_paths(cx: &mut TestAppContext) {
+    let f = changed(&[]);
+    git(&f.repo, &["mv", "file.txt", "moved.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("status:R:moved.txt");
+
+    app.click("status:R:moved.txt");
+    app.keys("space");
+    app.until_staged(&f.repo, &[]);
+    app.until_shown("status:D:file.txt");
+}
+
+#[gpui::test]
+fn a_file_staged_elsewhere_closes_its_diff(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Unstaged:1");
+    app.click("status:M:a.txt");
+    assert!(app.shown("unstaged:open:a.txt"));
+
+    git(&f.repo, &["add", "a.txt"]);
+    app.until_shown("count:Unstaged:0");
+    assert_eq!(app.open_path(), None);
+}
+
+#[gpui::test]
+fn folders_stage_what_is_in_them(cx: &mut TestAppContext) {
+    let f = changed(&["src/ui/a.txt", "src/ui/b.txt", "src/c.txt", "z.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Unstaged:4");
+
+    app.click("tree");
+    app.until_shown("folder:src/ui/");
+    // Closed by the click, it still stands for its files.
+    app.click("folder:src/ui/");
+    assert!(!app.shown("status:M:src/ui/a.txt"));
+    app.keys("space");
+    app.until_staged(&f.repo, &["src/ui/a.txt", "src/ui/b.txt"]);
+}
+
+#[gpui::test]
+fn the_shortcut_commits_and_clears_the_message(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt", "b.txt"]);
+    git(&f.repo, &["add", "a.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("commit:button:Commit 1 file to main");
+
+    app.type_message("Say two\n\nBecause one is not enough.");
+    app.keys(COMMIT);
+    app.until("the message is cleared", |app| app.message().is_empty());
+
+    assert_eq!(
+        head_message(&f.repo),
+        "Say two\n\nBecause one is not enough."
+    );
+    // Only what was staged.
+    let files = git(&f.repo, &["show", "--name-only", "--format="]);
+    assert_eq!(files.trim(), "a.txt");
+    app.until_shown("count:Staged:0");
+}
+
+const COMMIT: &str = if cfg!(target_os = "macos") {
+    "cmd-enter"
+} else {
+    "ctrl-enter"
+};
+
+#[gpui::test]
+fn a_hook_that_refuses_leaves_the_message_and_shows_its_words(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt"]);
+    git(&f.repo, &["add", "a.txt"]);
+    hook(&f.repo, "commit-msg", "echo 'name a ticket' >&2\nexit 1\n");
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Staged:1");
+
+    app.type_message("Say two");
+    app.keys(COMMIT);
+    app.until_shown("commit:failure");
+    assert_eq!(app.message(), "Say two");
+    assert_eq!(staged(&f.repo), ["a.txt"]);
+    let said = app.workspace.read_with(app.cx, |workspace, cx| {
+        let panel = workspace.commit_panel.read(cx);
+        panel.commit_box.read(cx).said()
+    });
+    assert_eq!(said.as_deref(), Some("name a ticket"));
+
+    hook(&f.repo, "commit-msg", "exit 0\n");
+    app.keys(COMMIT);
+    app.until("the message is cleared", |app| app.message().is_empty());
+    app.draw();
+    assert!(!app.shown("commit:failure"));
+    assert_eq!(head_message(&f.repo), "Say two");
+}
+
+#[gpui::test]
+fn with_nothing_staged_only_the_button_stages_everything(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt", "b.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("commit:button:Stage all and commit");
+
+    app.type_message("Say two");
+    app.keys(COMMIT);
+    assert!(app.shown("commit:hint"));
+    assert!(app.jobs_seen().is_empty(), "the shortcut started a Job");
+
+    app.click("commit:button:Stage all and commit");
+    app.until("the message is cleared", |app| app.message().is_empty());
+    assert_eq!(head_message(&f.repo), "Say two");
+    app.until_shown("status:clean");
+}
+
+#[gpui::test]
+fn an_empty_message_commits_nothing(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt"]);
+    git(&f.repo, &["add", "a.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("commit:button:Commit 1 file to main");
+
+    app.type_message("  ");
+    app.keys(COMMIT);
+    assert!(app.shown("commit:hint"));
+    app.click("commit:button:Commit 1 file to main");
+    assert!(app.jobs_seen().is_empty());
+}
+
+#[gpui::test]
+fn an_amend_starts_from_the_last_message_and_gives_the_draft_back(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt"]);
+    git(&f.repo, &["add", "a.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Staged:1");
+
+    app.click("commit:amend");
+    app.until("HEAD's message is there", |app| app.message() == "files");
+    app.draw();
+    assert!(app.shown("commit:button:Amend last commit"));
+    app.click("commit:amend");
+    assert_eq!(app.message(), "", "the empty draft didn't come back");
+
+    // A message already there is the one to amend with.
+    app.type_message("Better");
+    app.click("commit:amend");
+    assert_eq!(app.message(), "Better");
+    app.click("commit:button:Amend last commit");
+    app.until("the message is cleared", |app| app.message().is_empty());
+    assert_eq!(head_message(&f.repo), "Better");
+    assert_eq!(git(&f.repo, &["rev-list", "--count", "HEAD"]).trim(), "2");
+    app.until_shown("status:clean");
+    assert!(!app.shown("commit:button:Amend last commit"));
+}
+
+#[gpui::test]
+fn each_repository_keeps_its_draft(cx: &mut TestAppContext) {
+    let one = changed(&["a.txt"]);
+    let two = changed(&["b.txt"]);
+    let mut app = open(cx, Some(&one.repo));
+    app.until_shown("status:M:a.txt");
+    app.type_message("About a");
+
+    app.open_repo(&two.repo);
+    app.until_shown("status:M:b.txt");
+    app.until("the other draft is empty", |app| app.message().is_empty());
+    assert!(!app.shown("status:M:a.txt"));
+    app.type_message("About b");
+
+    app.open_repo(&one.repo);
+    app.until("the draft is back", |app| app.message() == "About a");
+}
+
+#[gpui::test]
+fn a_pasted_message_has_no_carriage_returns(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("status:M:a.txt");
+    app.cx
+        .write_to_clipboard(gpui::ClipboardItem::new_string("One\r\n\r\nTwo\r\n".into()));
+    app.click("commit:message");
+    app.keys(if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    });
+    assert_eq!(app.message(), "One\n\nTwo\n");
+}
+
+/// `main` and `theirs` both changed `file.txt`, and a merge of `theirs` stopped there.
+fn conflicted() -> Fixture {
+    let f = changed(&["a.txt"]);
+    git(&f.repo, &["checkout", "--quiet", "--", "a.txt"]);
+    git(&f.repo, &["switch", "--quiet", "-c", "theirs"]);
+    std::fs::write(f.repo.join("file.txt"), "theirs\n").unwrap();
+    git(&f.repo, &["commit", "--quiet", "-am", "theirs"]);
+    git(&f.repo, &["switch", "--quiet", "main"]);
+    std::fs::write(f.repo.join("file.txt"), "ours\n").unwrap();
+    git(&f.repo, &["commit", "--quiet", "-am", "ours"]);
+    // Exits with 1, which `git` would take for a failure.
+    git(
+        &f.repo,
+        &["-c", "alias.m=!git merge theirs >/dev/null; true", "m"],
+    );
+    std::fs::write(f.repo.join("a.txt"), "one\ntwo\n").unwrap();
+    f
+}
+
+#[gpui::test]
+fn conflicts_have_their_own_section_and_stage_all_leaves_them(cx: &mut TestAppContext) {
+    let f = conflicted();
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Conflicts:1");
+    app.until_shown("count:Unstaged:1");
+
+    // Seen red: with `git add -A` the file would count as resolved, markers and all.
+    app.click("stage-all");
+    app.until_shown("count:Staged:1");
+    assert!(app.shown("count:Conflicts:1"));
+    let unmerged = git(&f.repo, &["diff", "--name-only", "--diff-filter=U"]);
+    assert_eq!(unmerged.trim(), "file.txt");
+
+    // Nor does a stray key resolve it.
+    app.click("status:U:file.txt");
+    let jobs = app.jobs_seen().len();
+    app.keys("space");
+    assert_eq!(app.jobs_seen().len(), jobs);
+}
+
+#[gpui::test]
+fn a_resolved_merge_commits_with_gits_message(cx: &mut TestAppContext) {
+    let f = conflicted();
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("take-theirs:file.txt");
+    app.until("git's message is there", |app| {
+        app.message().starts_with("Merge branch 'theirs'")
+    });
+
+    app.click("take-theirs:file.txt");
+    app.until_gone("conflicts-section");
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("file.txt")).unwrap(),
+        "theirs\n"
+    );
+    app.click("commit:button:Commit merge");
+    app.until("the message is cleared", |app| app.message().is_empty());
+    assert_eq!(head_message(&f.repo), "Merge branch 'theirs'");
+    assert_eq!(
+        git(&f.repo, &["log", "-1", "--format=%P"])
+            .split(' ')
+            .count(),
+        2
+    );
+}

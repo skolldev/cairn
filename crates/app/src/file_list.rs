@@ -10,6 +10,7 @@ mod rows;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 use cairn_repo::{CommitFile, FileChange, LineStats, RepoPath};
 use gpui::{
@@ -276,6 +277,12 @@ impl FileList {
 
     pub fn item(&self, path: &RepoPath) -> Option<&FileItem> {
         self.items.iter().find(|item| item.path == *path)
+    }
+
+    /// These files' paths, and where each renamed one came from.
+    pub fn with_origins(&self, paths: &[RepoPath]) -> Vec<RepoPath> {
+        let paths: HashSet<_> = paths.iter().collect();
+        with_origins(self.items.iter().filter(|item| paths.contains(&item.path)))
     }
 
     /// The file under the cursor, unless that is a folder.
@@ -735,6 +742,8 @@ impl FileList {
                 })
                 .build(window, cx)
             })
+            // The name is in the row, so this waits until the user looks for more.
+            .tooltip_show_delay(Duration::from_millis(900))
             .when(self.takes_drops, |element| {
                 element.on_drag(
                     Dragged {
@@ -843,6 +852,15 @@ impl Render for DragLabel {
             .text_size(px(13.))
             .child(files(self.0))
     }
+}
+
+/// A rename is two paths to git, and undoing or stashing only one of them leaves half of it.
+pub fn with_origins<'i>(files: impl IntoIterator<Item = &'i FileItem>) -> Vec<RepoPath> {
+    files
+        .into_iter()
+        .flat_map(|item| [Some(item.path.clone()), item.from.clone()])
+        .flatten()
+        .collect()
 }
 
 /// `1 file`, `12 files`.

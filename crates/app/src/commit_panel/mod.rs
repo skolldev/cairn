@@ -15,7 +15,7 @@ use cairn_repo::{
 };
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, Window, div, prelude::*, px,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::label::Label;
@@ -67,10 +67,12 @@ impl CommitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let this = cx.weak_entity();
         let menu = |list: List| {
             let operations = operations.clone();
+            let this = this.clone();
             move |menu: PopupMenu, files: &[FileItem], _: &mut Window, cx: &mut App| {
-                file_menu(menu, list, files, &operations, cx)
+                file_menu(menu, list, files, &operations, &this, cx)
             }
         };
         let conflicts_list = cx.new(|cx| {
@@ -435,7 +437,7 @@ impl CommitPanel {
     fn act(&mut self, list: List, paths: Vec<RepoPath>, cx: &mut Context<Self>) {
         let write = match list {
             List::Unstaged => LocalWrite::Stage(paths.clone()),
-            List::Staged => LocalWrite::Unstage(paths.clone()),
+            List::Staged => LocalWrite::Unstage(self.staged_list.read(cx).with_origins(&paths)),
             // Resolving a conflict is never a stray key press.
             List::Conflicts => return,
         };
@@ -588,6 +590,7 @@ fn file_menu(
     list: List,
     selected: &[FileItem],
     operations: &Operations,
+    panel: &WeakEntity<CommitPanel>,
     cx: &App,
 ) -> PopupMenu {
     let paths: Vec<RepoPath> = selected.iter().map(|item| item.path.clone()).collect();
@@ -599,12 +602,19 @@ fn file_menu(
         let operations = operations.clone();
         PopupMenuItem::new(label).on_click(move |_, _, _| operations.write(write.clone()))
     };
+    let act = |label: String| {
+        let panel = panel.clone();
+        let paths = paths.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let _ = panel.update(cx, |panel, cx| panel.act(list, paths.clone(), cx));
+        })
+    };
     let stash = write(
         format!("Stash{several}"),
         LocalWrite::StashPush {
             message: None,
             untracked: selected.iter().any(FileItem::is_untracked),
-            paths: paths.clone(),
+            paths: file_list::with_origins(selected),
         },
     );
     let menu = match list {
@@ -629,10 +639,7 @@ fn file_menu(
             ))
         }
         List::Unstaged => menu
-            .item(write(
-                format!("Stage{several}"),
-                LocalWrite::Stage(paths.clone()),
-            ))
+            .item(act(format!("Stage{several}")))
             .item(stash)
             .separator()
             .item(
@@ -644,12 +651,7 @@ fn file_menu(
                         move |_, window, cx| operations.discard(paths.clone(), window, cx)
                     }),
             ),
-        List::Staged => menu
-            .item(write(
-                format!("Unstage{several}"),
-                LocalWrite::Unstage(paths.clone()),
-            ))
-            .item(stash),
+        List::Staged => menu.item(act(format!("Unstage{several}"))).item(stash),
     };
     file_list::path_menu(
         menu.separator(),

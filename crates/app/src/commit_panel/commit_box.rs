@@ -170,6 +170,12 @@ impl CommitBox {
         }
     }
 
+    /// What git or a hook said when it refused.
+    #[cfg(test)]
+    pub fn said(&self) -> Option<String> {
+        Some(self.draft.failure.as_ref()?.said.clone())
+    }
+
     fn set_message(&mut self, text: String, undo: Undo, cx: &mut Context<Self>) {
         self.pending = Some((text, undo));
         cx.notify();
@@ -600,7 +606,7 @@ impl CommitBox {
             .child(
                 div().debug_selector(|| "commit:amend".to_owned()).child(
                     Checkbox::new("amend")
-                        .small()
+                        .xsmall()
                         .label("Amend last commit")
                         .checked(self.draft.amend.is_some())
                         .disabled(unamendable.is_some() || self.draft.sent.is_some())
