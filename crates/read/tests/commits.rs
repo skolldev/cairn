@@ -121,6 +121,7 @@ fn unusual_messages_and_signatures_read_as_git_reads_them() {
         .map(|commit| commit.subject.as_str())
         .collect();
     assert_eq!(subjects[0], "a subject wrapped over   three lines");
+    // Seen red: the `encoding` header ignored.
     assert_eq!(subjects[7], "caf\u{e9}");
     assert_eq!(commits[7].author.name, "Ren\u{e9}");
     assert_eq!(commits[7].author.offset, -(3 * 60 + 30) * 60);
@@ -146,6 +147,7 @@ fn an_id_that_names_no_commit_has_no_summary() {
         .iter()
         .map(|commit| commit.as_ref().map(|c| &c.id))
         .collect();
+    // Seen red: any object parsed as a commit.
     assert_eq!(ids, [None, Some(&commit), None, None]);
     assert!(repo.commit_message(&working_tree).is_err());
     assert_interrupted(repo.commits(&[commit], &AtomicBool::new(true)));
@@ -200,6 +202,7 @@ fn a_search_finds_what_git_finds_in_messages_and_authors_in_the_order_of_the_row
             query.starts_with('['),
             "{query} tests something"
         );
+        // Seen red: each batch's hits given out as soon as it is read.
         assert_eq!(search(&scratch, &ids, query), expected, "{query}");
     }
 }
@@ -231,6 +234,7 @@ fn a_search_looks_past_case_line_breaks_and_encodings() {
     let find = |query: &str| search(&scratch, &ids, query);
 
     assert_eq!(find("\u{fc}ber"), [first, second].map(String::as_str));
+    // Seen red: without `spaced`.
     assert_eq!(find("  \u{dc}BER LONG "), [first.as_str()]);
     assert_eq!(
         find("ZO\u{cb} quux <zoe@"),

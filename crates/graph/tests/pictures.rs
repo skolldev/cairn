@@ -47,6 +47,12 @@ fn branches_that_nobody_merged_run_down_beside_the_one_checked_out() {
 
 #[test]
 fn a_freed_column_is_used_again_and_the_nearest_first() {
+    // By a merge, once `x` and `y` are done with it. Seen red: a new line always past every
+    // old one.
+    assert_picture(
+        "w:m x:y y: m:bf f:b b:",
+        &["*", "|*", "|*", "*. >1", "|*", "*. <1"],
+    );
     assert_picture(
         "w:c x:c y:b z:b c:b b:a p:a a:",
         &[
@@ -79,7 +85,7 @@ fn an_octopus_merge_sends_out_a_line_for_every_parent() {
 
 #[test]
 fn criss_cross_merges_join_the_lines_already_there() {
-    // Two branches that merged each other.
+    // Two branches that merged each other. Seen red: a line of its own for every link.
     assert_picture(
         "w:m n:ba m:ab b:r a:r r:",
         &["*", "|*. >2", "*|| >1", "|*|", "*|. <2", "*. <1"],
@@ -93,7 +99,8 @@ fn a_second_history_takes_the_column_the_first_one_left() {
 
 #[test]
 fn a_commit_stays_on_its_branch_when_a_merge_reaches_it_too() {
-    // `f` was merged into `m`, and `g` came after it on the same branch.
+    // `f` was merged into `m`, and `g` came after it on the same branch. Seen red: the leftmost
+    // line taken, whichever it is.
     assert_picture(
         "w:m m:bf g:f f:b b:",
         &["*", "*. >1", "||*", "|.* <1", "*.. <2"],
@@ -123,9 +130,9 @@ fn lines_that_start_side_by_side_differ_in_color() {
     let rows = lay_out(&history).rows(0..1);
     let colors: Vec<u16> = rows[0].edges.iter().map(|edge| edge.color).collect();
     assert!(colors.iter().all(|&color| color < COLORS));
+    // Seen red: the first row's color for all that starts there.
     assert_eq!(colors[0], FIRST_LINE_COLOR);
     assert!(!colors[1..].contains(&FIRST_LINE_COLOR), "{colors:?}");
-    // Seen red: `color_for` without its check of the neighbours.
     assert!(
         colors.windows(2).all(|pair| pair[0] != pair[1]),
         "{colors:?}"

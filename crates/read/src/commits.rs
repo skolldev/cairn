@@ -195,7 +195,7 @@ struct Batch {
     ids: Vec<u8>,
 }
 
-/// What a batch's hits are, as positions in it, once every batch before it is done.
+/// A batch that was read, and the positions in it of its hits.
 type Found = Result<(Batch, Vec<usize>), ReadError>;
 
 pub(crate) fn search<Id: AsRef<[u8]>>(
