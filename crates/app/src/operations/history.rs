@@ -206,7 +206,7 @@ impl Operations {
                 if mode != ResetMode::Hard {
                     if let Some(n) = left.filter(|n| *n > 0) {
                         verdict = verdict.note(format!(
-                            "{} leave {branch}. Their changes stay with you.",
+                            "{} will be on no branch or tag any more. The changes stay with you.",
                             count(n, "commit")
                         ));
                     }
