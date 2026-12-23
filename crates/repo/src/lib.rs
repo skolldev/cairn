@@ -10,6 +10,7 @@ mod auto_fetch;
 mod blame;
 mod commits;
 mod compare;
+mod conflict;
 mod credentials;
 mod diff;
 mod fallback;
@@ -50,6 +51,7 @@ pub use cairn_core::{
     InProgress, Lfs, LineStats, Oid, RefEntry, RefName, Refs, Remote, RepoPath, RepoState,
     Signature, Stash, Upstream, Worktree,
 };
+pub use cairn_diff::merge;
 pub use cairn_diff::{
     DiffBody, DiffLine, FileDiff, Highlights, Hunk, LineKind, Span, TextDiff, Token,
 };
@@ -57,6 +59,9 @@ pub use cairn_read::repository_around;
 
 pub use blame::{Blame, BlameCommit, BlameRun, BlameSource};
 pub use compare::Compared;
+pub use conflict::{
+    Conflict, ConflictAnswer, ConflictKind, ConflictSeen, SideName, SideRole, Stage, Whole,
+};
 pub use file_history::{FileCommit, FileHistory, LineCount};
 pub use head_moves::{HeadAction, HeadMove};
 pub use intent::{
@@ -65,16 +70,16 @@ pub use intent::{
 };
 pub use local_write::{
     CommitRequest, IgnoreFile, IgnoreRule, LocalWrite, MergeMode, MovedRef, PatchTarget, PullMode,
-    PushRequest, RebaseAction, RebasePlan, RebaseStep, RebaseUndo, ResetMode, Side, StashRef,
-    WorktreeHead,
+    PushRequest, RebaseAction, RebasePlan, RebaseStep, RebaseUndo, ReopenConflict, ResetMode,
+    ResolveConflict, Side, StashRef, WorktreeHead,
 };
 pub use network::PushRejection;
 pub use rebase::{RebaseCommit, RebaseFrom, RebaseRange};
 pub use service::RepoService;
 pub use snapshot::{
-    BlameSnapshot, ChangesSnapshot, CommitSnapshot, CommitsSnapshot, ComparisonSnapshot, Count,
-    Counts, CountsSnapshot, DiffAnswer, DiffSnapshot, FileHistorySnapshot, Generation,
-    GraphSnapshot, HeadMovesSnapshot, History, JobId, JobKind, JobSnapshot, JobState,
+    BlameSnapshot, ChangesSnapshot, CommitSnapshot, CommitsSnapshot, ComparisonSnapshot,
+    ConflictSnapshot, Count, Counts, CountsSnapshot, DiffAnswer, DiffSnapshot, FileHistorySnapshot,
+    Generation, GraphSnapshot, HeadMovesSnapshot, History, JobId, JobKind, JobSnapshot, JobState,
     RebaseSnapshot, RefsSnapshot, SearchResults, SearchSnapshot, Sides, SlotSnapshot, Snapshot,
     StateSnapshot, SubmodulesSnapshot, UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
 };

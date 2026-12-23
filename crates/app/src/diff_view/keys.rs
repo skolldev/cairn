@@ -5,7 +5,8 @@ use std::rc::Rc;
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
 
-use crate::actions::{CloseFile, ToggleDiffLayout, ToggleWhitespace};
+use crate::actions::{BlameFile, CloseFile, FileHistory, ToggleDiffLayout, ToggleWhitespace};
+use crate::blame_view;
 
 actions!(
     file_diff,
@@ -86,7 +87,26 @@ pub const COMMANDS: &[Command] = &[
     command!(ToggleWhitespace, "Ignore whitespace changes", ["w"]),
     command!(ToggleWrap, "Wrap long lines", ["z", "alt-z"]),
     command!(OpenInEditor, "Open in editor", ["e"]),
+    command!(FileHistory, "File history", ["h"]),
+    command!(BlameFile, "Blame", ["b"]),
     command!(CloseFile, "Close", []),
+];
+
+/// Those that move through text and copy it, which work the same in a file's blame.
+const IN_ANY_TEXT: &[&str] = &[
+    "Next line",
+    "Previous line",
+    "Select down",
+    "Select up",
+    "Copy",
+    "Select all",
+    "Page down",
+    "Page up",
+    "First line",
+    "Last line",
+    "Scroll left",
+    "Scroll right",
+    "Wrap long lines",
 ];
 
 /// What a command is called.
@@ -97,12 +117,20 @@ pub fn title(action: &dyn Action) -> &'static str {
     command.map_or("", |command| command.title)
 }
 
-/// Binds the keys, for the diff alone.
+/// Binds the keys, for the diff alone or for any view of text.
 pub fn bind(cx: &mut App) {
-    let context = KeyBindingContextPredicate::parse(CONTEXT).expect("a valid context");
-    let context = Some(Rc::new(context));
+    let context = |context: &str| {
+        let context = KeyBindingContextPredicate::parse(context).expect("a valid context");
+        Some(Rc::new(context))
+    };
+    let diff = context(CONTEXT);
+    let text = context(&format!("{CONTEXT} || {}", blame_view::keys::CONTEXT));
     let mut bindings = Vec::new();
     for command in COMMANDS {
+        let context = match IN_ANY_TEXT.contains(&command.title) {
+            true => &text,
+            false => &diff,
+        };
         for keys in command.keys {
             let action = (command.action)();
             let binding = KeyBinding::load(keys, action, context.clone(), false, None, cx);

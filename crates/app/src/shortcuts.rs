@@ -8,6 +8,7 @@ use crate::actions::{COMMANDS, Command, Section};
 use crate::diff_view::keys;
 use crate::rebase_view;
 use crate::theme::ActivePalette;
+use crate::{blame_view, conflict_view};
 
 /// `keys` as the platform writes them, such as `Ctrl+Shift+P` or `⇧⌘P`.
 pub fn written(keys: &str, cx: &App) -> Option<SharedString> {
@@ -28,7 +29,7 @@ pub fn keys_of(command: &Command, cx: &App) -> Option<impl IntoElement + use<>> 
 }
 
 /// The keys of a list, which each list handles itself: what they do, by where.
-const LISTS: &[(&str, &[Entry])] = &[
+const LISTS: &[(&str, &[(&str, &[&str])])] = &[
     (
         "In the sidebar",
         &[
@@ -50,24 +51,36 @@ const LISTS: &[(&str, &[Entry])] = &[
     ),
 ];
 
-type Entry = (&'static str, &'static [&'static str]);
+type Entry = (&'static str, Vec<&'static str>);
 
 /// Every command and its keys, by section: those that work everywhere, and then those of the diff
 /// and the lists.
 fn sections() -> Vec<(&'static str, Vec<Entry>)> {
     let everywhere = Section::ALL.into_iter().map(|section| {
         let commands = COMMANDS.iter().filter(|c| c.section == section);
-        let entries = commands.map(|command| (command.title, command.keys));
+        let entries = commands.map(|command| (command.title, command.keys.to_vec()));
         (section.title(), entries.collect::<Vec<_>>())
     });
-    let diff = keys::COMMANDS.iter().map(|c| (c.title, c.keys)).collect();
-    let lists = LISTS
+    let diff = keys::COMMANDS
         .iter()
-        .map(|(name, entries)| (*name, entries.to_vec()));
+        .map(|c| (c.title, c.keys.to_vec()))
+        .collect();
+    let lists = LISTS.iter().map(|(name, entries)| {
+        let entries = entries.iter().map(|(title, keys)| (*title, keys.to_vec()));
+        (*name, entries.collect())
+    });
     let mut sections: Vec<_> = everywhere.collect();
     sections.push(("In a diff", diff));
-    let plan = rebase_view::COMMANDS.iter().map(|c| (c.title, c.keys));
+    let plan = rebase_view::COMMANDS
+        .iter()
+        .map(|c| (c.title, c.keys.to_vec()));
     sections.push(("In an interactive rebase", plan.collect()));
+    let blame = blame_view::keys::COMMANDS.iter();
+    let blame = blame.map(|c| (c.title, c.keys.to_vec())).collect();
+    sections.push(("In a file's blame", blame));
+    let conflicts = conflict_view::keys::COMMANDS.iter();
+    let conflicts = conflicts.map(|c| (c.title, [c.keys, c.anywhere].concat()));
+    sections.push(("While resolving a conflict", conflicts.collect()));
     sections.extend(lists);
     for (_, entries) in &mut sections {
         entries.retain(|(_, keys)| !keys.is_empty());

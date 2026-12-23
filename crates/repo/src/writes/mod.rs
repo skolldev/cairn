@@ -2,6 +2,7 @@
 
 pub(crate) mod branches;
 mod commit;
+mod conflict;
 mod discard;
 mod ignore;
 mod index;
@@ -128,6 +129,7 @@ impl LocalWrite {
             } => Refresh::Index(Touched::default()),
             LocalWrite::Discard(_)
             | LocalWrite::RestoreDiscarded(_)
+            | LocalWrite::RestoreFile { .. }
             | LocalWrite::ApplyPart {
                 to: PatchTarget::Discard,
                 ..
@@ -157,6 +159,8 @@ impl LocalWrite {
             LocalWrite::MarkResolved(_)
             | LocalWrite::Ignore { .. }
             | LocalWrite::TakeSide { .. }
+            | LocalWrite::ResolveConflict(_)
+            | LocalWrite::ReopenConflict(_)
             | LocalWrite::OpenMergetool(_) => Refresh::Status,
             // Some change any file, and so can a commit's hooks.
             _ => Refresh::RefsAndStatus,
@@ -177,6 +181,7 @@ impl LocalWrite {
             } => index::apply_part(write, request, saw, part, *to),
             LocalWrite::Discard(paths) => discard::discard(write, paths),
             LocalWrite::RestoreDiscarded(copy) => kept::restore(write, copy),
+            LocalWrite::RestoreFile { path, from } => discard::restore_from(write, path, from),
             LocalWrite::Commit(request) => commit::commit(write, request),
             LocalWrite::SwitchDetached(id) => branches::switch_detached(write, id),
             LocalWrite::CreateBranch { name, at, switch } => {
@@ -209,6 +214,8 @@ impl LocalWrite {
             }
             LocalWrite::MarkResolved(paths) => integrate::mark_resolved(write, paths),
             LocalWrite::TakeSide { paths, side } => integrate::take_side(write, paths, *side),
+            LocalWrite::ResolveConflict(request) => conflict::resolve(write, request),
+            LocalWrite::ReopenConflict(request) => conflict::reopen(write, request),
             LocalWrite::OpenMergetool(path) => integrate::mergetool(write, path),
             LocalWrite::StashPush {
                 message,

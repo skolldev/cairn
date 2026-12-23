@@ -4,17 +4,18 @@
 //! what the user does to them: the current line, what is selected, and what is asked of the
 //! Repo service.
 
-mod body;
+pub mod body;
 mod document;
-mod geometry;
+pub mod geometry;
 mod header;
 pub mod keys;
 mod pictures;
+pub mod plain;
 mod staging;
-mod states;
+pub mod states;
 #[cfg(test)]
 mod tests;
-mod text;
+pub mod text;
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
@@ -40,6 +41,8 @@ use body::{Chars, DiffRowsElement, Drawn, Spot};
 use document::{At, Document, Options, Side};
 use geometry::{Geometry, Metrics, Numbers, Scroll};
 use pictures::Pictures;
+
+pub use body::thousands;
 use staging::Applying;
 
 /// Lines of context a file opens with, git's own default.
@@ -104,6 +107,8 @@ pub struct DiffView {
     hovered: Option<(usize, Side)>,
 
     applying: Option<Applying>,
+    /// It shows whole files for another view, and no diff.
+    plain: Option<plain::Plain>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -187,6 +192,15 @@ impl DiffView {
                 cx.notify();
             }),
         ];
+        Self::empty(operations, selection, subscriptions, cx)
+    }
+
+    fn empty(
+        operations: Operations,
+        selection: Entity<Selection>,
+        subscriptions: Vec<Subscription>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             operations,
             selection,
@@ -217,6 +231,7 @@ impl DiffView {
             drag: None,
             hovered: None,
             applying: None,
+            plain: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1045,6 +1060,18 @@ impl DiffView {
     }
 }
 
+/// What a view with no diff has in place of a question.
+fn no_request() -> DiffRequest {
+    DiffRequest {
+        source: DiffSource::Untracked,
+        path: cairn_repo::RepoPath::new(""),
+        from: None,
+        context: 0,
+        ignore_whitespace: false,
+        unlimited: false,
+    }
+}
+
 /// Whether two requests are about the same file and the same sides of it. An untracked file is the
 /// same one once some of it is staged.
 fn is_same_file(before: &DiffRequest, now: &DiffRequest) -> bool {
@@ -1071,7 +1098,7 @@ impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_cursor_in_view();
         let palette = cx.palette().clone();
-        let header = self.header(cx).into_any_element();
+        let header = (self.plain.is_none()).then(|| self.header(cx).into_any_element());
         let conflict = self.conflict(cx);
         let content = match self.state(window, cx) {
             Some(state) => state,
@@ -1083,7 +1110,18 @@ impl Render for DiffView {
                 .child(Scrollbar::horizontal(&self.scroll).id("diff-scroll-x"))
                 .context_menu({
                     let view = cx.entity();
-                    move |menu, _, cx| view.read(cx).menu(menu)
+                    move |menu, window, cx| {
+                        let (menu, own) = {
+                            let view = view.read(cx);
+                            let own = view.plain.as_ref().zip(view.cursor);
+                            let own = own.map(|(plain, line)| (plain.menu.clone(), line));
+                            (view.menu(menu), own)
+                        };
+                        match own {
+                            Some((add, line)) => add(menu, line, window, cx),
+                            None => menu,
+                        }
+                    }
                 })
                 .into_any_element(),
         };
@@ -1097,7 +1135,11 @@ impl Render for DiffView {
         let root = div()
             .id("diff")
             .debug_selector(|| "diff".to_owned())
-            .key_context(keys::CONTEXT)
+            .key_context(
+                self.plain
+                    .as_ref()
+                    .map_or(keys::CONTEXT, |plain| plain.context),
+            )
             .track_focus(&self.focus)
             .on_action(cx.listener(|view, _: &crate::actions::CloseFile, _, cx| {
                 if !view.escape(cx) {
@@ -1111,7 +1153,12 @@ impl Render for DiffView {
             )
             .on_action(
                 cx.listener(|view, _: &crate::actions::ToggleWhitespace, _, cx| {
-                    view.toggle_whitespace(cx);
+                    // Not a diff's to ignore: the view around it has its own way.
+                    if view.plain.is_some() {
+                        cx.propagate();
+                    } else {
+                        view.toggle_whitespace(cx);
+                    }
                 }),
             );
         on!(root,
@@ -1143,7 +1190,7 @@ impl Render for DiffView {
         .flex()
         .flex_col()
         .bg(palette.background)
-        .child(header)
+        .children(header)
         .children(conflict)
         .child(div().flex_1().min_h_0().child(content))
     }

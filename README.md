@@ -12,12 +12,12 @@ Cairn is young: its layout still changes, and there may be no release yet.
 - **Commit graph:** every branch's history in lanes, with the working tree as the top row.
 - **Staging:** by file, hunk or single line, beside the commit message.
 - **Diffs:** unified or side by side, with syntax highlighting. They match what `git diff` shows. A changed picture is shown as it was and as it is.
-- **Everyday git:** commit, branch, merge, rebase, cherry-pick, stash and tag. While a merge or rebase is stopped on a conflict, Cairn opens your `git mergetool`, continues or aborts.
+- **Everyday git:** commit, branch, merge, rebase, cherry-pick, stash and tag. A merge or rebase that stops on a conflict is resolved right there, with both sides above and the result below, or in your `git mergetool`.
 - **Remotes:** fetch, pull and push, with the credential helper and SSH keys git already uses, or a token for GitHub and Azure DevOps.
 
 What you change in a terminal shows up in Cairn by itself, so the two work side by side.
 
-It has no pull requests, no conflict editor of its own, no interactive rebase and no submodule management.
+It has no pull requests, no interactive rebase and no submodule management.
 
 ## Speed is the goal
 
@@ -83,6 +83,10 @@ These are all of them. The app lists them too, under Settings, and the command p
 | Find commit | `Ctrl+F` | `Cmd+F` |
 | Filter branches and tags | `Ctrl+Alt+F` | `Cmd+Option+F` |
 | Close diff | `Esc` | `Esc` |
+| Go back | `Alt+Left` `Ctrl+[` | `Option+Left` `Cmd+[` |
+| Go forward | `Alt+Right` `Ctrl+]` | `Option+Right` `Cmd+]` |
+| File history | `Ctrl+Alt+H` | `Cmd+Option+H` |
+| Blame | `Ctrl+Alt+B` | `Cmd+Option+B` |
 | Toggle git log | `Ctrl+J` | `Cmd+J` |
 | **Changes** | | |
 | Write commit message | `Ctrl+Shift+M` | `Cmd+Shift+M` |
@@ -122,6 +126,8 @@ These are all of them. The app lists them too, under Settings, and the command p
 | Ignore whitespace changes | `W` | `W` |
 | Wrap long lines | `Z` `Alt+Z` | `Z` `Option+Z` |
 | Open in editor | `E` | `E` |
+| File history | `H` | `H` |
+| Blame | `B` | `B` |
 | **In an interactive rebase** | | |
 | Pick: keep as it is | `P` | `P` |
 | Reword | `R` | `R` |
@@ -146,6 +152,36 @@ These are all of them. The app lists them too, under Settings, and the command p
 | Redo | `Ctrl+Shift+Z` `Ctrl+Y` | `Cmd+Shift+Z` `Cmd+Y` |
 | Start the rebase | `Ctrl+Enter` | `Cmd+Enter` |
 | Cancel | `Esc` | `Esc` |
+| **In a file's blame** | | |
+| Show the line's commit | `Enter` `Space` | `Enter` `Space` |
+| Blame before this change | `B` | `B` |
+| Back to the later version | `Backspace` | `Backspace` |
+| Next lines of the same commit | `N` `Ctrl+Down` | `N` `Cmd+Down` |
+| Previous lines of the same commit | `P` `Ctrl+Up` | `P` `Cmd+Up` |
+| File history | `H` | `H` |
+| Ignore whitespace changes | `W` | `W` |
+| **While resolving a conflict** | | |
+| Take the left side | `1` `Alt+1` | `1` `Option+1` |
+| Take the right side | `2` `Alt+2` | `2` `Option+2` |
+| Take both sides | `3` `Alt+3` | `3` `Option+3` |
+| Take neither side | `0` `Alt+0` | `0` `Option+0` |
+| Back to unresolved | `Backspace` `Delete` | `Backspace` `Delete` |
+| Show the base | `B` `Alt+B` | `B` `Option+B` |
+| Next conflict | `N` `Ctrl+Down` `Alt+Down` `F7` | `N` `Cmd+Down` `Option+Down` `F7` |
+| Previous conflict | `P` `Ctrl+Up` `Alt+Up` `Shift+F7` | `P` `Cmd+Up` `Option+Up` `Shift+F7` |
+| Next line | `J` `Down` | `J` `Down` |
+| Previous line | `K` `Up` | `K` `Up` |
+| Left side | `H` `Left` | `H` `Left` |
+| Right side | `L` `Right` | `L` `Right` |
+| Take this line | `Space` | `Space` |
+| Copy the line | `Ctrl+C` | `Cmd+C` |
+| Page down | `Page Down` | `Page Down` |
+| Page up | `Page Up` | `Page Up` |
+| Edit the result | `Enter` `E` | `Enter` `E` |
+| Undo | `Ctrl+Z` `U` | `Cmd+Z` `U` |
+| Redo | `Ctrl+Shift+Z` `Ctrl+Y` | `Cmd+Shift+Z` `Cmd+Y` |
+| Save without resolving | `Ctrl+S` | `Cmd+S` |
+| Mark as resolved | `Ctrl+Enter` | `Cmd+Enter` |
 | **In the sidebar** | | |
 | Switch to the branch | `Enter` | `Enter` |
 | Rename | `F2` | `F2` |

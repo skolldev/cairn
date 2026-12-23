@@ -32,7 +32,6 @@ pub use keys::{COMMANDS, bind_keys};
 pub use quick::{Asked, Quick};
 
 use crate::details_panel::DetailsPanel;
-use crate::diff_view::DiffView;
 use crate::icons::IconName;
 use crate::operations::{Form, Operations, Verdict, count, shown};
 use crate::selection::{Selected, Selection};
@@ -49,9 +48,8 @@ const NOTHING: &str = "Nothing changes yet";
 pub struct RebaseView {
     operations: Operations,
     selection: Entity<Selection>,
-    /// The focused commit, and its open file: the same panels the graph has beside it.
+    /// The focused commit: the same panel the graph has beside it.
     details: Entity<DetailsPanel>,
-    diff: Entity<DiffView>,
     focus: FocusHandle,
     list: ListState,
     /// The list has room for who made a commit and when.
@@ -142,7 +140,6 @@ impl RebaseView {
         operations: Operations,
         selection: Entity<Selection>,
         details: Entity<DetailsPanel>,
-        diff: Entity<DiffView>,
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
@@ -153,7 +150,6 @@ impl RebaseView {
             operations,
             selection,
             details,
-            diff,
             focus: cx.focus_handle().tab_stop(true),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
             wide: false,
@@ -184,7 +180,7 @@ impl RebaseView {
         }
         let from = match self.selection.read(cx).selected() {
             Selected::Commit(commit) => RebaseFrom::Commit(commit.clone()),
-            Selected::WorkingTree => RebaseFrom::Unpushed,
+            Selected::WorkingTree | Selected::Comparison(_) => RebaseFrom::Unpushed,
         };
         self.operations.clone().plan_rebase(from, window, cx);
     }
@@ -898,16 +894,11 @@ impl Render for RebaseView {
             return div().into_any_element();
         };
         let palette = cx.palette().clone();
-        let left: AnyElement = if self.selection.read(cx).file().is_some() {
-            self.diff.clone().into_any_element()
-        } else {
-            v_flex()
-                .size_full()
-                .child(self.header(open, cx))
-                .child(self.commits(open, window, cx))
-                .child(self.footer(open, cx))
-                .into_any_element()
-        };
+        let left = v_flex()
+            .size_full()
+            .child(self.header(open, cx))
+            .child(self.commits(open, window, cx))
+            .child(self.footer(open, cx));
         let right = v_flex()
             .size_full()
             .bg(palette.panel)

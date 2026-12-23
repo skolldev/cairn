@@ -89,6 +89,7 @@ impl RepoService {
             commit_slot: Slot::new("commit", &interactive),
             diff_slot: Slot::new("diff", &interactive),
             rebase_slot: Slot::new("rebase", &interactive),
+            conflict_slot: Slot::new("conflict", &interactive),
             comparison_slot: Slot::new("comparison", &interactive),
             search_slot: Slot::new("search", &background),
             file_history_slot: Slot::new("file_history", &background),
@@ -388,6 +389,10 @@ impl RepoService {
                 let span = tracing::info_span!("intent", kind = "show_comparison");
                 self.reads.show_comparison(comparison, &span);
             }
+            Intent::ShowConflict(path) => {
+                let span = tracing::info_span!("intent", kind = "show_conflict");
+                self.reads.show_conflict(path, &span);
+            }
             Intent::Search(query) => {
                 let span = tracing::info_span!("intent", kind = "search");
                 self.reads.search(query, &span);
@@ -474,6 +479,7 @@ impl RepoService {
             pending.commit.take().map(Snapshot::Commit),
             pending.diff.take().map(Snapshot::Diff),
             pending.rebase.take().map(Snapshot::Rebase),
+            pending.conflict.take().map(Snapshot::Conflict),
             pending.search.take().map(Snapshot::Search),
             pending.file_history.take().map(Snapshot::FileHistory),
             pending.blame.take().map(Snapshot::Blame),

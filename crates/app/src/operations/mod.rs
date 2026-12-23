@@ -4,6 +4,7 @@
 
 mod command;
 mod dialogs;
+mod files;
 mod follow_up;
 mod history;
 mod identity;
@@ -28,6 +29,7 @@ use gpui_component::notification::Notification;
 
 use crate::rebase_view::Asked;
 use crate::repo_model::RepoModel;
+use crate::selection::Selection;
 use follow_up::FollowUps;
 
 pub use dialogs::{Answers, Form, Verdict};
@@ -37,16 +39,22 @@ pub use dialogs::{Answers, Form, Verdict};
 pub struct Operations {
     service: Arc<RepoService>,
     repo: Entity<RepoModel>,
+    selection: Entity<Selection>,
     follow_ups: Rc<RefCell<FollowUps>>,
     rebase_asked: Rc<RefCell<Option<Asked>>>,
     planning: Rc<Cell<bool>>,
 }
 
 impl Operations {
-    pub fn new(service: Arc<RepoService>, repo: Entity<RepoModel>) -> Self {
+    pub fn new(
+        service: Arc<RepoService>,
+        repo: Entity<RepoModel>,
+        selection: Entity<Selection>,
+    ) -> Self {
         Self {
             service,
             repo,
+            selection,
             follow_ups: Rc::default(),
             rebase_asked: Rc::default(),
             planning: Rc::default(),

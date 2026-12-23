@@ -59,7 +59,18 @@ The first row of the graph, which stands for the files as they are now. It is al
 _Avoid_: WIP
 
 **Selection**:
-What the window shows: the graph row that is selected, and the file whose diff is open. Every panel follows it.
+What the window shows: the graph row that is selected or the two commits that are compared, and what is open in the graph's place, which is a file's diff, its history or its blame. Every panel follows it.
+
+**Place**:
+One state of the Selection, to which Back, Forward and Escape return.
+_Avoid_: Page, location
+
+**File history**:
+The commits that changed one file, followed back through its renames. The file as one of them left it is a **version**.
+_Avoid_: File log, revisions
+
+**Comparison**:
+Which files differ between two commits. With "since they diverged" it is what the newer side has done since the commit both came from, as a pull request shows it.
 
 **Prompt**:
 A question that git, or a program git runs such as `ssh`, asks the user before a Job can go on. Cairn either shows it or makes it fail. A Job never waits on one.
@@ -95,6 +106,16 @@ _Avoid_: Script, instructions
 **Abort**:
 Git's own exit from an in-progress merge, rebase, cherry-pick or revert. It is a Local write Job, not a way of stopping one.
 _Avoid_: Cancel
+
+**Conflict**:
+One place in a file that both sides changed differently, which git marks for the user to settle. A file with one or more is a **conflicted file**. Some have none to mark, as when one side deleted the file.
+_Avoid_: Clash, collision
+
+**Side**:
+One of the two versions a conflict is between. The user knows it by its branch or commit. git's own words, ours and theirs, are for code: a rebase turns them round.
+
+**Resolution**:
+What the user puts in a Conflict's place: lines of one Side or both, the lines from before, or text of their own.
 
 **Budget**:
 The performance one interaction must reach for a phase gate to pass. A Budget is set from measurements, and a Budget with no measurement behind it is unproven and gates nothing until a phase measures it.

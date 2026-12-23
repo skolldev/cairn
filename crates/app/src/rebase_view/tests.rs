@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cairn_repo::{JobKind, JobState, LocalWrite, Oid, RebaseFrom};
+use cairn_repo::{DiffSource, JobKind, JobState, LocalWrite, Oid, RebaseFrom, RepoPath};
 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext};
 
 use super::Quick;
@@ -113,7 +113,7 @@ impl App<'_> {
         assert!(!self.jobs_seen().iter().any(|(kind, _)| rebases(kind)));
     }
 
-    fn selected(&mut self) -> Selected {
+    fn what_is_selected(&mut self) -> Selected {
         self.workspace.read_with(self.cx, |workspace, cx| {
             workspace.selection.read(cx).selected().clone()
         })
@@ -320,7 +320,7 @@ fn changes_to_the_plan_can_be_taken_back_and_cancel_asks_only_when_there_are_any
     assert!(app.shown("graph"));
     // The graph has the keyboard again. Seen red: focus left with the list that is gone.
     app.press("home down");
-    assert_eq!(app.selected(), Selected::Commit(before.clone()));
+    assert_eq!(app.what_is_selected(), Selected::Commit(before.clone()));
     assert_eq!(f.id("HEAD"), before);
 }
 
@@ -371,6 +371,29 @@ fn a_commit_can_be_dragged_but_not_past_a_merge(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_opens_over_the_plan_and_closes_to_it(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = f.plan(cx, "HEAD~4");
+    app.press("up d");
+    let commit = f.id("HEAD~3");
+    app.workspace.update(app.cx, |workspace, cx| {
+        workspace.selection.update(cx, |selection, cx| {
+            let source = DiffSource::Commit(commit);
+            selection.open_file(source, RepoPath::new("two.txt"), None, cx);
+        });
+    });
+    app.wait_for("diff");
+    assert!(!app.shown("rebase:list"));
+    // Seen red: the keys still going to the list, which isn't drawn.
+    app.press("escape");
+    app.wait_for("rebase:list");
+    // The plan is as it was, and its list has the keyboard.
+    assert!(app.shown(&action(&f, "HEAD~3", "Drop")));
+    app.press("p");
+    assert!(app.shown(&action(&f, "HEAD~3", "Pick")));
+}
+
+#[gpui::test]
 fn it_warns_of_commits_on_a_remote_only_when_they_change(cx: &mut TestAppContext) {
     let f = fixture();
     let origin = f.dir.path().join("origin.git");
@@ -415,7 +438,7 @@ fn a_refused_plan_stays_open_and_one_that_stops_makes_way_for_the_conflict(
         app.draw();
         app.shown("in-progress") && !app.shown("rebase")
     });
-    assert_eq!(app.selected(), Selected::WorkingTree);
+    assert_eq!(app.what_is_selected(), Selected::WorkingTree);
     app.operate(|operations, _, _| operations.write(LocalWrite::Abort));
     app.until("it is aborted", |app| {
         app.draw();

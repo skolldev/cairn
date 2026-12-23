@@ -12,10 +12,10 @@ use crate::SwitchTarget;
 use crate::network::{self, PushRejection};
 use crate::writes::{branches, integrate, worktrees};
 use crate::{
-    AuthFailure, Blame, CommitDetails, CommitSummary, Compared, DiffRequest, FileChange, FileDiff,
-    FileHistory, GraphOptions, HeadMove, LocalWrite, Oid, PatchTarget, PushRequest, RebaseRange,
-    RefName, Refs, RepoPath, RepoState, SearchQuery, TokensSnapshot, Undo, UndoStep, switch,
-    writes,
+    AuthFailure, Blame, CommitDetails, CommitSummary, Compared, ConflictAnswer, DiffRequest,
+    FileChange, FileDiff, FileHistory, GraphOptions, HeadMove, LocalWrite, Oid, PatchTarget,
+    PushRequest, RebaseRange, RefName, Refs, RepoPath, RepoState, SearchQuery, TokensSnapshot,
+    Undo, UndoStep, switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -59,6 +59,9 @@ pub enum Snapshot {
     Diff(Arc<DiffSnapshot>),
     /// The commits [`Intent::ShowRebase`] asked for.
     Rebase(Arc<RebaseSnapshot>),
+    /// The conflicted file [`Intent::ShowConflict`] named. A generation can publish twice, the
+    /// second time with what git makes of the file.
+    Conflict(Arc<ConflictSnapshot>),
     /// What the repository is in the middle of, its remotes and its user.
     State(Arc<StateSnapshot>),
     /// The hits of [`Intent::Search`], published as they are found, as the graph is.
@@ -297,8 +300,14 @@ impl JobSnapshot {
     /// later, its Job fails if the repository has moved on, and changes nothing.
     pub fn undo(&self) -> Option<Undo> {
         let discarded = || {
+            let what = match &self.kind {
+                JobKind::Write(LocalWrite::RestoreFile { path, .. }) => {
+                    format!("Bring back {path} as it was")
+                }
+                _ => "Bring back what was discarded".to_owned(),
+            };
             Some(Undo {
-                what: "Bring back what was discarded".to_owned(),
+                what,
                 intent: self.restore_discarded()?,
             })
         };
@@ -311,12 +320,13 @@ impl JobSnapshot {
         self.undo.clone().or_else(discarded).or_else(rebased)
     }
 
-    /// Undoes what this Job discarded, if it has ended and kept a copy.
+    /// Undoes what this Job discarded or wrote over, if it has ended and kept a copy.
     pub fn restore_discarded(&self) -> Option<Intent> {
         let discards = matches!(
             self.kind,
             JobKind::Write(
                 LocalWrite::Discard(_)
+                    | LocalWrite::RestoreFile { .. }
                     | LocalWrite::ApplyPart {
                         to: PatchTarget::Discard,
                         ..
@@ -404,6 +414,7 @@ pub type CommitsSnapshot = SlotSnapshot<Vec<CommitSummary>>;
 pub type CommitSnapshot = SlotSnapshot<CommitDetails>;
 pub type DiffSnapshot = SlotSnapshot<DiffAnswer>;
 pub type RebaseSnapshot = SlotSnapshot<RebaseRange>;
+pub type ConflictSnapshot = SlotSnapshot<ConflictAnswer>;
 pub type StateSnapshot = SlotSnapshot<RepoState>;
 pub type HeadMovesSnapshot = SlotSnapshot<Vec<HeadMove>>;
 pub type SubmodulesSnapshot = SlotSnapshot<Vec<Submodule>>;

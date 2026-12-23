@@ -6,7 +6,7 @@
 mod badges;
 mod column;
 mod commits;
-mod date;
+pub mod date;
 mod lanes;
 mod menu;
 mod rows;
@@ -34,7 +34,7 @@ use gpui_component::{Icon, IconName, Sizable as _};
 use crate::actions;
 use crate::operations::Operations;
 use crate::repo_model::RepoModel;
-use crate::selection::{Reveal, Selected, Selection};
+use crate::selection::{Compare, End, Reveal, Selected, Selection};
 use crate::settings::Settings;
 use crate::theme::ActivePalette;
 use badges::Badges;
@@ -43,6 +43,8 @@ use commits::Commits;
 use menu::OpenMenu;
 use scroll::{ROW, Scroll};
 use search::Search;
+
+pub use rows::Fill;
 
 /// A history this long opens slowly without a commit-graph file.
 const LARGE: usize = 50_000;
@@ -67,6 +69,8 @@ pub struct GraphView {
     commits_error: Option<SharedString>,
     /// What this view last knew to be selected: anything else was selected elsewhere.
     selected: Selected,
+    /// Of two commits being compared, the one a third would be compared with.
+    anchor: Option<Oid>,
     /// A commit to scroll to once its row has been read.
     awaited: Option<Oid>,
     lanes: LanesColumn,
@@ -157,6 +161,7 @@ impl GraphView {
             commits: Commits::default(),
             commits_error: None,
             selected: Selected::default(),
+            anchor: None,
             awaited: None,
             lanes: LanesColumn::limited_to(Settings::get(cx).lanes_width),
             settled_at: 0.,
@@ -341,7 +346,75 @@ impl GraphView {
         match selected {
             Selected::WorkingTree => Some(0),
             Selected::Commit(commit) => self.graph.as_ref()?.layout.row_of(commit),
+            Selected::Comparison(compare) => self.graph.as_ref()?.layout.row_of(&compare.to.id),
         }
+    }
+
+    /// The older of two commits being compared.
+    fn compared_row(&self) -> Option<usize> {
+        match &self.selected {
+            Selected::Comparison(compare) => self.graph.as_ref()?.layout.row_of(&compare.from.id),
+            _ => None,
+        }
+    }
+
+    /// What this commit's row says of it, while the graph still knows.
+    pub fn subject(&mut self, commit: &Oid) -> Option<SharedString> {
+        let text = self.commits.get(&commits::Key::of(commit))?;
+        Some(text.subject.clone())
+    }
+
+    /// Compares the selected commit with the one on this row. With either of two that are being
+    /// compared already, the other is selected again.
+    fn compare_with_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(graph) = self.graph.as_ref().filter(|graph| row < graph.layout.len()) else {
+            return;
+        };
+        let (anchor, other) = match &self.selected {
+            Selected::WorkingTree => (None, None),
+            Selected::Commit(commit) => (Some(commit.clone()), None),
+            Selected::Comparison(Compare { from, to, .. }) => {
+                if self.anchor.as_ref() == Some(&from.id) {
+                    (Some(from.id.clone()), Some(to.id.clone()))
+                } else {
+                    (Some(to.id.clone()), Some(from.id.clone()))
+                }
+            }
+        };
+        let (Some(anchor), true) = (anchor, row > 0) else {
+            self.select_row(row, cx);
+            return;
+        };
+        let clicked = graph.layout.id(row);
+        let selected = if clicked == anchor {
+            let Some(other) = other else {
+                return;
+            };
+            Selected::Commit(other)
+        } else if other.as_ref() == Some(&clicked) {
+            Selected::Commit(anchor)
+        } else {
+            let older = graph.layout.row_of(&anchor).is_none_or(|at| at > row);
+            let ends = [anchor.clone(), clicked].map(End::commit);
+            let [from, to] = if older {
+                ends
+            } else {
+                let [anchor, clicked] = ends;
+                [clicked, anchor]
+            };
+            self.anchor = Some(anchor);
+            Selected::Comparison(Compare {
+                from,
+                to,
+                since_diverged: false,
+            })
+        };
+        self.awaited = None;
+        self.scroll.reveal(row);
+        self.selected = selected.clone();
+        self.selection
+            .update(cx, |selection, cx| selection.select(selected, cx));
+        cx.notify();
     }
 
     fn selected_row(&self) -> Option<usize> {
@@ -384,6 +457,7 @@ impl GraphView {
         match self.selected.clone() {
             Selected::WorkingTree => self.scroll.reveal(0),
             Selected::Commit(commit) => self.reveal(&commit),
+            Selected::Comparison(compare) => self.reveal(&compare.to.id),
         }
     }
 
@@ -478,7 +552,7 @@ impl GraphView {
                 Selected::WorkingTree => {
                     window.dispatch_action(Box::new(actions::FocusCommitMessage), cx);
                 }
-                Selected::Commit(_) => self.open_menu_of_selected(window, cx),
+                _ => self.open_menu_of_selected(window, cx),
             },
             _ => return,
         }

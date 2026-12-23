@@ -439,7 +439,7 @@ fn submodule(text: &TextDiff) -> State {
 }
 
 /// A size as people read it.
-pub(super) fn bytes(size: u64) -> String {
+pub fn bytes(size: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if size < 1024 {
         return format!("{size} bytes");

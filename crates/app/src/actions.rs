@@ -26,6 +26,11 @@ actions!(
         NextTab,
         PreviousTab,
         CloseFile,
+        FileHistory,
+        BlameFile,
+        CompareWithHead,
+        GoBack,
+        GoForward,
         CommandPalette,
         OpenSettings,
         ShowShortcuts,
@@ -100,6 +105,13 @@ pub enum Needs {
     /// HEAD on a branch.
     Branch,
     Stash,
+    /// An open file: its diff, its history or its blame.
+    File,
+    /// A commit selected in the graph.
+    Commit,
+    /// A place to go back to, or forward again.
+    Back,
+    Forward,
     /// A merge, rebase, cherry-pick or revert that git stopped in.
     InProgress,
 }
@@ -167,6 +179,11 @@ pub const COMMANDS: &[Command] = &[
     command!(View, SelectNext, "Select next commit", [], Repository, "down"),
     command!(View, SelectPrevious, "Select previous commit", [], Repository, "up"),
     command!(View, CloseFile, "Close diff", ["escape"], Repository, "back graph"),
+    command!(View, GoBack, "Go back", ["alt-left", "secondary-["], Back, "previous navigate"),
+    command!(View, GoForward, "Go forward", ["alt-right", "secondary-]"], Forward, "next navigate"),
+    command!(View, FileHistory, "File history", ["secondary-alt-h"], File, "log versions"),
+    command!(View, BlameFile, "Blame", ["secondary-alt-b"], File, "annotate who changed"),
+    command!(View, CompareWithHead, "Compare selected commit with HEAD", [], Commit, "diff branches"),
     command!(View, ToggleDiffLayout, "Toggle side-by-side diff", [], Nothing, "unified split"),
     command!(View, ToggleWhitespace, "Toggle whitespace changes in diffs", [], Nothing, "ignore spaces"),
     command!(View, ToggleGitLog, "Toggle git log", ["secondary-j"], Repository, "jobs output history commands console"),

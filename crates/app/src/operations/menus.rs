@@ -17,7 +17,7 @@ use crate::settings::Settings;
 use crate::theme::ActivePalette as _;
 
 /// One line of a menu.
-struct Item {
+pub(super) struct Item {
     icon: IconName,
     label: String,
     /// Shows its shortcut. `run` does the work.
@@ -27,7 +27,7 @@ struct Item {
     danger: bool,
 }
 
-fn item(icon: IconName, label: impl Into<String>) -> Item {
+pub(super) fn item(icon: IconName, label: impl Into<String>) -> Item {
     Item {
         icon,
         label: label.into(),
@@ -38,12 +38,12 @@ fn item(icon: IconName, label: impl Into<String>) -> Item {
 }
 
 impl Item {
-    fn key(mut self, action: impl Action) -> Self {
+    pub(super) fn key(mut self, action: impl Action) -> Self {
         self.action = Some(Box::new(action));
         self
     }
 
-    fn unless(mut self, reason: Option<impl Into<String>>) -> Self {
+    pub(super) fn unless(mut self, reason: Option<impl Into<String>>) -> Self {
         if self.unless.is_none() {
             self.unless = reason.map(Into::into);
         }
@@ -55,7 +55,11 @@ impl Item {
         self
     }
 
-    fn run(self, menu: PopupMenu, run: impl Fn(&mut Window, &mut App) + 'static) -> PopupMenu {
+    pub(super) fn run(
+        self,
+        menu: PopupMenu,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> PopupMenu {
         let icon = Icon::new(self.icon).small();
         if let Some(reason) = self.unless {
             let label = self.label.clone();
@@ -101,7 +105,7 @@ fn open(menu: PopupMenu, label: String, url: String) -> PopupMenu {
 
 impl Operations {
     /// `run`, as what one of this menu's items does.
-    fn does(
+    pub(super) fn does(
         &self,
         run: impl Fn(&Operations, &mut Window, &mut App) + 'static,
     ) -> impl Fn(&mut Window, &mut App) + 'static {
@@ -203,6 +207,7 @@ impl Operations {
                 })
             })
             .separator();
+        let menu = self.compare_commit(menu, &id, cx);
         let menu = match self.web(None, cx) {
             Some(web) => open(
                 menu,
@@ -391,6 +396,7 @@ impl Operations {
                 self.does(move |this, window, cx| this.delete_branch(&name, window, cx))
             })
             .separator();
+        let menu = self.compare_ref(menu, entry, cx);
         let menu = self.in_graph(menu, &entry.name, cx).separator();
         let menu = self.on_the_web(menu, there, cx);
         copy(menu, "Copy name", name)
@@ -421,6 +427,7 @@ impl Operations {
                 self.does(move |this, window, cx| this.delete_remote_branch(&full, window, cx))
             })
             .separator();
+        let menu = self.compare_ref(menu, entry, cx);
         let menu = self.in_graph(menu, &full, cx).separator();
         let menu = self.on_the_web(menu, there, cx);
         copy(menu, "Copy name", short)
@@ -468,6 +475,7 @@ impl Operations {
                 self.does(move |this, window, cx| this.delete_tag(&name, window, cx))
             })
             .separator();
+        let menu = self.compare_ref(menu, entry, cx);
         let menu = self.in_graph(menu, &full, cx).separator();
         let menu = match self.web(None, cx) {
             Some(web) => open(menu, format!("Open on {}", web.site()), web.tag(&name)),
