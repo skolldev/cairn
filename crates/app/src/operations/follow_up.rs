@@ -185,7 +185,7 @@ impl Operations {
             PushRequest::Branch { remote, to, .. } | PushRequest::Overwrite { remote, to, .. } => {
                 format!("{remote}/{to}")
             }
-            PushRequest::DeleteBranch { remote, branch } => format!("{remote}/{branch}"),
+            PushRequest::DeleteBranch { remote, branch, .. } => format!("{remote}/{branch}"),
             _ => return false,
         };
         let this = self.clone();

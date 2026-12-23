@@ -50,9 +50,13 @@ pub(crate) fn push(transfer: &mut Transfer, request: &PushRequest) -> Result<(),
         PushRequest::Tag { remote, tag } => {
             to(&[], remote, format!("refs/tags/{tag}:refs/tags/{tag}"))
         }
-        PushRequest::DeleteBranch { remote, branch } => to(
+        PushRequest::DeleteBranch {
+            remote,
+            branch,
+            expected,
+        } => to(
             &[
-                format!("--force-with-lease=refs/heads/{branch}"),
+                format!("--force-with-lease=refs/heads/{branch}:{expected}"),
                 "--delete".to_owned(),
             ],
             remote,

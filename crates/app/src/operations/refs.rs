@@ -14,6 +14,18 @@ struct Doomed {
     only_here: Option<usize>,
 }
 
+/// The branch on the remote that a local one can take along when it is deleted.
+#[derive(Clone)]
+struct OnRemote {
+    remote: String,
+    branch: String,
+    /// Where it is, as far as the user can see.
+    expected: Oid,
+    /// Commits that go with the two, when that is known. The local branch alone may lose none,
+    /// because this one has them.
+    only_on_both: Option<usize>,
+}
+
 impl Operations {
     /// Asks for a name, and creates a branch at `at`, or at HEAD.
     pub fn create_branch(&self, at: Option<String>, window: &mut Window, cx: &mut App) {
@@ -191,10 +203,17 @@ impl Operations {
             .then(|| repo.local(&first.name)?.upstream.as_ref())
             .flatten();
         let gone = upstream.filter(|up| up.target.is_none());
-        let on_remote = upstream
-            .filter(|up| up.target.is_some())
-            .and_then(|up| repo.on_remote(&up.name))
-            .filter(|(remote, branch)| !repo.is_default_branch(remote, branch));
+        let on_remote = upstream.and_then(|up| {
+            let (remote, branch) = repo.on_remote(&up.name)?;
+            let on_remote = OnRemote {
+                expected: up.target.clone()?,
+                only_on_both: (repo.local(&first.name).zip(repo.find(&up.name)))
+                    .and_then(|(here, there)| self.only_on_both(here, there, cx)),
+                remote,
+                branch,
+            };
+            (!repo.is_default_branch(&on_remote.remote, &on_remote.branch)).then_some(on_remote)
+        });
         let lost: usize = doomed.iter().filter_map(|branch| branch.only_here).sum();
         let unknown = doomed.iter().any(|branch| branch.only_here.is_none());
 
@@ -210,7 +229,7 @@ impl Operations {
                 gone.name.short()
             ));
         }
-        if let Some((remote, branch)) = &on_remote {
+        if let Some(OnRemote { remote, branch, .. }) = &on_remote {
             form = form.toggle(
                 "remote",
                 format!("Delete {remote}/{branch} on the remote too"),
@@ -238,6 +257,9 @@ impl Operations {
         let restore = format!("git branch {} {}", first.name, first.target.short(10));
         let shared = on_remote.clone();
         let check = move |answers: &Answers, _: &App| {
+            let shared = shared.as_ref().filter(|_| answers.on("remote"));
+            let lost = shared.map_or(Some(lost), |there| there.only_on_both);
+            let (lost, unknown) = (lost.unwrap_or(0), unknown || lost.is_none());
             let mut verdict = Verdict::ready(if single {
                 "Delete branch".to_owned()
             } else {
@@ -261,7 +283,9 @@ impl Operations {
                         verdict.note(format!("Until git cleans up, `{restore}` brings it back."));
                 }
             } else if unknown {
-                verdict = verdict.note(if single {
+                verdict = verdict.note(if shared.is_some() {
+                    "Cairn can't tell yet whether another branch has the commits on it."
+                } else if single {
                     "If it has commits that aren't merged, git refuses and Cairn asks again."
                 } else {
                     "git leaves those with commits that aren't merged."
@@ -269,9 +293,7 @@ impl Operations {
             } else {
                 verdict = verdict.note("Every commit on it is on another branch or tag too.");
             }
-            if answers.on("remote")
-                && let Some((remote, _)) = &shared
-            {
+            if let Some(OnRemote { remote, .. }) = shared {
                 verdict = verdict
                     .warn(format!("Everyone who uses {remote} loses it there."))
                     .danger();
@@ -286,11 +308,12 @@ impl Operations {
                     this.delete_now(&branch.name, &branch.target, force);
                 }
                 if answers.on("remote")
-                    && let Some((remote, branch)) = &on_remote
+                    && let Some(there) = &on_remote
                 {
                     this.push_now(PushRequest::DeleteBranch {
-                        remote: remote.clone(),
-                        branch: branch.clone(),
+                        remote: there.remote.clone(),
+                        branch: there.branch.clone(),
+                        expected: there.expected.clone(),
                     });
                 }
             });
@@ -351,6 +374,13 @@ impl Operations {
         let Some((remote, branch)) = repo.on_remote(name) else {
             return;
         };
+        // What goes is what the user sees there, and not what a fetch brings while they read.
+        let Some(entry) = repo.find(name) else {
+            return;
+        };
+        let lost = self.only_on(entry, cx).filter(|n| *n > 0);
+        let at = entry.target.short(10).to_owned();
+        let expected = entry.target.clone();
         let default = repo.is_default_branch(&remote, &branch);
         let local = repo.refs().and_then(|refs| {
             let tracks =
@@ -361,6 +391,7 @@ impl Operations {
         let push = PushRequest::DeleteBranch {
             remote: remote.clone(),
             branch: branch.clone(),
+            expected,
         };
         let command = command::push(&push);
         let title = format!("Delete {branch} on {remote}");
@@ -369,6 +400,12 @@ impl Operations {
                 .danger()
                 .command(command.clone())
                 .lose(format!("Everyone who uses {remote} loses {branch} there."));
+            if let Some(lost) = lost {
+                verdict = verdict.lose(format!(
+                    "{} on it, up to {at}, and on no other branch or tag here, will be lost.",
+                    count(lost, "commit")
+                ));
+            }
             if default {
                 verdict = verdict.warn(format!("{branch} looks like {remote}'s default branch."));
             }

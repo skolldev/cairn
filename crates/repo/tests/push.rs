@@ -200,29 +200,31 @@ fn a_forced_push_replaces_what_the_branch_had_and_never_a_coworkers_commit() {
 }
 
 #[test]
-fn a_remote_branch_is_deleted_unless_it_moved_since_the_last_fetch() {
+fn a_remote_branch_is_deleted_only_with_the_commits_the_user_saw() {
     let team = Team::new();
-    team.coworker_pushes("old");
+    let seen = team.coworker_pushes("old");
     git(&team.repo, &["fetch", "-q"]);
     let later = team.coworker_pushes("old");
     // Only the branch goes, and not this.
     git(&team.coworker, &["tag", "old"]);
     git(&team.coworker, &["push", "-q", "origin", "refs/tags/old"]);
     let harness = opened(&team);
-    let request = PushRequest::DeleteBranch {
+    let request = |expected: &str| PushRequest::DeleteBranch {
         remote: ORIGIN.to_owned(),
         branch: "old".to_owned(),
+        expected: Oid::from_hex(expected),
     };
 
-    // Seen red without the lease: the coworker's second commit goes with the branch.
-    assert_eq!(
-        rejected(&harness, request.clone()),
-        PushRejection::StaleLease
-    );
-    assert_eq!(team.on_remote("refs/heads/old"), later);
-
-    git(&team.repo, &["fetch", "-q"]);
-    succeeds(&harness, request);
+    // Seen red without the lease: the coworker's second commit goes with the branch. And after the
+    // fetch with a lease that names no commit: nobody had looked at what it brought.
+    for fetched in [false, true] {
+        if fetched {
+            git(&team.repo, &["fetch", "-q"]);
+        }
+        assert_eq!(rejected(&harness, request(&seen)), PushRejection::StaleLease);
+        assert_eq!(team.on_remote("refs/heads/old"), later);
+    }
+    succeeds(&harness, request(&later));
     assert_eq!(team.on_remote("refs/heads/old"), "");
     assert_eq!(tip(&team.repo, "refs/remotes/origin/old"), "");
     assert_ne!(team.on_remote("refs/tags/old"), "");
@@ -295,6 +297,7 @@ fn what_the_remote_prints_gives_links_and_its_refusal_a_reason() {
     let deletion = PushRequest::DeleteBranch {
         remote: ORIGIN.to_owned(),
         branch: "main".to_owned(),
+        expected: Oid::from_hex(tip(&team.repo, "refs/remotes/origin/main")),
     };
     assert_eq!(
         rejected(&harness, deletion),

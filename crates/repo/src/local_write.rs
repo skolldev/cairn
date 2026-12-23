@@ -539,11 +539,12 @@ pub enum PushRequest {
         remote: String,
         tag: String,
     },
-    /// Delete this branch on the remote, unless it has moved since the last fetch. The caller
-    /// confirms this first.
+    /// Delete this branch on the remote, as long as it is still at `expected`: the commit the user
+    /// was shown and confirmed. An automatic fetch can have brought more since.
     DeleteBranch {
         remote: String,
         branch: String,
+        expected: Oid,
     },
     DeleteTag {
         remote: String,

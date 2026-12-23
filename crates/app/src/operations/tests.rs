@@ -803,3 +803,28 @@ fn a_file_no_copy_can_be_kept_of_is_named_before_it_goes(cx: &mut TestAppContext
     app.click("dialog:submit");
     app.until("it is gone", |_| !large.exists());
 }
+
+#[gpui::test]
+fn a_branch_deleted_here_and_on_the_remote_names_the_commits_that_go(cx: &mut TestAppContext) {
+    let f = fixture();
+    f.branch_with_work("topic");
+    git(&f.repo, &["push", "--quiet", "-u", "origin", "topic"]);
+    let mut app = f.open(cx);
+    app.operate(|operations, window, cx| operations.delete_branch("topic", window, cx));
+    let kept = "dialog:note:Every commit on it is on another branch or tag too.";
+    let lost = "dialog:note:1 commit on it, and on no other branch or tag, will be lost.";
+    assert!(app.shown(kept) && !app.shown(lost));
+    app.click("dialog:toggle:remote");
+    // Seen red: the remote's branch still counted as the other one that has them.
+    assert!(app.shown(lost) && !app.shown(kept));
+
+    // A fetch while the dialog is open brings a commit nobody has looked at.
+    let theirs = f.others_push("topic");
+    git(&f.repo, &["fetch", "--quiet"]);
+    app.click("dialog:submit");
+    app.until("a fetch is offered", |app| {
+        app.draw();
+        app.shown("offer:Fetch")
+    });
+    assert_eq!(rev(&f.origin, "topic"), theirs);
+}

@@ -391,8 +391,17 @@ impl Operations {
     /// How many commits this branch has that no other branch or tag has, here or on a remote.
     /// `None` when the graph can't tell.
     pub(super) fn only_on(&self, branch: &RefEntry, cx: &App) -> Option<usize> {
-        let others = self.commits_of_refs(&branch.name, cx)?;
+        let others = self.commits_of_refs(&[&branch.name], cx)?;
         reach::only_from(self.repo.read(cx).history()?, &branch.target, &others)
+    }
+
+    /// How many commits these two branches have that nothing else has, for when both go.
+    pub(super) fn only_on_both(&self, one: &RefEntry, two: &RefEntry, cx: &App) -> Option<usize> {
+        let mut others = self.commits_of_refs(&[&one.name, &two.name], cx)?;
+        let history = self.repo.read(cx).history()?;
+        let of_one = reach::only_from(history, &one.target, &others)?;
+        others.push(one.target.clone());
+        Some(of_one + reach::only_from(history, &two.target, &others)?)
     }
 
     /// How many commits no branch or tag has any more once HEAD's branch is reset to `to`.
@@ -401,17 +410,17 @@ impl Operations {
         let Head::Branch { name, target } = &repo.refs()?.head else {
             return None;
         };
-        let mut others = self.commits_of_refs(name, cx)?;
+        let mut others = self.commits_of_refs(&[name], cx)?;
         others.push(to.clone());
         reach::only_from(repo.history()?, target.as_ref()?, &others)
     }
 
-    /// The commits every branch and tag but `but` is at.
-    fn commits_of_refs(&self, but: &RefName, cx: &App) -> Option<Vec<Oid>> {
+    /// The commits every branch and tag but these is at.
+    fn commits_of_refs(&self, but: &[&RefName], cx: &App) -> Option<Vec<Oid>> {
         let refs = self.repo.read(cx).refs()?;
         let entries = refs.local.iter().chain(&refs.remote).chain(&refs.tags);
         let mut commits: Vec<Oid> = entries
-            .filter(|entry| entry.name != *but)
+            .filter(|entry| !but.contains(&&entry.name))
             .map(|entry| entry.peeled.as_ref().unwrap_or(&entry.target).clone())
             .collect();
         // Being checked out keeps a commit too.
