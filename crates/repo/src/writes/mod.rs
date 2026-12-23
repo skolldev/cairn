@@ -20,7 +20,7 @@ use std::path::Path;
 
 use cairn_write::{Git, Invocation, JobClass, Output, StartGate};
 
-pub(crate) use kept::kept;
+pub(crate) use kept::{kept, too_large};
 
 use crate::{LocalWrite, PatchTarget, Refresh, Touched, UndoStep};
 
@@ -32,13 +32,29 @@ pub(crate) struct Write<'a> {
     pub(crate) output: &'a mut dyn FnMut(&[u8]),
     /// git puts local changes away for a rebase or a merge, and back when it has ended.
     pub(crate) autostash: bool,
+    /// The user agreed to lose the files that no copy can be kept of.
+    pub(crate) without_copy: bool,
 }
 
 /// What git says when it couldn't put them back. It counts as success all the same, though the
 /// user's changes are no longer in their files.
 const STILL_STASHED: &str = "Your changes are safe in the stash.";
 
-impl Write<'_> {
+impl<'a> Write<'a> {
+    pub(crate) fn new(
+        workdir: &'a Path,
+        gate: &'a StartGate,
+        output: &'a mut dyn FnMut(&[u8]),
+    ) -> Self {
+        Self {
+            workdir,
+            gate,
+            output,
+            autostash: false,
+            without_copy: false,
+        }
+    }
+
     /// Runs git to its end, showing what it and its hooks write. A failure is git's own words.
     pub(crate) fn git<I>(&mut self, args: I) -> Result<Output, String>
     where
@@ -110,6 +126,7 @@ impl LocalWrite {
     /// Which Slots it can change.
     pub(crate) fn refresh(&self) -> Refresh {
         match self {
+            LocalWrite::WithoutCopy(inner) => inner.refresh(),
             // The worktree stays as it is, so only the entries the index changed can move
             // between the lists. The paths are read too, in case the lists were out of date.
             LocalWrite::Stage(paths) | LocalWrite::Unstage(paths) => Refresh::Index(Touched {
@@ -160,7 +177,8 @@ impl LocalWrite {
             | LocalWrite::TakeSide { .. }
             | LocalWrite::ResolveConflict(_)
             | LocalWrite::ReopenConflict(_)
-            | LocalWrite::OpenMergetool(_) => Refresh::Status,
+            | LocalWrite::OpenMergetool(_)
+            | LocalWrite::Undo(UndoStep::ReopenConflicts(_)) => Refresh::Status,
             // Some change any file, and so can a commit's hooks.
             _ => Refresh::RefsAndStatus,
         }
@@ -206,6 +224,10 @@ impl LocalWrite {
             LocalWrite::Abort => integrate::abort(write),
             LocalWrite::Autostash(inner) => {
                 write.autostash = true;
+                inner.run(write)
+            }
+            LocalWrite::WithoutCopy(inner) => {
+                write.without_copy = true;
                 inner.run(write)
             }
             LocalWrite::MarkResolved(paths) => integrate::mark_resolved(write, paths),

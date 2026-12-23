@@ -44,8 +44,10 @@ pub enum LocalWrite {
     /// Never touches a submodule, a repository inside this one, or a file no path here names.
     /// When that leaves something undone, the Job does the rest and fails, saying what it left.
     ///
-    /// A copy is kept first, except of files too large, which the output then names.
+    /// A copy is kept first, and
     /// [`JobSnapshot::restore_discarded`](crate::JobSnapshot::restore_discarded) offers it back.
+    /// Where a file is too large for that the Job fails and changes nothing, as every write that
+    /// keeps a copy does: [`JobSnapshot::too_large_to_keep`](crate::JobSnapshot::too_large_to_keep).
     Discard(Vec<RepoPath>),
     /// Put back what a Job discarded, from the copy it kept. Changes nothing if one of the files
     /// has changed since.
@@ -121,6 +123,9 @@ pub enum LocalWrite {
     /// it, though the rest is done. [`JobSnapshot::autostash`](crate::JobSnapshot::autostash)
     /// says when a failed Job offers this.
     Autostash(Box<LocalWrite>),
+    /// A write that keeps a copy of what it replaces, though it can keep none of some files, which
+    /// are gone for good then. The output names them. The caller confirms it first, naming them.
+    WithoutCopy(Box<LocalWrite>),
     /// Go on with the merge, rebase, cherry-pick or revert git stopped in, with this commit
     /// message, or the one git prepared. A step of `git am`, or of a rebase that runs on it,
     /// takes no other message than its patch's.
@@ -135,6 +140,10 @@ pub enum LocalWrite {
     MarkResolved(Vec<RepoPath>),
     /// Resolve these conflicted files with one side's whole version, and stage them. Where that
     /// side deleted a file, it is deleted.
+    ///
+    /// A copy of what was on disk is kept first, which can be resolved in part, and
+    /// [`JobSnapshot::undo`](crate::JobSnapshot::undo) puts the conflicts back with it. Fails,
+    /// changing nothing, where a file is too large for that and is no side's version.
     TakeSide {
         paths: Vec<RepoPath>,
         side: Side,
@@ -240,10 +249,10 @@ impl LocalWrite {
         Self::Unstage(paths)
     }
 
-    /// What it does, whether or not local changes are stashed for it.
+    /// What it does, whatever happens to local changes or to files too large to keep.
     pub fn plain(&self) -> &Self {
         match self {
-            Self::Autostash(inner) => inner,
+            Self::Autostash(inner) | Self::WithoutCopy(inner) => inner,
             write => write,
         }
     }

@@ -2,7 +2,7 @@
 
 #[cfg(doc)]
 use crate::JobSnapshot;
-use crate::{Intent, LocalWrite, Oid, SwitchTarget};
+use crate::{ConflictSeen, InProgress, Intent, LocalWrite, Oid, RepoPath, Side, SwitchTarget};
 
 /// An offer to take something back.
 #[derive(Clone, Debug)]
@@ -15,6 +15,15 @@ pub struct Undo {
 }
 
 impl Undo {
+    /// With the copy its Job kept, for a step that needs it.
+    pub(crate) fn from_copy(mut self, copy: Option<Oid>) -> Self {
+        if let Intent::Write(LocalWrite::Undo(UndoStep::ReopenConflicts(taken))) = &mut self.intent
+        {
+            taken.copy = copy;
+        }
+        self
+    }
+
     pub(crate) fn step(step: UndoStep) -> Self {
         Self {
             what: step.what(),
@@ -70,6 +79,22 @@ pub enum UndoStep {
     },
     /// List a dropped stash again, as the newest.
     RestoreStash { target: Oid, message: String },
+    /// Put files back in conflict that [`LocalWrite::TakeSide`] resolved, as they were on disk.
+    ReopenConflicts(TakenSide),
+}
+
+/// What a [`LocalWrite::TakeSide`] resolved, and what was there before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakenSide {
+    pub side: Side,
+    /// Each file with its stages in the index.
+    pub conflicts: Vec<(RepoPath, ConflictSeen)>,
+    /// Those of them that weren't on disk.
+    pub absent: Vec<RepoPath>,
+    pub head: Option<Oid>,
+    pub in_progress: Option<InProgress>,
+    /// The copy the Job kept of those that were.
+    pub copy: Option<Oid>,
 }
 
 /// What happens to the files when HEAD moves back.
@@ -129,6 +154,10 @@ impl UndoStep {
             UndoStep::RemoveBranch { name, .. } => format!("Delete the new branch {name}"),
             UndoStep::RestoreTag { name, .. } => format!("Bring back the tag {name}"),
             UndoStep::RestoreStash { .. } => "Bring back the stash".to_owned(),
+            UndoStep::ReopenConflicts(taken) => match &taken.conflicts[..] {
+                [(path, _)] => format!("Bring back the conflict in {path}"),
+                several => format!("Bring back the conflicts in {} files", several.len()),
+            },
         }
     }
 }

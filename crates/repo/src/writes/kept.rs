@@ -11,8 +11,9 @@
 //! is as the index has it until it is edited. One that lost a part still has the rest, so its
 //! copy is two commits: the file as it was, and on top of that, as the discard left it.
 
+use std::fs::Metadata;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cairn_write::{Git, Invocation, JobClass};
@@ -48,6 +49,49 @@ pub(super) fn keep(write: &mut Write, files: &[&[u8]]) -> Result<(), String> {
     Ok(())
 }
 
+/// [`keep`] for files in conflict, each with the ids of its sides. One that is too large is as git
+/// or a merge tool left it when it is no other than one of those, and nothing is lost with it.
+pub(super) fn keep_conflicted(
+    write: &mut Write,
+    files: &[(&[u8], [Option<String>; 2])],
+) -> Result<(), String> {
+    let all: Vec<&[u8]> = files.iter().map(|(path, _)| *path).collect();
+    let (small, large) = by_size(write.workdir, &all)?;
+    let small: Vec<&[u8]> = small.iter().map(|found| found.path).collect();
+    if !large.is_empty() {
+        let mut stdin = Vec::new();
+        for path in &large {
+            c_quote(path, &mut stdin);
+            stdin.push(b'\n');
+        }
+        let hash = Invocation::new(JobClass::Read, write.workdir)
+            .args(["hash-object", "--stdin-paths"])
+            .stdin(stdin)
+            .through(write.gate);
+        let out = Git::shared()
+            .map_err(|e| e.to_string())?
+            .run(&hash)
+            .and_then(|out| out.success())
+            .map_err(|e| e.to_string())?;
+        let ids = String::from_utf8_lossy(&out.stdout);
+        let mut ids = ids.lines();
+        let mut edited = large;
+        edited.retain(|path| {
+            let id = ids.next();
+            let sides = files.iter().find(|(file, _)| file == path);
+            id.is_none() || sides.is_none_or(|(_, sides)| !sides.contains(&id.map(str::to_owned)))
+        });
+        if !edited.is_empty() {
+            return Err(format!(
+                "Nothing was changed, because these files are neither side's version, and too \
+                 large to keep a copy of. Move them out of the way first:\n{}",
+                lines(edited)
+            ));
+        }
+    }
+    keep(write, &small)
+}
+
 /// Runs `discard`, which discards a part of `file`, with a copy kept from before it.
 pub(super) fn keep_around(
     write: &mut Write,
@@ -68,41 +112,39 @@ fn offer(write: &mut Write, id: &str) {
     (write.output)(format!("{KEPT}{id}\n").as_bytes());
 }
 
+/// Starts the error of a Job that did nothing because no copy can be kept of the files it names.
+const TOO_LARGE: &str = "Nothing was changed. No copy can be kept of files this large, so they \
+                         would be gone for good:\n";
+
+/// The files of an [`TOO_LARGE`] error, as many as it names, each a line.
+pub(crate) fn too_large(error: &str) -> Option<Vec<String>> {
+    let named = error.strip_prefix(TOO_LARGE)?.lines();
+    Some(named.map(|line| line.trim_start().to_owned()).collect())
+}
+
 /// Commits these files as they are now, on top of `parent`, and returns the commit. Files that
-/// are gone or too large are left out, and the output names the large ones.
+/// are gone are left out. One that is too large is an error, unless the user agreed to lose those,
+/// and then the output names it.
 fn copy(
     write: &mut Write,
     files: &[&[u8]],
     parent: Option<&str>,
 ) -> Result<Option<String>, String> {
+    let (small, large) = by_size(write.workdir, files)?;
+    if !large.is_empty() {
+        let named = lines(large);
+        if !write.without_copy {
+            return Err(format!("{TOO_LARGE}{named}"));
+        }
+        let gone = format!("Too large to keep a copy of, and gone for good:\n{named}");
+        (write.output)(gone.as_bytes());
+    }
+    if small.is_empty() && parent.is_none() {
+        return Ok(None);
+    }
     let mut stream = Vec::new();
-    let mut large = Vec::new();
-    let (mut count, mut total) = (0, 0);
-    for &path in files {
-        let failed = |e: std::io::Error| {
-            format!(
-                "Nothing was discarded, because {} can't be read to keep a copy: {e}",
-                String::from_utf8_lossy(path)
-            )
-        };
-        let Some(at) = on_disk(write.workdir, path) else {
-            continue;
-        };
-        let meta = match at.symlink_metadata() {
-            Ok(meta) => meta,
-            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                continue;
-            }
-            Err(e) => return Err(failed(e)),
-        };
-        // A pipe or a socket in the file's place holds nothing, and reading one waits for good.
-        if !meta.is_file() && !meta.is_symlink() {
-            continue;
-        }
-        if meta.len() > MOST_IN_A_FILE || total + meta.len() > MOST_IN_ALL || count == MOST_FILES {
-            large.push(path);
-            continue;
-        }
+    for Found { path, at, meta } in small {
+        let failed = |e| unreadable(path, &e);
         let (mode, content) = if meta.is_symlink() {
             let target = std::fs::read_link(&at).map_err(failed)?;
             (SYMLINK, target.into_os_string().into_encoded_bytes())
@@ -114,29 +156,61 @@ fn copy(
             };
             (mode, std::fs::read(&at).map_err(failed)?)
         };
-        count += 1;
-        total += content.len() as u64;
         stream.extend_from_slice(format!("M {mode} inline ").as_bytes());
         c_quote(path, &mut stream);
         stream.extend_from_slice(format!("\ndata {}\n", content.len()).as_bytes());
         stream.extend_from_slice(&content);
         stream.push(b'\n');
     }
-    if !large.is_empty() {
-        (write.output)(
-            format!(
-                "Too large to keep a copy of, and gone for good:\n{}",
-                lines(large)
-            )
-            .as_bytes(),
-        );
-    }
-    if count == 0 && parent.is_none() {
-        return Ok(None);
-    }
     commit(write, &stream, parent)
         .map(Some)
-        .map_err(|e| format!("Nothing was discarded, because a copy couldn't be kept: {e}"))
+        .map_err(|e| format!("Nothing was changed, because a copy couldn't be kept: {e}"))
+}
+
+struct Found<'p> {
+    path: &'p [u8],
+    at: PathBuf,
+    meta: Metadata,
+}
+
+/// Those of `files` that hold something to keep, and those that are too large for that.
+fn by_size<'p>(
+    workdir: &Path,
+    files: &[&'p [u8]],
+) -> Result<(Vec<Found<'p>>, Vec<&'p [u8]>), String> {
+    let (mut small, mut large) = (Vec::new(), Vec::new());
+    let mut total = 0;
+    for &path in files {
+        let Some(at) = on_disk(workdir, path) else {
+            continue;
+        };
+        let meta = match at.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                continue;
+            }
+            Err(e) => return Err(unreadable(path, &e)),
+        };
+        // A pipe or a socket in the file's place holds nothing, and reading one waits for good.
+        if !meta.is_file() && !meta.is_symlink() {
+            continue;
+        }
+        let too_many = small.len() == MOST_FILES || total + meta.len() > MOST_IN_ALL;
+        if meta.len() > MOST_IN_A_FILE || too_many {
+            large.push(path);
+            continue;
+        }
+        total += meta.len();
+        small.push(Found { path, at, meta });
+    }
+    Ok((small, large))
+}
+
+fn unreadable(path: &[u8], e: &std::io::Error) -> String {
+    format!(
+        "Nothing was changed, because {} can't be read to keep a copy: {e}",
+        String::from_utf8_lossy(path)
+    )
 }
 
 /// Makes a commit of the files in `stream`, in the terms of `git fast-import`, which needs a
@@ -244,6 +318,17 @@ pub(super) fn restore(write: &mut Write, id: &Oid) -> Result<(), String> {
             .map_err(|e| format!("{}: {e}", String::from_utf8_lossy(&file.path)))?;
     }
     Ok(())
+}
+
+/// Writes the files of the copy `id` whatever is in their places, and names them. The caller has
+/// made sure that nothing there would be lost.
+pub(super) fn put_back(write: &Write, id: &Oid) -> Result<Vec<Vec<u8>>, String> {
+    let files = read(write, id.as_str())?;
+    for file in &files {
+        file.write(write.workdir)
+            .map_err(|e| format!("{}: {e}", String::from_utf8_lossy(&file.path)))?;
+    }
+    Ok(files.into_iter().map(|file| file.path).collect())
 }
 
 struct File {

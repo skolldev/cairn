@@ -11,8 +11,8 @@ use crate::credentials::{hide, hide_live};
 use crate::network::{self, Ended, Transfer};
 use crate::scheduler::QueueHandle;
 use crate::tokens::Accounts;
-use crate::writes::Write;
 use crate::writes::undo::Undoable;
+use crate::writes::{Write, kept};
 use crate::{
     JobId, JobKind, JobSnapshot, JobState, LocalWrite, Outbox, PullMode, Reads, RefName, Refresh,
     Seen, Undo, switch,
@@ -176,12 +176,7 @@ impl Writes {
             follows,
             undoable,
             move |workdir, gate, output| {
-                let mut run = Write {
-                    workdir,
-                    gate,
-                    output,
-                    autostash: false,
-                };
+                let mut run = Write::new(workdir, gate, output);
                 for seen in &seen {
                     seen.check(&run)?;
                 }
@@ -209,12 +204,7 @@ impl Writes {
             Some(fetch),
             undoable,
             move |workdir, gate, output| {
-                let mut run = Write {
-                    workdir,
-                    gate,
-                    output,
-                    autostash: false,
-                };
+                let mut run = Write::new(workdir, gate, output);
                 let head = run.ask(["symbolic-ref", "--quiet", "HEAD"])?;
                 let head = String::from_utf8_lossy(&head.stdout).trim_end().to_owned();
                 if head != format!("refs/heads/{branch}") {
@@ -238,16 +228,7 @@ impl Writes {
             job,
             network::existing_parent(&path),
             move |workdir, gate, output| {
-                network::init(
-                    &mut Write {
-                        workdir,
-                        gate,
-                        output,
-                        autostash: false,
-                    },
-                    &path,
-                )
-                .map(|()| None)
+                network::init(&mut Write::new(workdir, gate, output), &path).map(|()| None)
             },
             Refresh::RefsAndStatus,
             None,
@@ -290,12 +271,7 @@ impl Writes {
     ) {
         let run = move |workdir: &Path, gate: &StartGate, output: &mut dyn FnMut(&[u8])| {
             let mut silent = |_: &[u8]| {};
-            let asks = Write {
-                workdir,
-                gate,
-                output: &mut silent,
-                autostash: false,
-            };
+            let asks = Write::new(workdir, gate, &mut silent);
             let before = undoable.and_then(|undoable| undoable.before(&asks));
             run(workdir, gate, output)?;
             Ok(before.and_then(|before| before.after(&asks)))
@@ -334,6 +310,7 @@ impl Writes {
                 let id = job.id;
                 writes.jobs.start_next(&workdir, || next(&writes, id));
             }
+            let undo = undo.map(|undo| undo.from_copy(kept(&output)));
             job.publish_undoable(state, &output, undo);
         });
     }

@@ -20,12 +20,7 @@ pub(crate) fn stash(
 ) -> Result<(), String> {
     let git = Git::shared().map_err(|e| e.to_string())?;
     if !untracked {
-        let write = Write {
-            workdir,
-            gate,
-            output,
-            autostash: false,
-        };
+        let write = Write::new(workdir, gate, output);
         refuse_to_lose_untracked(&write, &[])?;
     }
     let message = format!("WIP on {}", head_name(git, workdir, gate)?);

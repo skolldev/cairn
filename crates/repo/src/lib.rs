@@ -82,7 +82,7 @@ pub use snapshot::{
 };
 pub use submodules::{Checkout, Submodule};
 pub use tokens::{Tokens, TokensSnapshot};
-pub use undo::{MoveBack, Operation, Position, Undo, UndoStep};
+pub use undo::{MoveBack, Operation, Position, TakenSide, Undo, UndoStep};
 
 pub(crate) use outbox::Outbox;
 pub(crate) use reads::Reads;

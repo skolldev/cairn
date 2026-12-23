@@ -298,8 +298,8 @@ impl JobSnapshot {
     /// later, its Job fails if the repository has moved on, and changes nothing.
     pub fn undo(&self) -> Option<Undo> {
         let discarded = || {
-            let what = match &self.kind {
-                JobKind::Write(LocalWrite::RestoreFile { path, .. }) => {
+            let what = match self.write() {
+                Some(LocalWrite::RestoreFile { path, .. }) => {
                     format!("Bring back {path} as it was")
                 }
                 _ => "Bring back what was discarded".to_owned(),
@@ -316,8 +316,8 @@ impl JobSnapshot {
     /// For a hard reset, only the untracked files it replaced.
     pub fn restore_discarded(&self) -> Option<Intent> {
         let discards = matches!(
-            self.kind,
-            JobKind::Write(
+            self.write(),
+            Some(
                 LocalWrite::Discard(_)
                     | LocalWrite::Reset {
                         mode: ResetMode::Hard,
@@ -335,6 +335,25 @@ impl JobSnapshot {
         }
         let copy = writes::kept(&self.output)?;
         Some(Intent::Write(LocalWrite::RestoreDiscarded(copy)))
+    }
+
+    /// The files this Job would have thrown away for good, having no way to keep a copy of ones so
+    /// large, and the write that goes ahead all the same. It changed nothing. Offer that behind a
+    /// confirmation that names them. Of very many files the last line says how many more.
+    pub fn too_large_to_keep(&self) -> Option<(Vec<String>, LocalWrite)> {
+        let (JobKind::Write(write), JobState::Done(Err(error))) = (&self.kind, &self.state) else {
+            return None;
+        };
+        let files = writes::too_large(error)?;
+        Some((files, LocalWrite::WithoutCopy(Box::new(write.clone()))))
+    }
+
+    /// What a Local write changes, whatever it does with local changes in its way.
+    fn write(&self) -> Option<&LocalWrite> {
+        match &self.kind {
+            JobKind::Write(write) => Some(write.plain()),
+            _ => None,
+        }
     }
 
     /// The worktree git refused to remove only because it has changed or untracked files. Removing

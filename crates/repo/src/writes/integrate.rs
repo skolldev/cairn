@@ -384,10 +384,23 @@ fn no_conflict(path: &RepoPath) -> String {
 pub(super) fn take_side(write: &mut Write, paths: &[RepoPath], side: Side) -> Result<(), String> {
     let mut conflicts = conflicts(write)?;
     let (mut files, mut gone, mut index) = (Vec::new(), Vec::new(), Vec::new());
-    for path in paths {
-        let conflict = conflicts
-            .remove(path.as_bytes())
-            .ok_or_else(|| no_conflict(path))?;
+    let taken = paths
+        .iter()
+        .map(|path| {
+            let conflict = conflicts.remove(path.as_bytes());
+            Ok((path, conflict.ok_or_else(|| no_conflict(path))?))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    // The file can be resolved in part already.
+    let lose: Vec<_> = taken
+        .iter()
+        .map(|(path, conflict)| {
+            let id = |version: &Option<Version>| version.as_ref().map(|v| v.id.clone());
+            (path.as_bytes(), [id(&conflict.ours), id(&conflict.theirs)])
+        })
+        .collect();
+    kept::keep_conflicted(write, &lose)?;
+    for (path, conflict) in taken {
         let version = match side {
             Side::Ours => conflict.ours,
             Side::Theirs => conflict.theirs,

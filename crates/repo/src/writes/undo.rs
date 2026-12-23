@@ -4,7 +4,9 @@
 use super::Write;
 use crate::state::Reading;
 use crate::undo::{MoveBack, Operation, Position, Undo, UndoStep};
-use crate::{InProgress, LocalWrite, Oid, RepoPath, ResetMode, StashRef, SwitchTarget, switch};
+use crate::{
+    InProgress, LocalWrite, Oid, RepoPath, ResetMode, Side, StashRef, SwitchTarget, switch,
+};
 
 /// What a Job is about to change that can be taken back.
 pub(crate) enum Undoable {
@@ -24,6 +26,7 @@ pub(crate) enum Undoable {
     DeletedBranch(String),
     DeletedTag(String),
     DroppedStash(StashRef),
+    TakenSide(Vec<RepoPath>, Side),
 }
 
 impl Undoable {
@@ -66,6 +69,7 @@ impl Undoable {
             LocalWrite::DeleteBranch { name, .. } => Self::DeletedBranch(name.clone()),
             LocalWrite::DeleteTag(name) => Self::DeletedTag(name.clone()),
             LocalWrite::StashDrop(stash) => Self::DroppedStash(stash.clone()),
+            LocalWrite::TakeSide { paths, side } => Self::TakenSide(paths.clone(), *side),
             _ => return None,
         })
     }
@@ -123,6 +127,10 @@ impl Undoable {
                     target: stash.target,
                     message,
                 }))
+            }
+            Self::TakenSide(paths, side) => {
+                let taken = super::conflict::before_taking(write, paths, side).ok()?;
+                Before::Known(Undo::step(UndoStep::ReopenConflicts(taken)))
             }
         })
     }
@@ -347,6 +355,7 @@ pub(super) fn undo(write: &mut Write, step: &UndoStep) -> Result<(), String> {
                 .git(["stash", "store", "--message", message, target.as_str()])
                 .map(drop)
         }
+        UndoStep::ReopenConflicts(taken) => super::conflict::give_back(write, taken),
     }
 }
 

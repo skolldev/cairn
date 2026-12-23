@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use cairn_repo::{
     CommitRequest, DiffRequest, DiffSource, Head, Intent, JobKind, JobState, LocalWrite, Oid,
-    RefName, RepoPath, ResetMode, Seen, Snapshot, SwitchTarget,
+    RefName, RepoPath, ResetMode, Seen, Side, Snapshot, SwitchTarget,
 };
 use cairn_write::{Git, Invocation, JobClass};
 use common::writing::Sandbox;
@@ -465,4 +465,172 @@ fn letting_go_of_a_repository_never_waits_for_a_read() {
     // Seen red: only the reads of the Background lane were stopped, and the filter held this one.
     let dropped = dropped.recv_timeout(Duration::from_secs(20));
     assert_eq!(dropped, Ok(()));
+}
+
+/// A merge that stopped in `both` and `half`, `half` resolved in part since, in `theirs` deleted
+/// by them and `ours` by us, the second put back and changed.
+fn in_conflict() -> Sandbox {
+    let s = Sandbox::new(&[
+        ("both", "1\n"),
+        ("half", "1\n"),
+        ("ours", "1\n"),
+        ("theirs", "1\n"),
+    ]);
+    s.git(&["switch", "--quiet", "-c", "other"]);
+    for name in ["both", "half", "ours"] {
+        s.put(name, "other\n");
+    }
+    std::fs::remove_file(s.repo.join("theirs")).unwrap();
+    s.git(&["commit", "--quiet", "-am", "other"]);
+    s.git(&["switch", "--quiet", "main"]);
+    for name in ["both", "half", "theirs"] {
+        s.put(name, "main\n");
+    }
+    std::fs::remove_file(s.repo.join("ours")).unwrap();
+    s.git(&["commit", "--quiet", "-am", "main"]);
+    let merge = "alias.stops=!git merge --quiet other || true";
+    s.git(&["-c", merge, "stops"]);
+    s.put("half", "resolved by hand, and not staged\n");
+    std::fs::remove_file(s.repo.join("ours")).unwrap();
+    s
+}
+
+const CONFLICTED: [&str; 4] = ["both", "half", "ours", "theirs"];
+
+fn take(side: Side) -> LocalWrite {
+    LocalWrite::TakeSide {
+        paths: CONFLICTED.map(RepoPath::new).to_vec(),
+        side,
+    }
+}
+
+#[test]
+fn a_side_taken_over_a_half_resolved_file_can_be_taken_back() {
+    for side in [Side::Ours, Side::Theirs] {
+        let mut s = in_conflict();
+        let on_disk = |s: &Sandbox| CONFLICTED.map(|name| s.exists(name).then(|| s.read(name)));
+        let index = |s: &Sandbox| s.git(&["ls-files", "--unmerged"]);
+        let before = (on_disk(&s), index(&s));
+        let job = s.done(take(side));
+        assert_eq!(index(&s), "");
+        assert_ne!(s.read("half"), "resolved by hand, and not staged\n");
+
+        // Seen red: nothing was offered, and no git had the text any more.
+        let undo = job.undo().expect("the way back");
+        assert_eq!(undo.what, "Bring back the conflicts in 4 files");
+        let done = s.send(undo.intent.clone());
+        assert_eq!(done.state, JobState::Done(Ok(())));
+        assert_eq!((on_disk(&s), index(&s)), before);
+        // It is in conflict again, so there is nothing to bring back.
+        let again = s.send(undo.intent);
+        assert!(matches!(again.state, JobState::Done(Err(_))));
+        assert_eq!((on_disk(&s), index(&s)), before);
+    }
+}
+
+#[test]
+fn a_side_taken_is_not_taken_back_over_anything_newer() {
+    let mut s = in_conflict();
+    let undo = s.done(take(Side::Theirs)).undo().unwrap().intent;
+    let untouched = |s: &mut Sandbox, why: &str| {
+        let before = (s.git(&["status", "--porcelain"]), s.read("both"));
+        let job = s.send(undo.clone());
+        let JobState::Done(Err(error)) = &job.state else {
+            panic!("it should have failed: {job:?}");
+        };
+        assert!(error.contains(why), "{error}");
+        let after = (s.git(&["status", "--porcelain"]), s.read("both"));
+        assert_eq!(after, before);
+    };
+    s.put("both", "edited since\n");
+    untouched(&mut s, "have changed since:\n  both\n");
+    s.put("both", "other\n");
+    s.put("theirs", "written since\n");
+    untouched(&mut s, "have changed since:\n  theirs\n");
+    std::fs::remove_file(s.repo.join("theirs")).unwrap();
+    s.git(&["merge", "--abort"]);
+    untouched(&mut s, "the merge has gone on since");
+}
+
+/// Files of 33 MB in conflict: git leaves ours there, and the user can have put anything else.
+#[test]
+fn a_side_is_taken_over_a_large_file_only_when_it_is_a_side() {
+    const LARGE: usize = 33 << 20;
+    let text = |c: char| format!("\0{}", c.to_string().repeat(LARGE));
+    let mut s = Sandbox::new(&[("large", "\0"), ("deleted", "\0")]);
+    s.git(&["switch", "--quiet", "-c", "other"]);
+    s.put("large", &text('o'));
+    std::fs::remove_file(s.repo.join("deleted")).unwrap();
+    s.git(&["commit", "--quiet", "-am", "other"]);
+    s.git(&["switch", "--quiet", "main"]);
+    s.put("large", &text('m'));
+    s.put("deleted", &text('m'));
+    s.git(&["commit", "--quiet", "-am", "main"]);
+    let merge = "alias.stops=!git merge --quiet other || true";
+    s.git(&["-c", merge, "stops"]);
+    let take = LocalWrite::TakeSide {
+        paths: vec![RepoPath::new("large"), RepoPath::new("deleted")],
+        side: Side::Theirs,
+    };
+
+    let undo = s.done(take.clone()).undo().unwrap().intent;
+    assert!(s.read("large") == text('o') && !s.exists("deleted"));
+    let unmerged = |s: &Sandbox| s.git(&["ls-files", "--unmerged"]);
+    assert_eq!(unmerged(&s), "");
+    assert_eq!(s.send(undo).state, JobState::Done(Ok(())));
+    assert!(s.read("large") == text('m') && s.read("deleted") == text('m'));
+    assert_eq!(unmerged(&s).lines().count(), 5);
+
+    s.put("large", &text('x'));
+    let error = s.fails(take);
+    assert!(error.contains("neither side's version"), "{error}");
+    assert!(s.read("large") == text('x'));
+}
+
+#[test]
+fn nothing_is_thrown_away_without_a_copy_until_it_was_named_and_agreed_to() {
+    let large = |s: &Sandbox, name: &str| {
+        let file = std::fs::File::create(s.repo.join(name)).unwrap();
+        file.set_len(33 << 20).unwrap();
+    };
+    let mut s = Sandbox::new(&[("a", "1\n")]);
+    let first = Oid::from_hex(s.git(&["rev-parse", "HEAD"]).trim());
+    s.put("large", "committed\n");
+    s.git(&["add", "-A"]);
+    s.git(&["commit", "--quiet", "-m", "large"]);
+    let second = Oid::from_hex(s.git(&["rev-parse", "HEAD"]).trim());
+    s.git(&["reset", "--quiet", "--hard", first.as_str()]);
+    large(&s, "large");
+    s.put("small", "x\n");
+    let writes = [
+        LocalWrite::Reset {
+            to: second.clone(),
+            mode: ResetMode::Hard,
+        },
+        LocalWrite::RestoreFile {
+            path: RepoPath::new("large"),
+            from: second,
+        },
+        LocalWrite::Discard(["large", "small"].map(RepoPath::new).to_vec()),
+    ];
+    for write in writes {
+        // Seen red: each went ahead, and only the git log said that the file was gone for good.
+        let job = s.write(write.clone());
+        let (files, anyway) = job.too_large_to_keep().expect("the files that would go");
+        assert_eq!(files, ["large"]);
+        assert_eq!(s.repo.join("large").metadata().unwrap().len(), 33 << 20);
+        assert_eq!(s.read("small"), "x\n");
+        assert_eq!(s.git(&["rev-parse", "HEAD"]).trim(), first.as_str());
+
+        let job = s.write(anyway);
+        assert_eq!(job.state, JobState::Done(Ok(())), "{write:?}");
+        let gone = "Too large to keep a copy of, and gone for good:\n  large\n";
+        assert!(job.output.contains(gone), "{}", job.output);
+        assert!(job.too_large_to_keep().is_none());
+        s.git(&["reset", "--quiet", "--hard", first.as_str()]);
+        if s.exists("small") {
+            large(&s, "large");
+        }
+    }
+    assert!(!s.exists("small") && !s.exists("large"));
 }
