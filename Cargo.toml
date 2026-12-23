@@ -22,7 +22,8 @@ cairn-repo = { path = "crates/repo" }
 # gix: the first release with the topo walk and status fixes (#3). gix 0.91.0 itself depends
 # on gix-diff 0.71.0, so upgrade the two together, or two gix-diffs are built. See docs/pins.md.
 gix = "=0.91.0"
-gix-diff = "=0.71.0"
+# Its own `sha1` too: without gix beside it, gix-hash has no hash at all and doesn't compile.
+gix-diff = { version = "=0.71.0", features = ["sha1"] }
 
 # GPUI, for cairn-app only (enforced by scripts/check-gpui-free.sh). Exact pins, and
 # Cargo.lock is committed because gpui-component's sibling crates are not exact (#2).
