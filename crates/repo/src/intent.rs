@@ -82,6 +82,24 @@ pub enum Intent {
     /// Read this file's diff. [`Snapshot::Diff`] answers now, and again when the file or the
     /// index changes under it. `None` ends that.
     ShowDiff(Option<DiffRequest>),
+    /// Show the files in these directories of the Untracked list, the ones that are expanded, in
+    /// place of those named before. [`Snapshot::UntrackedIn`] answers now, and again when they
+    /// change. An empty list ends that.
+    ShowUntrackedIn(Vec<RepoPath>),
+    /// List what moved HEAD lately, the newest this many, from its reflog.
+    /// [`Snapshot::HeadMoves`] answers now, and again whenever the refs move. 0 ends that.
+    ShowHeadMoves(usize),
+    /// Show the submodules, or stop: reading them runs git in each. [`Snapshot::Submodules`]
+    /// answers now, and again when one of them changes.
+    ShowSubmodules(bool),
+    /// Clone and check out these submodules, or all of them when there are none here, as a Network
+    /// Job: `git submodule update --init`. `recursive` does the same for the submodules in them.
+    /// Each ends up at the commit this repository records, on no branch, so the caller confirms
+    /// it for one that [has moved](crate::Submodule::has_moved).
+    UpdateSubmodules {
+        paths: Vec<RepoPath>,
+        recursive: bool,
+    },
     /// Read which commits changed this file, following it back through its renames.
     /// [`Snapshot::FileHistory`] answers with the commits so far, until it is complete, and
     /// again when HEAD moves if it starts there. `None` ends that.

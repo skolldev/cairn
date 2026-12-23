@@ -186,44 +186,9 @@ fn names_a_repository(url: &str, account: &Account) -> bool {
     parts.next().is_some()
 }
 
-/// `url` without the username and password that an https URL can hold: either may be a token.
-/// Other URLs, such as `ssh://git@host`, only lose the password.
-pub(crate) fn without_credentials(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, path) = rest.split_at(end);
-    let Some((user, host)) = authority.rsplit_once('@') else {
-        return url.to_owned();
-    };
-    let user = match user.split(':').next() {
-        Some(name) if !scheme.trim().to_ascii_lowercase().starts_with("http") => {
-            format!("{name}@")
-        }
-        _ => String::new(),
-    };
-    format!("{scheme}://{user}{host}{path}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_url_shown_never_holds_a_password_or_a_token() {
-        for (url, shown) in [
-            ("https://github.com/o/r", "https://github.com/o/r"),
-            ("https://ghp_token@github.com/o/r", "https://github.com/o/r"),
-            ("HTTPS://me:p@ss@host:8443/r", "HTTPS://host:8443/r"),
-            ("ssh://git:secret@host/r", "ssh://git@host/r"),
-            ("git@github.com:o/r.git", "git@github.com:o/r.git"),
-            ("https://host/a@b", "https://host/a@b"),
-            (r"C:\repos\r", r"C:\repos\r"),
-        ] {
-            assert_eq!(without_credentials(url), shown);
-        }
-    }
 
     #[test]
     fn only_a_repository_can_try_a_token() {

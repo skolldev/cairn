@@ -95,6 +95,10 @@ impl CompareView {
             let comparison = |compare: &Option<Compare>| compare.as_ref().map(Compare::comparison);
             let read = comparison(&asked) != comparison(&self.asked);
             self.asked = asked;
+            if self.asked.is_none() {
+                // It may be another repository's by the time there is one again.
+                self.shown = None;
+            }
             if read {
                 self.error = None;
                 self.slow = false;

@@ -50,12 +50,27 @@ _Avoid_: Write (alone, because a push also writes)
 One change to the local repository as data, such as a commit or a branch's deletion. Each runs as one Local write Job.
 _Avoid_: Operation, command
 
+**Undo**:
+Taking back what one Job, or the last command in the terminal, did: itself a Local write Job. It fails and changes nothing once the repository has moved on, or where uncommitted work would be lost.
+_Avoid_: Revert (git's own word for a commit that undoes another), Abort
+
 **Working tree row**:
 The first row of the graph, which stands for the files as they are now. It is always there, a child of HEAD, whether or not anything has changed.
 _Avoid_: WIP
 
 **Selection**:
-What the window shows: the graph row that is selected, and the file whose diff is open. Every panel follows it.
+What the window shows: the graph row that is selected or the two commits that are compared, and what is open in the graph's place, which is a file's diff, its history or its blame. Every panel follows it.
+
+**Place**:
+One state of the Selection, to which Back, Forward and Escape return.
+_Avoid_: Page, location
+
+**File history**:
+The commits that changed one file, followed back through its renames. The file as one of them left it is a **version**.
+_Avoid_: File log, revisions
+
+**Comparison**:
+Which files differ between two commits. With "since they diverged" it is what the newer side has done since the commit both came from, as a pull request shows it.
 
 **Prompt**:
 A question that git, or a program git runs such as `ssh`, asks the user before a Job can go on. Cairn either shows it or makes it fail. A Job never waits on one.

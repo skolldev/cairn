@@ -260,12 +260,12 @@ fn assert_the_remotes(state: &RepoState) {
     assert_eq!(
         remotes,
         [
-            ("Alps", "https://ada@example.invalid/alps.git"),
+            ("Alps", "https://example.invalid/alps.git"),
             ("a/b.c", "ssh://git@example.invalid:2222/a@b.git"),
             ("at", "https://example.invalid/a:b@c"),
             ("scp", "git@example.invalid:ada/x.git"),
-            ("token", "https://@example.invalid"),
-            ("zoo", "https://ada@example.invalid/zoo.git"),
+            ("token", "https://example.invalid"),
+            ("zoo", "https://example.invalid/zoo.git"),
         ]
     );
 }
@@ -374,5 +374,49 @@ fn a_rebase_of_many_commits_ends_with_snapshots_of_its_end() {
         sandbox.git(&["reset", "--quiet", "--hard", before.as_str()]);
         sandbox.git(&["rebase", "--quiet", "main"]);
         assert_settles(&sandbox, &mut session, 27);
+    }
+}
+
+/// What a commit box needs to know, by gix, and by git where gix can't open the repository.
+#[test]
+fn what_a_commit_starts_from_is_read_and_followed() {
+    for options in [&[][..], &["--object-format=sha256"]] {
+        let sandbox = Sandbox::init(options);
+        assert_filesystem_events_available(&sandbox.repo);
+        let mut session = Session::open(&sandbox.repo);
+        let state = session.state_where("a state", |_| true);
+        assert!(state.has_identity && !state.signs_commits);
+        assert_eq!(state.commit_template, None);
+        assert_eq!(state.comment_prefix, "#");
+
+        let whole = "\nTicket: \n\n; What, and why.\n# kept\n";
+        sandbox.write("docs/template", whole);
+        sandbox.git(&["config", "core.commentChar", ";"]);
+        sandbox.git(&["config", "commit.gpgSign", "yes"]);
+        sandbox.git(&["config", "commit.template", "docs/template"]);
+        let state = session.state_where("the template", |s| s.commit_template.is_some());
+        let template = state.commit_template.unwrap();
+        assert_eq!(template.message, "Ticket:\n\n# kept");
+        assert_eq!(template.whole, whole);
+        assert_eq!((state.signs_commits, &*state.comment_prefix), (true, ";"));
+
+        // In the user's home, and then nowhere.
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let name = format!("template-{}", options.len());
+        std::fs::write(home.join(&name), "home\n").unwrap();
+        sandbox.git(&["config", "commit.template", &format!("~/{name}")]);
+        session.state_where("the one at home", |s| {
+            s.commit_template
+                .as_ref()
+                .is_some_and(|t| t.message == "home")
+        });
+        sandbox.git(&["config", "commit.template", "gone"]);
+        session.state_where("no template", |s| s.commit_template.is_none());
+
+        // A flag with no value is on.
+        sandbox.git(&["config", "--unset", "commit.gpgSign"]);
+        session.state_where("no signing", |s| !s.signs_commits);
+        append_config(&sandbox.repo, "[commit]\n\tgpgSign\n");
+        session.state_where("signing", |s| s.signs_commits);
     }
 }

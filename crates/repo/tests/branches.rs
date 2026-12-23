@@ -293,16 +293,17 @@ fn remotes_come_and_go_with_their_branches() {
         state.remotes.iter().map(|r| r.name.clone()).collect()
     };
 
-    session.succeeds(LocalWrite::AddRemote {
+    session.send(Intent::Write(LocalWrite::AddRemote {
         name: "fork".to_owned(),
         url: "https://ada:secret@example.invalid/fork.git".to_owned(),
-    });
+    }));
     let state = session.state_where("the fork", |state| names(state) == ["fork", "origin"]);
     assert_eq!(
         state.remotes[0],
         Remote {
             name: "fork".to_owned(),
-            url: "https://ada@example.invalid/fork.git".to_owned(),
+            url: "https://example.invalid/fork.git".to_owned(),
+            hides_sign_in: true,
         }
     );
     session.succeeds(LocalWrite::SetRemoteUrl {

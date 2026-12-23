@@ -3,6 +3,7 @@
 pub(crate) mod branches;
 mod commit;
 mod discard;
+mod ignore;
 mod index;
 mod integrate;
 mod kept;
@@ -10,6 +11,8 @@ mod paths;
 mod remotes;
 mod stash;
 mod tags;
+pub(crate) mod undo;
+pub(crate) mod worktrees;
 
 use std::path::Path;
 
@@ -17,7 +20,7 @@ use cairn_write::{Git, Invocation, JobClass, Output, StartGate};
 
 pub(crate) use kept::kept;
 
-use crate::{LocalWrite, PatchTarget, Refresh, Touched};
+use crate::{LocalWrite, PatchTarget, Refresh, Touched, UndoStep};
 
 /// What a Local write Job runs git with: where, the gate a Force quit closes, and where git's
 /// output goes as it is written.
@@ -121,7 +124,13 @@ impl LocalWrite {
                 to: PatchTarget::Discard,
                 ..
             } => Refresh::Status,
-            LocalWrite::StashDrop(_) => Refresh::Refs,
+            LocalWrite::StashDrop(_)
+            | LocalWrite::Undo(
+                UndoStep::RestoreBranch { .. }
+                | UndoStep::RemoveBranch { .. }
+                | UndoStep::RestoreTag { .. }
+                | UndoStep::RestoreStash { .. },
+            ) => Refresh::Refs,
             LocalWrite::CreateBranch { switch: false, .. }
             | LocalWrite::RenameBranch { .. }
             | LocalWrite::DeleteBranch { .. }
@@ -131,8 +140,14 @@ impl LocalWrite {
             // These take the remote's branches along.
             | LocalWrite::RenameRemote { .. }
             | LocalWrite::RemoveRemote(_) => Refresh::Refs,
-            LocalWrite::AddRemote { .. } | LocalWrite::SetRemoteUrl { .. } => Refresh::State,
+            LocalWrite::AddRemote { .. }
+            | LocalWrite::SetRemoteUrl { .. }
+            | LocalWrite::LockWorktree { .. }
+            | LocalWrite::UnlockWorktree(_)
+            | LocalWrite::PruneWorktrees
+            | LocalWrite::SetIdentity { .. } => Refresh::State,
             LocalWrite::MarkResolved(_)
+            | LocalWrite::Ignore { .. }
             | LocalWrite::TakeSide { .. }
             | LocalWrite::OpenMergetool(_) => Refresh::Status,
             // Some change any file, and so can a commit's hooks.
@@ -192,6 +207,23 @@ impl LocalWrite {
             LocalWrite::RenameRemote { from, to } => remotes::rename(write, from, to),
             LocalWrite::SetRemoteUrl { name, url } => remotes::set_url(write, name, url),
             LocalWrite::RemoveRemote(name) => remotes::remove(write, name),
+            LocalWrite::Ignore { rules, into } => ignore::ignore(write, rules, *into),
+            LocalWrite::AddWorktree { path, head } => worktrees::add(write, path, head),
+            LocalWrite::RemoveWorktree { path, force } => worktrees::remove(write, path, *force),
+            LocalWrite::LockWorktree { path, reason } => worktrees::lock(write, path, reason),
+            LocalWrite::UnlockWorktree(path) => worktrees::unlock(write, path),
+            LocalWrite::PruneWorktrees => worktrees::prune(write),
+            LocalWrite::SyncSubmodules { recursive } => {
+                let mut args = vec!["submodule", "sync"];
+                args.extend(recursive.then_some("--recursive"));
+                write.git(args).map(drop)
+            }
+            LocalWrite::SetIdentity {
+                name,
+                email,
+                global,
+            } => commit::set_identity(write, name, email, *global),
+            LocalWrite::Undo(step) => undo::undo(write, step),
             LocalWrite::WriteCommitGraph => write
                 .git(["commit-graph", "write", "--reachable", "--changed-paths"])
                 .map(drop),
