@@ -39,6 +39,7 @@ fn what_the_user_changes_is_there_at_the_next_launch(cx: &mut TestAppContext) {
             settings.diff_layout = DiffLayout::SideBySide;
             settings.ignore_whitespace = true;
             settings.wrap_lines = true;
+            settings.files_as_tree = true;
             settings.pull_mode = PullMode::Rebase;
             settings.graph.tags = false;
             settings.auto_fetch_minutes = Some(5);

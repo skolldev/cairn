@@ -19,6 +19,7 @@ use gpui_component::{IconName, Sizable};
 use crate::app_data;
 use crate::quit::TabId;
 use crate::theme::ActivePalette;
+use crate::when;
 
 /// How many repositories the list keeps.
 pub const KEPT: usize = 20;
@@ -191,21 +192,6 @@ pub fn parent_shown(path: &Path) -> SharedString {
     }
 }
 
-/// How long ago, in the one unit that says it best.
-pub fn ago(then: SystemTime, now: SystemTime) -> String {
-    let minutes = now.duration_since(then).unwrap_or_default().as_secs() / 60;
-    let (count, unit) = match minutes {
-        0 => return "just now".to_owned(),
-        1..60 => (minutes, "minute"),
-        60..1440 => (minutes / 60, "hour"),
-        1440..43_200 => (minutes / 1440, "day"),
-        43_200..525_600 => (minutes / 43_200, "month"),
-        _ => (minutes / 525_600, "year"),
-    };
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {unit}{plural} ago")
-}
-
 /// The user chose this recent repository to open.
 pub struct OpenRecent(pub PathBuf);
 
@@ -346,7 +332,7 @@ impl RecentView {
     pub fn list(&self, place: Place, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let prefix = place.prefix();
         let palette = cx.palette().clone();
-        let now = SystemTime::now();
+        let now = when::now();
         let mut list = div().flex().flex_col();
         if self.repos.entries().is_empty() {
             return list.child(
@@ -363,7 +349,10 @@ impl RecentView {
             let detail: SharedString = if missing {
                 "Folder not found".into()
             } else {
-                let opened = entry.opened.map(|opened| ago(opened, now));
+                let opened = entry
+                    .opened
+                    .and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+                let opened = opened.map(|at| when::relative(at.as_secs() as i64, now));
                 opened.unwrap_or_default().into()
             };
             let open = entry.path.clone();

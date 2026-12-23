@@ -33,6 +33,8 @@ pub struct Settings {
     pub auto_fetch_minutes: Option<u32>,
     pub sidebar_width: f32,
     pub details_width: f32,
+    /// Lists of changed files show their folders.
+    pub files_as_tree: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,6 +69,7 @@ impl Default for Settings {
             auto_fetch_minutes: None,
             sidebar_width: 260.,
             details_width: 380.,
+            files_as_tree: false,
         }
     }
 }
@@ -159,6 +162,7 @@ impl Settings {
         };
         let ignore_whitespace = on("diff.ignore_whitespace", default.ignore_whitespace);
         let wrap_lines = on("diff.wrap_lines", default.wrap_lines);
+        let files_as_tree = on("files.as_tree", default.files_as_tree);
         Self {
             theme: lines.read("theme", Named::named).unwrap_or(default.theme),
             font_size: lines
@@ -187,6 +191,7 @@ impl Settings {
             details_width: lines
                 .read("window.details_width", |value| value.number(240., 800.))
                 .unwrap_or(default.details_width),
+            files_as_tree,
         }
     }
 
@@ -222,6 +227,7 @@ impl Settings {
                 default.ignore_whitespace,
             ),
             ("diff.wrap_lines", self.wrap_lines, default.wrap_lines),
+            ("files.as_tree", self.files_as_tree, default.files_as_tree),
             ("graph.remotes", self.graph.remotes, default.graph.remotes),
             ("graph.tags", self.graph.tags, default.graph.tags),
             ("graph.stashes", self.graph.stashes, default.graph.stashes),
