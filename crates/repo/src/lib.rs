@@ -11,12 +11,15 @@ mod blame;
 mod commits;
 mod compare;
 mod conflict;
+mod credentials;
 mod diff;
 mod fallback;
 mod file_history;
 mod graph;
+mod head_moves;
 mod intent;
 mod jobs;
+mod lfs;
 mod local_write;
 mod narrow;
 mod network;
@@ -30,9 +33,12 @@ mod snapshot;
 mod stash;
 mod state;
 mod status;
+mod submodules;
 mod switch;
 mod tokens;
+mod undo;
 mod watch;
+mod worktrees;
 mod writes;
 
 pub use cairn_auth::{
@@ -40,8 +46,9 @@ pub use cairn_auth::{
     TokenStatus,
 };
 pub use cairn_core::{
-    ChangeKind, CommitDetails, CommitFile, CommitSummary, FileChange, Head, InProgress, LineStats,
-    Oid, RefEntry, RefName, Refs, Remote, RepoPath, RepoState, Signature, Stash, Upstream,
+    ChangeKind, CommitDetails, CommitFile, CommitSummary, CommitTemplate, FileChange, Head,
+    InProgress, Lfs, LineStats, Oid, RefEntry, RefName, Refs, Remote, RepoPath, RepoState,
+    Signature, Stash, Upstream, Worktree,
 };
 pub use cairn_diff::merge;
 pub use cairn_diff::{
@@ -55,23 +62,27 @@ pub use conflict::{
     Conflict, ConflictAnswer, ConflictKind, ConflictSeen, SideName, SideRole, Stage, Whole,
 };
 pub use file_history::{FileCommit, FileHistory, LineCount};
+pub use head_moves::{HeadAction, HeadMove};
 pub use intent::{
     BlameRequest, Comparison, DiffRequest, DiffSource, FileHistoryRequest, GraphOptions, Intent,
     SearchQuery, SwitchTarget,
 };
 pub use local_write::{
-    CommitRequest, LocalWrite, MergeMode, PatchTarget, PullMode, PushRequest, ReopenConflict,
-    ResetMode, ResolveConflict, Side, StashRef,
+    CommitRequest, IgnoreFile, IgnoreRule, LocalWrite, MergeMode, PatchTarget, PullMode,
+    PushRequest, ReopenConflict, ResetMode, ResolveConflict, Side, StashRef, WorktreeHead,
 };
 pub use network::PushRejection;
 pub use service::RepoService;
 pub use snapshot::{
     BlameSnapshot, ChangesSnapshot, CommitSnapshot, CommitsSnapshot, ComparisonSnapshot,
     ConflictSnapshot, Count, Counts, CountsSnapshot, DiffAnswer, DiffSnapshot, FileHistorySnapshot,
-    Generation, GraphSnapshot, History, JobId, JobKind, JobSnapshot, JobState, RefsSnapshot,
-    SearchResults, SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot, UntrackedSnapshot,
+    Generation, GraphSnapshot, HeadMovesSnapshot, History, JobId, JobKind, JobSnapshot, JobState,
+    RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot,
+    SubmodulesSnapshot, UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
 };
+pub use submodules::{Checkout, Submodule};
 pub use tokens::{Tokens, TokensSnapshot};
+pub use undo::{MoveBack, Operation, Position, Undo, UndoStep};
 
 pub(crate) use outbox::Outbox;
 pub(crate) use reads::Reads;

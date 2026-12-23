@@ -286,6 +286,7 @@ impl Bridge {
                             .update(cx, |view, cx| view.set_conflict(conflict, window, cx));
                     }
                 }
+                Snapshot::UntrackedIn(_) | Snapshot::HeadMoves(_) | Snapshot::Submodules(_) => {}
                 Snapshot::Search(search) => {
                     if not_older(&mut self.search_shown, search.generation) {
                         self.views

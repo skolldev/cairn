@@ -3,14 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::credentials::hide;
 use crate::outbox::{Latest, Pending};
-use crate::queries::{read_refs, read_staged, read_unstaged, read_untracked};
+use crate::queries::{read_refs, read_staged, read_unstaged, read_untracked, read_untracked_in};
 use crate::scheduler::{JobContext, Running, Slot};
 use crate::{
     BlameRequest, CommitDetails, Comparison, DiffRequest, DiffSource, FileChange,
     FileHistoryRequest, GraphOptions, Oid, Outbox, Refresh, RepoPath, SearchQuery, SlotSnapshot,
     Touched, ahead_behind, blame, commits, compare, conflict, diff, fallback, file_history, graph,
-    narrow, state,
+    head_moves, narrow, state, submodules,
 };
 
 /// The Read Job Slots and the outbox, shared with Local write Jobs so they can refresh.
@@ -19,6 +20,11 @@ pub(crate) struct Reads {
     pub(crate) staged_slot: Slot,
     pub(crate) unstaged_slot: Slot,
     pub(crate) untracked_slot: Slot,
+    pub(crate) untracked_in_slot: Slot,
+    pub(crate) head_moves_slot: Slot,
+    pub(crate) submodules_slot: Slot,
+    /// Where the submodules last shown are, for the files that belong to one.
+    pub(crate) submodule_paths: Arc<Mutex<Vec<RepoPath>>>,
     pub(crate) state_slot: Slot,
     pub(crate) commits_slot: Slot,
     pub(crate) commit_slot: Slot,
@@ -52,6 +58,9 @@ pub(crate) struct Shown {
     commit: Option<Oid>,
     diff: Option<DiffRequest>,
     conflict: Option<RepoPath>,
+    untracked_in: Vec<RepoPath>,
+    head_moves: usize,
+    submodules: bool,
     search: Option<SearchQuery>,
     file_history: Option<FileHistoryRequest>,
     blame: Option<BlameRequest>,
@@ -67,6 +76,9 @@ impl Reads {
         self.last_history.forget();
         self.last_blame.forget();
         for slot in [
+            &self.untracked_in_slot,
+            &self.head_moves_slot,
+            &self.submodules_slot,
             &self.commits_slot,
             &self.commit_slot,
             &self.diff_slot,
@@ -90,6 +102,9 @@ impl Reads {
             &self.staged_slot,
             &self.unstaged_slot,
             &self.untracked_slot,
+            &self.untracked_in_slot,
+            &self.head_moves_slot,
+            &self.submodules_slot,
             &self.state_slot,
             &self.commits_slot,
             &self.commit_slot,
@@ -151,6 +166,10 @@ impl Reads {
     }
 
     pub(crate) fn refresh_refs(&self, path: &Path, asked: Asked) {
+        let head_moves = self.shown.lock().unwrap().head_moves;
+        if head_moves > 0 {
+            self.submit_head_moves(path, head_moves, asked);
+        }
         let mode = self.read_mode.lock().unwrap().clone();
         let counter = self.counter.clone();
         let grapher = self.grapher.clone();
@@ -179,12 +198,16 @@ impl Reads {
         self.unstaged_narrowed.everything();
         self.untracked_narrowed.everything();
         self.submit_unstaged_and_untracked(path, asked);
+        self.refresh_untracked_in(path, None, asked);
+        self.refresh_submodules(path, None, asked);
         self.refresh_file(path, None, asked);
     }
 
     /// Reads Unstaged and Untracked again, narrowed to the files an External change touched.
     pub(crate) fn refresh_worktree(&self, path: &Path, touched: Touched, asked: Asked) {
         self.refresh_file(path, Some(&touched), asked);
+        self.refresh_untracked_in(path, Some(&touched), asked);
+        self.refresh_submodules(path, Some(&touched), asked);
         self.submit_worktree(path, touched, asked);
     }
 
@@ -204,7 +227,53 @@ impl Reads {
         self.unstaged_narrowed.index();
         self.untracked_narrowed.index();
         self.submit_worktree(path, touched, asked);
+        self.refresh_untracked_in(path, None, asked);
+        self.refresh_submodules(path, None, asked);
         self.refresh_file(path, None, asked);
+    }
+
+    /// Reads the submodules shown again, unless only the worktree changed and `touched` names
+    /// nothing in one of them.
+    fn refresh_submodules(&self, path: &Path, touched: Option<&Touched>, asked: Asked) {
+        if !self.shown.lock().unwrap().submodules {
+            return;
+        }
+        let submodules = self.submodule_paths.lock().unwrap().clone();
+        let touches = |touched: &Touched| {
+            touched.paths.iter().any(|path| {
+                path == b".gitmodules"
+                    || submodules.iter().any(|submodule| {
+                        let inside = path.strip_prefix(submodule.as_bytes());
+                        inside.is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+                    })
+            })
+        };
+        if touched.is_none_or(touches) {
+            self.submit_submodules(path, asked);
+        }
+    }
+
+    /// Reads the directories shown file by file again, unless only the worktree changed and
+    /// `touched` names nothing in one of them.
+    fn refresh_untracked_in(&self, path: &Path, touched: Option<&Touched>, asked: Asked) {
+        let shown = self.shown.lock().unwrap().untracked_in.clone();
+        if shown.is_empty() {
+            return;
+        }
+        let touches = |touched: &Touched| {
+            let mut paths = touched.paths.iter();
+            touched.excludes
+                || paths.any(|path| {
+                    let path = [path, &b"/"[..]].concat();
+                    shown.iter().any(|dir| {
+                        // One above the directory too: it may have moved, or be gone.
+                        path.starts_with(dir.as_bytes()) || dir.as_bytes().starts_with(&path)
+                    })
+                })
+        };
+        if touched.is_none_or(touches) {
+            self.submit_untracked_in(path, shown, asked);
+        }
     }
 
     /// Reads what is shown of one file again, its diff, conflict, blame and history, if it is of a
@@ -260,6 +329,9 @@ impl Reads {
                 pending.staged.failed,
                 pending.unstaged.failed,
                 pending.untracked.failed,
+                pending.untracked_in.failed,
+                pending.head_moves.failed,
+                pending.submodules.failed,
                 pending.state.failed,
                 pending.graph.failed,
                 pending.commits.failed,
@@ -276,6 +348,9 @@ impl Reads {
             staged,
             unstaged,
             untracked,
+            untracked_in,
+            head_moves,
+            submodules,
             state,
             graph,
             commits,
@@ -316,6 +391,16 @@ impl Reads {
             self.grapher.recheck(&span);
         }
         let shown = self.shown.lock().unwrap();
+        if untracked_in {
+            self.submit_untracked_in(path, shown.untracked_in.clone(), asked);
+        }
+        // A read of the refs has asked for these again already.
+        if head_moves && !refs {
+            self.submit_head_moves(path, shown.head_moves, asked);
+        }
+        if submodules {
+            self.submit_submodules(path, asked);
+        }
         if commits {
             self.submit_commits(path, shown.commits.clone(), asked);
         }
@@ -395,6 +480,17 @@ impl Reads {
         });
     }
 
+    pub(crate) fn show_untracked_in(&self, directories: Vec<RepoPath>, span: &tracing::Span) {
+        self.ask(span, |path, shown, asked| {
+            shown.untracked_in = directories.clone();
+            if directories.is_empty() {
+                self.untracked_in_slot.drop_jobs();
+            } else {
+                self.submit_untracked_in(path, directories, asked);
+            }
+        });
+    }
+
     pub(crate) fn show_file_history(
         &self,
         request: Option<FileHistoryRequest>,
@@ -411,6 +507,17 @@ impl Reads {
         });
     }
 
+    pub(crate) fn show_head_moves(&self, most: usize, span: &tracing::Span) {
+        self.ask(span, |path, shown, asked| {
+            shown.head_moves = most;
+            if most == 0 {
+                self.head_moves_slot.drop_jobs();
+            } else {
+                self.submit_head_moves(path, most, asked);
+            }
+        });
+    }
+
     pub(crate) fn show_blame(&self, request: Option<BlameRequest>, span: &tracing::Span) {
         self.ask(span, |path, shown, asked| {
             shown.blame = request.clone();
@@ -418,6 +525,17 @@ impl Reads {
             match request {
                 Some(request) => self.submit_blame(path, request, asked),
                 None => self.blame_slot.drop_jobs(),
+            }
+        });
+    }
+
+    pub(crate) fn show_submodules(&self, show: bool, span: &tracing::Span) {
+        self.ask(span, |path, shown, asked| {
+            shown.submodules = show;
+            if show {
+                self.submit_submodules(path, asked);
+            } else {
+                self.submodules_slot.drop_jobs();
             }
         });
     }
@@ -455,6 +573,42 @@ impl Reads {
 
     fn submit_state(&self, path: &Path, asked: Asked) {
         self.submit(&self.state_slot, path, asked, state::read, |p| &mut p.state);
+    }
+
+    fn submit_untracked_in(&self, path: &Path, directories: Vec<RepoPath>, asked: Asked) {
+        let mode = self.read_mode.lock().unwrap().clone();
+        self.submit(
+            &self.untracked_in_slot,
+            path,
+            asked,
+            move |path, job| read_untracked_in(path, job, &mode, &directories),
+            |p| &mut p.untracked_in,
+        );
+    }
+
+    fn submit_head_moves(&self, path: &Path, most: usize, asked: Asked) {
+        self.submit(
+            &self.head_moves_slot,
+            path,
+            asked,
+            move |path, job| head_moves::read(path, job, most),
+            |p| &mut p.head_moves,
+        );
+    }
+
+    fn submit_submodules(&self, path: &Path, asked: Asked) {
+        let paths = self.submodule_paths.clone();
+        self.submit(
+            &self.submodules_slot,
+            path,
+            asked,
+            move |path, job| {
+                let read = submodules::read(path, job)?;
+                *paths.lock().unwrap() = read.iter().map(|s| s.path.clone()).collect();
+                Ok(read)
+            },
+            |p| &mut p.submodules,
+        );
     }
 
     fn submit_commits(&self, path: &Path, ids: Vec<Oid>, asked: Asked) {
@@ -577,7 +731,7 @@ impl Reads {
         let path = path.to_path_buf();
         let span = asked.span.clone();
         slot.submit(asked.running, asked.cause, move |job| {
-            let result = read(&path, job);
+            let result = read(&path, job).map_err(|error| hide(&error).into_owned());
             if !job.is_current() {
                 tracing::debug!("superseded while running; result dropped");
                 return;
@@ -623,7 +777,8 @@ impl Reads {
                     }),
                 );
             };
-            publish(read(&path, job, &mut |answer| publish(Ok(answer))));
+            let result = read(&path, job, &mut |answer| publish(Ok(answer)));
+            publish(result.map_err(|error| hide(&error).into_owned()));
         });
     }
 }
