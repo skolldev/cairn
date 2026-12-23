@@ -135,6 +135,12 @@ impl Workspace {
         let diff = cx.new(|cx| DiffView::new(operations.clone(), selection.clone(), window, cx));
         let conflict =
             cx.new(|cx| ConflictView::new(operations.clone(), selection.clone(), window, cx));
+        quit.update(cx, |quit, _| {
+            let conflict = conflict.downgrade();
+            quit.save_first(host.tab, move |cx| {
+                let _ = conflict.update(cx, |conflict, cx| conflict.save(cx));
+            });
+        });
         let jobs = cx.new(|cx| JobsView::new(repo.clone(), cx));
         let tokens = cx.new(|_| None);
         let failure = cx.new(|cx| FailurePanel::new(jobs.clone(), cx));

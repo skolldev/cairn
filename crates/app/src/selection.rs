@@ -22,6 +22,11 @@ pub struct Reveal(pub Oid);
 
 impl EventEmitter<Reveal> for Selection {}
 
+/// The user asked from its list to work on the open file: its view takes the keyboard.
+pub struct WorkOnFile;
+
+impl EventEmitter<WorkOnFile> for Selection {}
+
 pub struct Selection {
     service: Arc<RepoService>,
     selected: Selected,

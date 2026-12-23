@@ -341,7 +341,6 @@ impl ConflictView {
             div()
                 .flex_none()
                 .flex()
-                .when(!split, |this| this.flex_col().py(px(2.)))
                 .border_b_1()
                 .border_color(palette.border)
                 .child(one("side:ours", ours, Source::Ours))

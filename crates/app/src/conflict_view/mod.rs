@@ -41,7 +41,7 @@ use gpui_component::{resizable_panel, v_resizable};
 use crate::diff_view::body::Drawn;
 use crate::diff_view::geometry::{Metrics, Scroll};
 use crate::operations::Operations;
-use crate::selection::{Selected, Selection};
+use crate::selection::{Selected, Selection, WorkOnFile};
 use crate::theme::{ActivePalette, Palette};
 
 use change::Change;
@@ -81,6 +81,8 @@ pub struct ConflictView {
 
     /// The last conflict that was resolved here, to go back on.
     undo: Option<Arc<ReopenConflict>>,
+    /// A file that is being put back in conflict, to open once it is.
+    reopening: Option<RepoPath>,
     /// Conflicts resolved since what is in progress began, and what that is.
     settled: usize,
     during: Option<InProgress>,
@@ -111,6 +113,8 @@ enum Body {
 
 struct Special {
     conflict: Arc<Conflict>,
+    /// A way out was taken, and git is at it.
+    chosen: bool,
     /// What the side that kept the file changed in it, laid out as sides.
     change: Option<Change>,
 }
@@ -185,6 +189,11 @@ impl ConflictView {
             cx.observe_in(&selection, window, |view, _, window, cx| {
                 view.follow(window, cx);
             }),
+            cx.subscribe_in(&selection, window, |view, _, _: &WorkOnFile, window, cx| {
+                if view.is_open() {
+                    view.take_focus(window, cx);
+                }
+            }),
             cx.observe_in(operations.repo(), window, |view, _, window, cx| {
                 view.follow(window, cx);
             }),
@@ -220,6 +229,7 @@ impl ConflictView {
             hovered: None,
             drag: None,
             undo: None,
+            reopening: None,
             settled: 0,
             during: None,
             finished: false,
@@ -286,6 +296,15 @@ impl ConflictView {
             self.undo = None;
         }
         self.during = during;
+
+        let back = |path: &mut RepoPath| self.operations.repo().read(cx).is_conflicted(path);
+        if let Some(path) = self.reopening.take_if(back) {
+            // It comes back here as the open file.
+            self.selection.update(cx, |selection, cx| {
+                selection.open_file(DiffSource::Unstaged, path, None, cx);
+            });
+            return;
+        }
 
         let same = self.open.as_ref().map(|open| &open.path) == wanted.as_ref();
         if !same {
@@ -475,7 +494,10 @@ impl ConflictView {
             cx.subscribe(&editor, |view, editor, event: &InputEditsEvent, cx| {
                 view.edited(&editor, event, cx);
             }),
-            cx.observe(&editor, |view, _, cx| view.follow_result(cx)),
+            cx.observe_in(&editor, window, |view, _, window, cx| {
+                view.follow_caret(window, cx);
+                view.follow_result(cx);
+            }),
         ];
         let first = draft.states.iter().position(|state| state.open);
         let current = match again {
@@ -533,6 +555,7 @@ impl ConflictView {
         };
         open.body = Body::Special(Box::new(Special {
             conflict,
+            chosen: false,
             change: None,
         }));
         if let Some((before, after)) = change {
@@ -591,6 +614,17 @@ impl ConflictView {
             {
                 self.settled += 1;
                 self.undo = None;
+            }
+            LocalWrite::ReopenConflict(_) => self.reopening = None,
+            LocalWrite::TakeSide { .. } | LocalWrite::MarkResolved(_) => {
+                if let Some(Open {
+                    body: Body::Special(special),
+                    ..
+                }) = &mut self.open
+                {
+                    special.chosen = false;
+                    cx.notify();
+                }
             }
             LocalWrite::Continue { .. } | LocalWrite::Abort | LocalWrite::Skip => {
                 self.undo = None;
@@ -970,11 +1004,8 @@ impl ConflictView {
         let Some(last) = self.undo.take() else {
             return;
         };
-        self.operations
-            .write(LocalWrite::ReopenConflict(last.clone()));
-        self.selection.update(cx, |selection, cx| {
-            selection.open_file(DiffSource::Unstaged, last.path.clone(), None, cx);
-        });
+        self.reopening = Some(last.path.clone());
+        self.operations.write(LocalWrite::ReopenConflict(last));
         cx.notify();
     }
 
@@ -1163,17 +1194,23 @@ impl ConflictView {
         editor.update(cx, |editor, cx| editor.set_scroll_y_f64(-to, cx));
     }
 
-    /// The other way round. The conflict the caret is in is the current one, too.
-    fn follow_result(&mut self, cx: &mut Context<Self>) {
-        if self.driver == Pane::Result
-            && let Some(ready) = self.draft()
-            && let Some(at) = ready.draft.at_caret(cx)
-            && ready.current != Some(at)
+    /// The conflict the user is typing in is the current one.
+    fn follow_caret(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(ready) = self.draft() else {
+            return;
+        };
+        let typing = ready.draft.editor.focus_handle(cx).is_focused(window);
+        let at = ready.draft.at_caret(cx).filter(|_| typing);
+        if let Some(at) = at.filter(|at| ready.current != Some(*at))
             && let Some(ready) = self.draft_mut()
         {
             ready.current = Some(at);
             cx.notify();
         }
+    }
+
+    /// The other way round.
+    fn follow_result(&mut self, cx: &mut Context<Self>) {
         if self.driver != Pane::Result || !self.placed.is_ready() {
             return;
         }
@@ -1408,9 +1445,15 @@ impl Render for ConflictView {
                 }),
             );
         on!(root,
-            TakeLeft => |view, window, cx| view.take(&[Source::Ours], window, cx),
-            TakeRight => |view, window, cx| view.take(&[Source::Theirs], window, cx),
-            TakeBoth => |view, window, cx| if let Some(index) = view.current() {
+            TakeLeft => |view, window, cx| if !view.choose(0, cx) {
+                view.take(&[Source::Ours], window, cx);
+            },
+            TakeRight => |view, window, cx| if !view.choose(1, cx) {
+                view.take(&[Source::Theirs], window, cx);
+            },
+            TakeBoth => |view, window, cx| if !view.choose(2, cx)
+                && let Some(index) = view.current()
+            {
                 view.take_both(index, window, cx);
             },
             TakeNeither => |view, window, cx| view.take(&[], window, cx),

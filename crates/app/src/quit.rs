@@ -137,6 +137,8 @@ pub struct TabQuit(pub TabId);
 pub struct QuitView {
     /// Every tab's service that hasn't quit. The window can't exit before all of them have.
     services: BTreeMap<TabId, Arc<RepoService>>,
+    /// What saves a tab's unfinished work, which a Quit then waits for.
+    saves: BTreeMap<TabId, Box<dyn Fn(&mut App)>>,
     /// What ends the app once they have.
     exit: Rc<dyn Fn(&mut App)>,
     flow: QuitFlow,
@@ -151,6 +153,7 @@ impl QuitView {
     pub fn new(exit: Rc<dyn Fn(&mut App)>) -> Self {
         Self {
             services: BTreeMap::new(),
+            saves: BTreeMap::new(),
             exit,
             flow: QuitFlow::default(),
             asking: false,
@@ -161,6 +164,11 @@ impl QuitView {
     pub fn add(&mut self, tab: TabId, service: Arc<RepoService>) {
         debug_assert!(!self.flow.quit_sent, "a tab opened during a Quit");
         self.services.insert(tab, service);
+    }
+
+    /// Has `save` run before this tab's service is sent its Quit, after which no Job can start.
+    pub fn save_first(&mut self, tab: TabId, save: impl Fn(&mut App) + 'static) {
+        self.saves.insert(tab, Box::new(save));
     }
 
     /// Whether a Quit of the window has been sent. No tab may start a service any more.
@@ -181,6 +189,7 @@ impl QuitView {
         if self.services.remove(&tab).is_none() {
             return;
         }
+        self.saves.remove(&tab);
         self.flow.closing.remove(&tab);
         self.flow.jobs.retain(|(of, _), _| *of != tab);
         if !self.flow.quit_sent {
@@ -204,6 +213,9 @@ impl QuitView {
     /// Quits every tab's service, asking nothing.
     pub fn send_quit(&mut self, cx: &mut Context<Self>) {
         self.flow.quit_sent = true;
+        for save in self.saves.values() {
+            save(cx);
+        }
         for service in self.services.values() {
             service.send(Intent::Quit);
         }
@@ -224,6 +236,9 @@ impl QuitView {
                 && !this.flow.quit_sent
             {
                 this.flow.closing.insert(tab);
+                if let Some(save) = this.saves.get(&tab) {
+                    save(cx);
+                }
                 service.send(Intent::Quit);
                 cx.emit(TabClosing(tab));
                 cx.notify();

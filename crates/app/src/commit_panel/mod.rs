@@ -479,8 +479,12 @@ impl CommitPanel {
         let write = match list {
             List::Unstaged => LocalWrite::Stage(paths.clone()),
             List::Staged => LocalWrite::Unstage(self.staged_list.read(cx).with_origins(&paths)),
-            // Resolving a conflict is never a stray key press.
-            List::Conflicts => return,
+            // Resolving a conflict is never a stray key press, so the key goes to its view.
+            List::Conflicts => {
+                self.selection
+                    .update(cx, |_, cx| cx.emit(crate::selection::WorkOnFile));
+                return;
+            }
         };
         self.move_files(list, paths, write, cx);
     }

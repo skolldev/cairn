@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::label::Label;
 use gpui_component::spinner::Spinner;
-use gpui_component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 
 use super::draft::source_color;
 use super::header::words;
@@ -254,6 +254,16 @@ fn page(conflict: &Conflict) -> Page {
 impl ConflictView {
     /// What the view shows when there is no text to merge in it.
     pub(super) fn other(&self, cx: &mut Context<Self>) -> AnyElement {
+        // It has the focus as the two sides have, or the keyboard would be lost between files.
+        div()
+            .key_context(super::keys::SIDES)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(self.instead(cx))
+            .into_any_element()
+    }
+
+    fn instead(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(open) = &self.open else {
             return self.all_done(cx);
         };
@@ -393,6 +403,21 @@ impl ConflictView {
             .into_any_element()
     }
 
+    /// Runs the way out with this number, if it is such a conflict that is open.
+    pub(super) fn choose(&mut self, number: usize, cx: &mut Context<Self>) -> bool {
+        let Some(Body::Special(special)) = self.open.as_mut().map(|open| &mut open.body) else {
+            return false;
+        };
+        let choice = page(&special.conflict).choices.into_iter().nth(number);
+        // Not twice, for a key held too long.
+        if let Some(choice) = choice.filter(|_| !special.chosen) {
+            special.chosen = true;
+            self.operations.write(choice.write);
+            cx.notify();
+        }
+        true
+    }
+
     fn special(&self, special: &Special, cx: &mut Context<Self>) -> AnyElement {
         let palette = cx.palette().clone();
         let page = page(&special.conflict);
@@ -400,8 +425,7 @@ impl ConflictView {
             .change
             .as_ref()
             .map(|change| change::view(change, cx));
-        let choices = page.choices.into_iter().map(|choice| {
-            let write = choice.write;
+        let choices = page.choices.into_iter().zip(1..).map(|(choice, key)| {
             let id = choice.id;
             let color = choice
                 .source
@@ -415,17 +439,20 @@ impl ConflictView {
                         .debug_selector(move || id.to_owned())
                         .small()
                         .outline()
+                        .disabled(special.chosen)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
                                 .child(div().size(px(7.)).rounded_full().bg(color))
-                                .child(choice.label),
+                                .child(choice.label)
+                                .child(div().text_color(palette.muted).child(key.to_string())),
                         )
+                        .tooltip(format!("Press {key}"))
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.take_focus(window, cx);
-                            view.operations.write(write.clone());
+                            view.choose(key - 1, cx);
                         })),
                 )
                 .child(
@@ -438,8 +465,6 @@ impl ConflictView {
         });
         div()
             .debug_selector(|| "conflict-special".to_owned())
-            .key_context(super::keys::SIDES)
-            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
