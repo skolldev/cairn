@@ -336,6 +336,20 @@ impl DiffView {
         self.answered(&snapshot.result, cx);
     }
 
+    /// What it is asked for and what it shows, for a test's failure.
+    #[cfg(test)]
+    pub fn summary(&self) -> String {
+        let shown = self.shown.as_ref();
+        let counts = self.document().map(|d| (d.added, d.removed));
+        format!(
+            "wants {:?}, shows {:?} with (added, removed) {counts:?}, applying {}, selected {:?}",
+            self.open,
+            shown.map(|shown| &shown.request),
+            self.applying.is_some(),
+            self.cursor,
+        )
+    }
+
     fn answered(&mut self, result: &Result<DiffAnswer, String>, cx: &mut Context<Self>) {
         let Some(open) = self.open.clone() else {
             return;

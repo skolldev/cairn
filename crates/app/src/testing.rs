@@ -235,7 +235,16 @@ impl App<'_> {
             if done(self) {
                 return;
             }
-            assert!(Instant::now() < deadline, "timed out waiting until {what}");
+            // What the window made of it, for a failure nobody can repeat.
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting until {what}\nJobs: {:?}\nopen: {:?}\nshown: {}",
+                self.jobs_seen(),
+                self.workspace
+                    .read_with(self.cx, |w, cx| w.selection.read(cx).file().cloned()),
+                self.workspace
+                    .read_with(self.cx, |w, cx| w.diff.read(cx).summary()),
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
