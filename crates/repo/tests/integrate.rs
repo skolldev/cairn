@@ -802,9 +802,11 @@ fn a_rebase_and_a_merge_refused_for_local_changes_go_through_with_them_stashed()
     let mut session = Session::open(&sandbox.repo);
     let refused = session.write(merge("topic", MergeMode::Default));
     // `file.txt` can't come back over what was merged, so git keeps it in the stash, and calls
-    // that a success. Seen red: without `STILL_STASHED` the Job does too.
+    // that a success. Seen red: without `still_stashed` the Job does too.
     let error = session.fails(autostash(&refused));
-    assert!(error.contains("safe in the stash"), "{error}");
+    // The second is how git 2.55 and newer say it.
+    let kept = ["safe in the stash", "are stashed, however applying them"];
+    assert!(kept.iter().any(|said| error.contains(said)), "{error}");
     assert_eq!(sandbox.git(&["stash", "list"]).lines().count(), 1);
     assert_eq!(sandbox.git(&["show", "HEAD:file.txt"]), "topic");
 }

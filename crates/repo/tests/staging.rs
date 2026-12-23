@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cairn_diff::Selection;
 use cairn_repo::{
     DiffBody, DiffRequest, DiffSource, Head, Intent, JobState, LineKind, LocalWrite, Oid,
-    PatchTarget, Refs, RepoPath,
+    PatchTarget, Refs, RepoPath, Snapshot,
 };
 use common::writing::{Sandbox, paths, put};
 use common::{git_output, git_read, job_of, refs_of, trace};
@@ -283,12 +283,16 @@ fn staging_reads_the_status_again_and_not_the_refs() {
     let made = s.git(&["rev-parse", "HEAD"]).trim().to_owned();
     // The marker, whatever asked for it: the refs as the commit left them. A read of the refs that
     // staging had asked for would have been answered before this one.
-    s.seen.extend(s.harness.drain_until(|s| {
+    let shows_it = |s: &Snapshot| {
         refs_of(s).is_some_and(|refs| {
             matches!(&refs.result, Ok(Refs { head: Head::Branch { target: Some(at), .. }, .. })
                 if at.as_str() == made)
         })
-    }));
+    };
+    // They can have come before the commit's own end.
+    if !s.seen.iter().any(shows_it) {
+        s.seen.extend(s.harness.drain_until(shows_it));
+    }
     // Seen red: with `Refresh::RefsAndStatus` for a Stage.
     assert!(
         !s.seen
