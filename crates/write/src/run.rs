@@ -3,8 +3,9 @@
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
+use std::ops::ControlFlow;
 use std::path::PathBuf;
-use std::process::{ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 
 #[cfg(windows)]
@@ -146,9 +147,100 @@ impl Git {
         invocation: &Invocation,
         mut on_stderr: impl FnMut(&[u8]),
     ) -> Result<Output, RunError> {
+        let mut child = self.start(invocation, invocation.stop.as_ref())?;
+        let pid = child.id();
+        let pipe = child.stdin.take();
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let mut stderr = child.stderr.take().expect("stderr is piped");
+        // Feed stdin and drain stdout from their own threads while this one reads stderr, so
+        // a large patch can't deadlock against a full output pipe.
+        let read = std::thread::scope(|scope| {
+            feed(scope, pipe, invocation);
+            let stdout = scope.spawn(move || {
+                let mut bytes = Vec::new();
+                stdout.read_to_end(&mut bytes).map(|_| bytes)
+            });
+            let mut err = Vec::new();
+            let stderr_read = read_chunks(&mut stderr, |chunk| {
+                on_stderr(chunk);
+                err.extend_from_slice(chunk);
+            });
+            let out = stdout.join().expect("the stdout reader doesn't panic");
+            stderr_read.and(out).map(|out| (out, err))
+        });
+        if let Some(stop) = &invocation.stop {
+            stop.finished(pid);
+        }
+        // Always wait, even when reading failed: git is never left running unwatched.
+        let status = child.wait().map_err(|e| self.spawn_error(e))?;
+        let (stdout, stderr) = read.map_err(|e| self.spawn_error(e))?;
+        // A git that ended on its own before the stop reached it reports its own outcome.
+        if !status.success() && invocation.stop.as_ref().is_some_and(Stop::reached_git) {
+            return Err(RunError::Stopped { stderr });
+        }
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+
+    /// Runs git and hands `on_stdout` each piece of stdout as git writes it, for output too
+    /// long to wait for. Breaking ends git at once, as a success: the caller has what it
+    /// wanted. Otherwise a non-zero exit is [`RunError::Failed`].
+    ///
+    /// Since the caller can end git, a [`JobClass::LocalWrite`] invocation is refused with
+    /// [`RunError::NotStoppable`].
+    pub fn run_reading(
+        &self,
+        invocation: &Invocation,
+        mut on_stdout: impl FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<(), RunError> {
+        if invocation.class == JobClass::LocalWrite {
+            return Err(RunError::NotStoppable {
+                class: invocation.class,
+            });
+        }
+        let stop = invocation.stop.clone().unwrap_or_default();
+        let mut child = self.start(invocation, Some(&stop))?;
+        let pid = child.id();
+        let pipe = child.stdin.take();
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let mut stderr = child.stderr.take().expect("stderr is piped");
+        let mut enough = false;
+        let read = std::thread::scope(|scope| {
+            feed(scope, pipe, invocation);
+            let stderr = scope.spawn(move || {
+                let mut bytes = Vec::new();
+                stderr.read_to_end(&mut bytes).map(|_| bytes)
+            });
+            // What git writes after a break is read and dropped, until it has gone.
+            let stdout_read = read_chunks(&mut stdout, |chunk| {
+                if !enough && on_stdout(chunk).is_break() {
+                    enough = true;
+                    stop.end(pid);
+                }
+            });
+            let err = stderr.join().expect("the stderr reader doesn't panic");
+            stdout_read.and(err)
+        });
+        stop.finished(pid);
+        let status = child.wait().map_err(|e| self.spawn_error(e))?;
+        let stderr = read.map_err(|e| self.spawn_error(e))?;
+        if enough || status.success() {
+            Ok(())
+        } else if stop.reached_git() {
+            Err(RunError::Stopped { stderr })
+        } else {
+            Err(RunError::Failed { status, stderr })
+        }
+    }
+
+    /// Starts git for `invocation` with every pipe open, where `stop` can reach it.
+    fn start(&self, invocation: &Invocation, stop: Option<&Stop>) -> Result<Child, RunError> {
         #[cfg(windows)]
         check_windows_repo_path(&invocation.repo)?;
-        if invocation.stop.is_some() && invocation.class == JobClass::LocalWrite {
+        if stop.is_some() && invocation.class == JobClass::LocalWrite {
             return Err(RunError::NotStoppable {
                 class: invocation.class,
             });
@@ -175,80 +267,77 @@ impl Git {
         // A stoppable git leads its own process group, so that stopping it reaches the
         // processes it starts too.
         #[cfg(unix)]
-        if invocation.stop.is_some() {
+        if stop.is_some() {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
 
-        let spawn_error = |e: io::Error| RunError::Spawn {
-            path: self.path().to_owned(),
-            source: Arc::new(e),
-        };
-        let spawned = match (&invocation.stop, &invocation.gate) {
-            (Some(stop), _) => match stop.spawn_unless_stopped(|| cmd.spawn()) {
+        let spawned = match (stop, &invocation.gate) {
+            (Some(stop), _) => match stop.spawn_unless_stopped(|| spawn(&mut cmd)) {
                 Some(spawned) => spawned,
                 None => return Err(RunError::Stopped { stderr: Vec::new() }),
             },
-            (None, Some(gate)) => match gate.spawn_unless_closed(|| cmd.spawn()) {
+            (None, Some(gate)) => match gate.spawn_unless_closed(|| spawn(&mut cmd)) {
                 Some(spawned) => spawned,
                 None => return Err(RunError::GateClosed),
             },
-            (None, None) => cmd.spawn(),
+            (None, None) => spawn(&mut cmd),
         };
-        let mut child = spawned.map_err(spawn_error)?;
-        let pipe = child.stdin.take();
-        let mut stdout = child.stdout.take().expect("stdout is piped");
-        let mut stderr = child.stderr.take().expect("stderr is piped");
-        // Feed stdin and drain stdout from their own threads while this one reads stderr, so
-        // a large patch can't deadlock against a full output pipe.
-        let read = std::thread::scope(|scope| {
-            if let (Some(mut pipe), Some(bytes)) = (pipe, invocation.stdin.as_deref()) {
-                scope.spawn(move || {
-                    // git may exit before reading everything, for example on a bad option.
-                    // Its exit status and stderr say why; a broken pipe adds nothing.
-                    let _ = pipe.write_all(bytes);
-                });
-            }
-            let stdout = scope.spawn(move || {
-                let mut bytes = Vec::new();
-                stdout.read_to_end(&mut bytes).map(|_| bytes)
-            });
-            let mut err = Vec::new();
-            let mut chunk = [0u8; 8192];
-            let stderr_read = loop {
-                match stderr.read(&mut chunk) {
-                    Ok(0) => break Ok(()),
-                    Ok(n) => {
-                        on_stderr(&chunk[..n]);
-                        err.extend_from_slice(&chunk[..n]);
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                    Err(e) => {
-                        // Keep the pipe drained, or git could block writing to it while
-                        // the stdout reader waits for git to exit.
-                        let _ = io::copy(&mut stderr, &mut io::sink());
-                        break Err(e);
-                    }
-                }
-            };
-            let out = stdout.join().expect("the stdout reader doesn't panic");
-            stderr_read.and(out).map(|out| (out, err))
+        spawned.map_err(|e| self.spawn_error(e))
+    }
+
+    fn spawn_error(&self, e: io::Error) -> RunError {
+        RunError::Spawn {
+            path: self.path().to_owned(),
+            source: Arc::new(e),
+        }
+    }
+}
+
+/// Starts `cmd`, one at a time on macOS. Its pipes are open to every process started in the
+/// moment before they are marked close-on-exec, because macOS has no `pipe2`. A git that lives
+/// long, as one waiting on a hook or a remote does, would then hold open the output of
+/// another that has ended, and whoever reads that would wait for both (#116). Linux makes
+/// pipes and marks them in one step, and Rust's own lock does this on Windows.
+fn spawn(cmd: &mut Command) -> io::Result<Child> {
+    #[cfg(target_os = "macos")]
+    let _one_at_a_time = {
+        static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        SPAWNING.lock().unwrap_or_else(|e| e.into_inner())
+    };
+    cmd.spawn()
+}
+
+/// Writes the invocation's stdin from a thread of its own.
+fn feed<'scope, 'env: 'scope>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    pipe: Option<ChildStdin>,
+    invocation: &'env Invocation,
+) {
+    if let (Some(mut pipe), Some(bytes)) = (pipe, invocation.stdin.as_deref()) {
+        scope.spawn(move || {
+            // git may exit before reading everything, for example on a bad option.
+            // Its exit status and stderr say why; a broken pipe adds nothing.
+            let _ = pipe.write_all(bytes);
         });
-        if let Some(stop) = &invocation.stop {
-            stop.finished();
+    }
+}
+
+/// Hands `each` what `pipe` gives, as it comes, until it closes.
+fn read_chunks(pipe: &mut impl Read, mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    let mut chunk = [0u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(n) => each(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                // Keep the pipe drained, or git could block writing to it while the reader of
+                // its other output waits for git to exit.
+                let _ = io::copy(pipe, &mut io::sink());
+                return Err(e);
+            }
         }
-        // Always wait, even when reading failed: git is never left running unwatched.
-        let status = child.wait().map_err(spawn_error)?;
-        let (stdout, stderr) = read.map_err(spawn_error)?;
-        // A git that ended on its own before the stop reached it reports its own outcome.
-        if !status.success() && invocation.stop.as_ref().is_some_and(Stop::reached_git) {
-            return Err(RunError::Stopped { stderr });
-        }
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
     }
 }
 

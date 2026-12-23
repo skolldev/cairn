@@ -255,12 +255,19 @@ fn side_path(input: &Input, name: &[u8]) -> Result<Option<RepoPath>, ParseError>
 
 /// A path that is the whole of `name`, quoted or not.
 fn whole_path(input: &Input, name: &[u8]) -> Result<RepoPath, ParseError> {
+    path_of(name).ok_or_else(|| input.error("a badly quoted path"))
+}
+
+/// The path git printed as `name`, on a line that has nothing else after it: as it is, or
+/// quoted where `core.quotePath` or the characters in it ask for that. `None` if it is badly
+/// quoted.
+pub fn path_of(name: &[u8]) -> Option<RepoPath> {
     if !name.starts_with(b"\"") {
-        return Ok(RepoPath::new(name));
+        return Some(RepoPath::new(name));
     }
-    match unquote(name) {
-        Some((path, b"")) => Ok(RepoPath::new(path)),
-        _ => Err(input.error("a badly quoted path")),
+    match unquote(name)? {
+        (path, b"") => Some(RepoPath::new(path)),
+        _ => None,
     }
 }
 

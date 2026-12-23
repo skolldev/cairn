@@ -11,9 +11,9 @@ use crate::SwitchTarget;
 use crate::network::{self, PushRejection};
 use crate::writes::branches;
 use crate::{
-    AuthFailure, CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions,
-    LocalWrite, Oid, PatchTarget, PushRequest, RebaseRange, RefName, Refs, RepoPath, RepoState,
-    SearchQuery, TokensSnapshot, switch, writes,
+    AuthFailure, Blame, CommitDetails, CommitSummary, Compared, DiffRequest, FileChange, FileDiff,
+    FileHistory, GraphOptions, LocalWrite, Oid, PatchTarget, PushRequest, RebaseRange, RefName,
+    Refs, RepoPath, RepoState, SearchQuery, TokensSnapshot, switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -61,6 +61,13 @@ pub enum Snapshot {
     Search(Arc<SearchSnapshot>),
     /// The accounts Cairn has a token for: the answer to [`Intent::ShowTokens`].
     Tokens(Arc<TokensSnapshot>),
+    /// The history [`Intent::ShowFileHistory`] asked for, published as it is found, as the graph
+    /// is.
+    FileHistory(Arc<FileHistorySnapshot>),
+    /// The blame [`Intent::ShowBlame`] asked for, published as it is found too.
+    Blame(Arc<BlameSnapshot>),
+    /// The files [`Intent::ShowComparison`] asked about.
+    Comparison(Arc<ComparisonSnapshot>),
     /// Where one Job stands: queued, running with its output so far, or done.
     Job(Arc<JobSnapshot>),
     /// A Quit or a Force quit has finished: exit the process. Published once, and after the
@@ -311,6 +318,9 @@ pub type DiffSnapshot = SlotSnapshot<DiffAnswer>;
 pub type RebaseSnapshot = SlotSnapshot<RebaseRange>;
 pub type StateSnapshot = SlotSnapshot<RepoState>;
 pub type SearchSnapshot = SlotSnapshot<SearchResults>;
+pub type FileHistorySnapshot = SlotSnapshot<FileHistory>;
+pub type BlameSnapshot = SlotSnapshot<Blame>;
+pub type ComparisonSnapshot = SlotSnapshot<Compared>;
 
 /// The history the graph shows. Row 0 is the working tree (ADR 0012), whose id is all zeros.
 #[derive(Clone, Debug)]
