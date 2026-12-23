@@ -83,6 +83,8 @@ impl RepoService {
             untracked_slot: Slot::new("untracked", &interactive),
             untracked_in_slot: Slot::new("untracked_in", &interactive),
             head_moves_slot: Slot::new("head_moves", &interactive),
+            submodules_slot: Slot::new("submodules", &interactive),
+            submodule_paths: Arc::default(),
             state_slot: Slot::new("state", &interactive),
             commits_slot: Slot::new("commits", &interactive),
             commit_slot: Slot::new("commit", &interactive),
@@ -347,6 +349,25 @@ impl RepoService {
                 let span = tracing::info_span!("intent", kind = "show_head_moves");
                 self.reads.show_head_moves(most, &span);
             }
+            Intent::ShowSubmodules(show) => {
+                let span = tracing::info_span!("intent", kind = "show_submodules");
+                self.reads.show_submodules(show, &span);
+            }
+            Intent::UpdateSubmodules { paths, recursive } => {
+                let span = tracing::info_span!("intent", kind = "update_submodules");
+                let kind = JobKind::UpdateSubmodules {
+                    paths: paths.clone(),
+                    recursive,
+                };
+                if let Some((job, workdir)) = self.jobs.new_job(kind, span, None) {
+                    self.network_jobs.push(
+                        job,
+                        workdir,
+                        move |transfer| network::update_submodules(transfer, &paths, recursive),
+                        None,
+                    );
+                }
+            }
             Intent::Search(query) => {
                 let span = tracing::info_span!("intent", kind = "search");
                 self.reads.search(query, &span);
@@ -458,6 +479,7 @@ impl RepoService {
             pending.untracked.take().map(Snapshot::Untracked),
             pending.untracked_in.take().map(Snapshot::UntrackedIn),
             pending.head_moves.take().map(Snapshot::HeadMoves),
+            pending.submodules.take().map(Snapshot::Submodules),
             pending.counts.take().map(Snapshot::Counts),
             pending.state.take().map(Snapshot::State),
             pending.graph.take().map(Snapshot::Graph),

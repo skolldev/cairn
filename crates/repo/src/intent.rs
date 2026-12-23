@@ -89,6 +89,17 @@ pub enum Intent {
     /// List what moved HEAD lately, the newest this many, from its reflog.
     /// [`Snapshot::HeadMoves`] answers now, and again whenever the refs move. 0 ends that.
     ShowHeadMoves(usize),
+    /// Show the submodules, or stop: reading them runs git in each. [`Snapshot::Submodules`]
+    /// answers now, and again when one of them changes.
+    ShowSubmodules(bool),
+    /// Clone and check out these submodules, or all of them when there are none here, as a Network
+    /// Job: `git submodule update --init`. `recursive` does the same for the submodules in them.
+    /// Each ends up at the commit this repository records, on no branch, so the caller confirms
+    /// it for one that [has moved](crate::Submodule::has_moved).
+    UpdateSubmodules {
+        paths: Vec<RepoPath>,
+        recursive: bool,
+    },
     /// Search every commit the graph shows, in the graph's order. [`Snapshot::Search`] answers
     /// with the hits so far, until it is done. `None` ends the search.
     Search(Option<SearchQuery>),

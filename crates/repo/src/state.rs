@@ -10,7 +10,7 @@ use cairn_write::Output;
 
 use crate::credentials::without_credentials;
 use crate::scheduler::JobContext;
-use crate::{CommitTemplate, InProgress, Oid, Remote, RepoState, fallback, worktrees};
+use crate::{CommitTemplate, InProgress, Oid, Remote, RepoState, fallback, lfs, worktrees};
 
 /// Asks git something, taking any exit status for an answer.
 pub(crate) type Ask<'a> = &'a dyn Fn(&[&str]) -> Result<Output, String>;
@@ -26,6 +26,9 @@ pub(crate) fn read(path: &Path, job: &JobContext) -> Result<RepoState, String> {
     state.worktrees = worktrees::read(path, &common_dir, &ask)
         .inspect_err(|error| tracing::warn!(%error, "couldn't list the worktrees"))
         .unwrap_or_default();
+    if lfs::is_used(path, &common_dir) {
+        state.lfs = Some(lfs::read(&ask)?);
+    }
     Ok(state)
 }
 
@@ -35,7 +38,7 @@ pub(crate) struct Reading {
     pub(crate) git_dir: PathBuf,
     /// What every worktree shares.
     common_dir: PathBuf,
-    /// Without the worktrees, which only the Read Job lists.
+    /// Without the worktrees and LFS, which only the Read Job looks at.
     pub(crate) state: RepoState,
 }
 
@@ -84,6 +87,7 @@ impl Reading {
                 user_email: config.user_email,
                 remotes: config.remotes,
                 worktrees: Vec::new(),
+                lfs: None,
             },
         })
     }

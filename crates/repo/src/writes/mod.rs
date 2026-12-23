@@ -211,6 +211,11 @@ impl LocalWrite {
             LocalWrite::LockWorktree { path, reason } => worktrees::lock(write, path, reason),
             LocalWrite::UnlockWorktree(path) => worktrees::unlock(write, path),
             LocalWrite::PruneWorktrees => worktrees::prune(write),
+            LocalWrite::SyncSubmodules { recursive } => {
+                let mut args = vec!["submodule", "sync"];
+                args.extend(recursive.then_some("--recursive"));
+                write.git(args).map(drop)
+            }
             LocalWrite::SetIdentity {
                 name,
                 email,

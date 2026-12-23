@@ -420,8 +420,13 @@ impl Network {
             network.accounts.publish_changes();
             network.note_refusal(&publisher.kind, &workdir, &state);
             let jobs = &network.writes.jobs;
+            let refresh = match &publisher.kind {
+                // It writes files too, and maybe this repository's config.
+                JobKind::UpdateSubmodules { .. } => Refresh::RefsAndStatus,
+                _ => Refresh::Refs,
+            };
             jobs.reads
-                .refresh_if_open(&workdir, Refresh::Refs, &publisher.span);
+                .refresh_if_open(&workdir, refresh, &publisher.span);
             *job.phase.lock().unwrap() = Phase::Ended;
             if let (Some(next), JobState::Done(Ok(()))) = (next, &state) {
                 jobs.start_next(&workdir, || next(&network.writes, id));

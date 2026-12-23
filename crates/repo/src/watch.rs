@@ -223,6 +223,13 @@ fn classify_path(
     if inside.extension().is_some_and(|e| e == "lock") {
         return None;
     }
+    if inside.starts_with("modules") {
+        // A submodule's own git dir. Its HEAD moving is a change here, though none of its files
+        // may have changed: every move is logged, and a commit on a branch leaves HEAD itself.
+        // The common dir's are the main worktree's submodules.
+        let moved = inside.ends_with("logs/HEAD") || inside.ends_with("reftable/tables.list");
+        return (moved && dir == Dir::Own).then_some(Refresh::Status);
+    }
     if let Ok(linked) = inside.strip_prefix("worktrees") {
         return classify_linked(linked);
     }

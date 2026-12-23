@@ -3,6 +3,7 @@
 mod clone;
 mod links;
 mod push;
+mod submodules;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -16,6 +17,7 @@ pub(crate) use clone::{clone, existing_parent, init};
 pub(crate) use links::remote_links;
 pub use push::PushRejection;
 pub(crate) use push::{push, rejection};
+pub(crate) use submodules::update_submodules;
 
 /// What a Network Job runs git with: where, the Stop that kills it, where git's output goes as it
 /// is written, and the user's tokens.

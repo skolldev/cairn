@@ -7,6 +7,7 @@ use std::sync::Arc;
 use cairn_graph::Layout;
 
 use crate::Intent;
+use crate::Submodule;
 use crate::SwitchTarget;
 use crate::network::{self, PushRejection};
 use crate::writes::{branches, worktrees};
@@ -63,6 +64,8 @@ pub enum Snapshot {
     Tokens(Arc<TokensSnapshot>),
     /// What moved HEAD lately, newest first: the answer to [`Intent::ShowHeadMoves`].
     HeadMoves(Arc<HeadMovesSnapshot>),
+    /// The submodules, by path: the answer to [`Intent::ShowSubmodules`].
+    Submodules(Arc<SubmodulesSnapshot>),
     /// Where one Job stands: queued, running with its output so far, or done.
     Job(Arc<JobSnapshot>),
     /// A Quit or a Force quit has finished: exit the process. Published once, and after the
@@ -113,6 +116,11 @@ pub enum JobKind {
         /// Without any username or password.
         url: String,
     },
+    /// `git submodule update --init` of these, or of all when there are none here.
+    UpdateSubmodules {
+        paths: Vec<RepoPath>,
+        recursive: bool,
+    },
     Init {
         path: PathBuf,
     },
@@ -133,6 +141,7 @@ impl JobKind {
             | JobKind::Push(_)
             | JobKind::PullFetch
             | JobKind::Clone { .. }
+            | JobKind::UpdateSubmodules { .. }
             | JobKind::AddToken { .. } => false,
         }
     }
@@ -324,6 +333,7 @@ pub type CommitSnapshot = SlotSnapshot<CommitDetails>;
 pub type DiffSnapshot = SlotSnapshot<DiffAnswer>;
 pub type StateSnapshot = SlotSnapshot<RepoState>;
 pub type HeadMovesSnapshot = SlotSnapshot<Vec<HeadMove>>;
+pub type SubmodulesSnapshot = SlotSnapshot<Vec<Submodule>>;
 pub type SearchSnapshot = SlotSnapshot<SearchResults>;
 
 /// The untracked files in one directory, which the Untracked list shows as a single `dir/`.

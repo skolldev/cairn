@@ -15,6 +15,7 @@ mod graph;
 mod head_moves;
 mod intent;
 mod jobs;
+mod lfs;
 mod local_write;
 mod narrow;
 mod network;
@@ -28,6 +29,7 @@ mod snapshot;
 mod stash;
 mod state;
 mod status;
+mod submodules;
 mod switch;
 mod tokens;
 mod undo;
@@ -41,8 +43,8 @@ pub use cairn_auth::{
 };
 pub use cairn_core::{
     ChangeKind, CommitDetails, CommitFile, CommitSummary, CommitTemplate, FileChange, Head,
-    InProgress, LineStats, Oid, RefEntry, RefName, Refs, Remote, RepoPath, RepoState, Signature,
-    Stash, Upstream, Worktree,
+    InProgress, Lfs, LineStats, Oid, RefEntry, RefName, Refs, Remote, RepoPath, RepoState,
+    Signature, Stash, Upstream, Worktree,
 };
 pub use cairn_diff::{
     DiffBody, DiffLine, FileDiff, Highlights, Hunk, LineKind, Span, TextDiff, Token,
@@ -61,8 +63,9 @@ pub use snapshot::{
     ChangesSnapshot, CommitSnapshot, CommitsSnapshot, Count, Counts, CountsSnapshot, DiffAnswer,
     DiffSnapshot, Generation, GraphSnapshot, HeadMovesSnapshot, History, JobId, JobKind,
     JobSnapshot, JobState, RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot,
-    StateSnapshot, UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
+    StateSnapshot, SubmodulesSnapshot, UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
 };
+pub use submodules::{Checkout, Submodule};
 pub use tokens::{Tokens, TokensSnapshot};
 pub use undo::{MoveBack, Operation, Position, Undo, UndoStep};
 

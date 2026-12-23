@@ -79,6 +79,10 @@ pub struct RepoState {
     /// What starts a comment line in a message git prepares: `core.commentChar`, or `#`. It is
     /// text like any other in a message Cairn commits.
     pub comment_prefix: String,
+    /// Whether the repository keeps files in Git LFS, and whether that works here. `None` when it
+    /// uses none, going by the `.gitattributes` at the top, `.git/info/attributes` and what LFS
+    /// itself keeps in the git dir.
+    pub lfs: Option<Lfs>,
     /// Every worktree of the repository, the main one first. Empty when this is the only one.
     pub worktrees: Vec<Worktree>,
 }
@@ -91,6 +95,17 @@ impl RepoState {
             .iter()
             .find(|worktree| !worktree.is_current && worktree.branch.as_ref() == Some(branch))
     }
+}
+
+/// Whether Git LFS works for a repository that uses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lfs {
+    Ready,
+    /// It is installed, and git isn't told to use it: `git lfs install` does that. Until then
+    /// files are checked out as pointers, and staged as they are.
+    NotSetUp,
+    /// There is no `git-lfs` to run.
+    Missing,
 }
 
 /// One worktree of the repository.

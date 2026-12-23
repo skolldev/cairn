@@ -414,6 +414,7 @@ fn title(kind: &JobKind) -> String {
         JobKind::PullFetch => "git pull".to_owned(),
         JobKind::Clone { url, .. } => format!("git clone {}", without_login(url)),
         JobKind::AddToken { url } => format!("git ls-remote {}", without_login(url)),
+        JobKind::UpdateSubmodules { .. } => "git submodule update --init".to_owned(),
         JobKind::Init { path } => format!("git init {}", path.display()),
         JobKind::Write(write) => write_title(write),
     }
@@ -438,6 +439,7 @@ fn write_title(write: &LocalWrite) -> String {
         LocalWrite::Unstage(_) | LocalWrite::UnstageAll | LocalWrite::Discard(_) => "restore",
         LocalWrite::RestoreDiscarded(_) => return "Undo discard".to_owned(),
         LocalWrite::Ignore { .. } => return "Ignore".to_owned(),
+        LocalWrite::SyncSubmodules { .. } => "submodule sync",
         LocalWrite::SetIdentity { .. } => "config",
         LocalWrite::AddWorktree { .. } => "worktree add",
         LocalWrite::RemoveWorktree { .. } => "worktree remove",

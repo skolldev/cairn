@@ -7,5 +7,5 @@ pub mod status;
 
 pub use commit::{CommitDetails, CommitFile, CommitSummary, LineStats, Signature};
 pub use refs::{Head, Oid, RefEntry, RefName, Refs, Stash, Upstream};
-pub use state::{CommitTemplate, InProgress, Remote, RepoState, Worktree};
+pub use state::{CommitTemplate, InProgress, Lfs, Remote, RepoState, Worktree};
 pub use status::{ChangeKind, FileChange, RepoPath};

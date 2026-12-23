@@ -179,6 +179,11 @@ pub enum LocalWrite {
     /// Forget the worktrees whose directory is gone: those with
     /// [`prunable`](crate::Worktree::prunable) set.
     PruneWorktrees,
+    /// `git submodule sync`: take each submodule's URL from `.gitmodules` again, after it changed
+    /// there.
+    SyncSubmodules {
+        recursive: bool,
+    },
     /// Set `user.name` and `user.email`, in this repository or for all of the user's.
     SetIdentity {
         name: String,
