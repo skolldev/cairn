@@ -378,7 +378,6 @@ fn a_force_quit_gives_up_on_every_tab(cx: &mut TestAppContext) {
         app.prompt().as_deref(),
         Some("Force quit while git is running?")
     );
-    // Seen red: a Force quit sent before the answer exits within this window.
     app.assert_stays_open(&g.repo, "force quit without an answer");
     app.answer("Force quit");
     // Seen red: a Force quit sent to one service only times out here.
