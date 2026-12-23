@@ -41,6 +41,7 @@ actions!(
         StageAll,
         UnstageAll,
         CreateBranch,
+        InteractiveRebase,
         StashChanges,
         PopStash,
         ContinueOperation,
@@ -196,6 +197,7 @@ pub const COMMANDS: &[Command] = &[
     command!(Changes, PopStash, "Pop latest stash", [], Stash, "apply unshelve"),
 
     command!(Branch, CreateBranch, "Create branch…", ["secondary-b"], Repository, "new switch checkout"),
+    command!(Branch, InteractiveRebase, "Interactive rebase…", ["secondary-shift-i"], Repository, "reword squash fixup drop reorder edit history"),
     command!(Branch, ContinueOperation, "Continue merge or rebase", [], InProgress, "cherry-pick revert"),
     command!(Branch, SkipStep, "Skip this step", [], InProgress, "rebase cherry-pick revert"),
     command!(Branch, AbortOperation, "Abort merge or rebase", [], InProgress, "cherry-pick revert stop undo"),

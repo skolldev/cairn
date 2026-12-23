@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::{
     Blame, CommitDetails, CommitSummary, Compared, ConflictAnswer, Counts, DiffAnswer, FileChange,
-    FileHistory, Generation, HeadMove, History, JobId, JobSnapshot, Refs, RepoPath, RepoState,
-    SearchResults, SlotSnapshot, Submodule, TokensSnapshot, UntrackedDirectory,
+    FileHistory, Generation, HeadMove, History, JobId, JobSnapshot, RebaseRange, Refs, RepoPath,
+    RepoState, SearchResults, SlotSnapshot, Submodule, TokensSnapshot, UntrackedDirectory,
 };
 
 /// Snapshots waiting for the UI, coalesced to the newest per Slot.
@@ -32,6 +32,7 @@ pub(crate) struct Pending {
     pub(crate) commits: Latest<Vec<CommitSummary>>,
     pub(crate) commit: Latest<CommitDetails>,
     pub(crate) diff: Latest<DiffAnswer>,
+    pub(crate) rebase: Latest<RebaseRange>,
     pub(crate) conflict: Latest<ConflictAnswer>,
     pub(crate) state: Latest<RepoState>,
     pub(crate) search: Latest<SearchResults>,
@@ -61,6 +62,7 @@ impl Pending {
             && self.commits.pending.is_none()
             && self.commit.pending.is_none()
             && self.diff.pending.is_none()
+            && self.rebase.pending.is_none()
             && self.conflict.pending.is_none()
             && self.state.pending.is_none()
             && self.search.pending.is_none()

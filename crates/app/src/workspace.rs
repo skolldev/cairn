@@ -34,6 +34,7 @@ use crate::jobs::log::LogPanel;
 use crate::jobs::{AskForToken, DeleteAnyway, JobEnded, JobsView, SendIntent, StopJob};
 use crate::operations::Operations;
 use crate::quit::{self, QuitView, TabId};
+use crate::rebase_view::{AmendHead, RebaseView, Toggled};
 use crate::recent::{RecentView, repo_name};
 use crate::refs_view::{RefsView, ShowCounts, SwitchTo, SwitchToRemote};
 use crate::repo_model::RepoModel;
@@ -81,6 +82,7 @@ pub struct Workspace {
     pub commit_panel: Entity<CommitPanel>,
     pub details: Entity<DetailsPanel>,
     pub diff: Entity<DiffView>,
+    pub rebase: Entity<RebaseView>,
     pub history: Entity<HistoryView>,
     pub blame: Entity<BlameView>,
     pub compare: Entity<CompareView>,
@@ -144,6 +146,10 @@ impl Workspace {
             cx.new(|cx| CommitPanel::new(operations.clone(), selection.clone(), window, cx));
         let details = cx.new(|cx| DetailsPanel::new(operations.clone(), selection.clone(), cx));
         let diff = cx.new(|cx| DiffView::new(operations.clone(), selection.clone(), window, cx));
+        let rebase = cx.new(|cx| {
+            let (operations, selection) = (operations.clone(), selection.clone());
+            RebaseView::new(operations, selection, details.clone(), cx)
+        });
         let history = cx.new(|cx| {
             let (operations, selection) = (operations.clone(), selection.clone());
             HistoryView::new(operations, selection, diff.clone(), window, cx)
@@ -218,6 +224,28 @@ impl Workspace {
                 workspace.settle_focus(window, cx);
                 cx.notify();
             }),
+            cx.subscribe_in(
+                &rebase,
+                window,
+                |workspace, rebase, _: &Toggled, window, cx| {
+                    // Its list isn't drawn any more, so the keys it had would reach nothing.
+                    if !rebase.read(cx).is_open() {
+                        window.focus(&workspace.focus, cx);
+                    }
+                    workspace.settle_focus(window, cx);
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(
+                &rebase,
+                window,
+                |workspace, _, _: &AmendHead, window, cx| {
+                    workspace
+                        .commit_panel
+                        .update(cx, |panel, cx| panel.amend(cx));
+                    window.dispatch_action(Box::new(actions::FocusCommitMessage), cx);
+                },
+            ),
             cx.observe(&conflict, |_, _, cx| cx.notify()),
             cx.observe_in(&graph, window, |workspace, _, window, cx| {
                 workspace.settle_focus(window, cx);
@@ -249,6 +277,7 @@ impl Workspace {
                     graph: graph.clone(),
                     details: details.clone(),
                     diff: diff.clone(),
+                    rebase: rebase.clone(),
                     history: history.clone(),
                     blame: blame.clone(),
                     compare: compare.clone(),
@@ -282,6 +311,7 @@ impl Workspace {
             commit_panel,
             details,
             diff,
+            rebase,
             history,
             blame,
             compare,
@@ -331,6 +361,7 @@ impl Workspace {
         self.selection
             .update(cx, |selection, cx| selection.opening(cx));
         self.graph.update(cx, |graph, cx| graph.opening(cx));
+        self.rebase.update(cx, |rebase, cx| rebase.opening(cx));
         self.history.update(cx, |history, _| history.opening());
         self.blame.update(cx, |blame, cx| blame.opening(cx));
         self.service.send(Intent::Open(path));
@@ -691,7 +722,15 @@ impl Workspace {
     /// diff is in the graph's place: keys sent to an element that isn't drawn reach nothing.
     fn settle_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let graph = self.graph.focus_handle(cx);
-        let shows_graph = self.has_repo() && self.selection.read(cx).shows_graph();
+        let middle = self.has_repo() && self.selection.read(cx).shows_graph();
+        let plans = self.rebase.read(cx).is_open();
+        let shows_graph = middle && !plans;
+        let plan = self.rebase.focus_handle(cx);
+        if plans && middle && self.focus.is_focused(window) {
+            window.focus(&plan, cx);
+        } else if plans && !middle && plan.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         if shows_graph && self.focus.is_focused(window) {
             window.focus(&graph, cx);
         } else if !shows_graph && graph.contains_focused(window, cx) {
@@ -785,7 +824,17 @@ impl Workspace {
                     .size_range(px(240.)..px(800.))
                     .child(right),
             );
-        let area = self.area(panels.into_any_element());
+        // A plan has the graph's place, and the panels beside it too: a file, a blame or a
+        // conflict opens over it as over the graph.
+        let plans = self.rebase.read(cx).is_open()
+            && self.selection.read(cx).shows_graph()
+            && !self.conflict.read(cx).is_open();
+        let main = if plans {
+            self.rebase.clone().into_any_element()
+        } else {
+            panels.into_any_element()
+        };
+        let area = self.area(main);
         let log_open = self.jobs.read(cx).log_open();
         // Always the same split, so that opening the log leaves the panels' widths alone.
         div()
@@ -861,6 +910,14 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::CreateBranch, window, cx| {
                 this.create_branch(window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &actions::InteractiveRebase, window, cx| {
+                    if this.has_repo() {
+                        this.rebase
+                            .update(cx, |rebase, cx| rebase.begin(window, cx));
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &actions::StashChanges, window, cx| {
                 this.stash(window, cx);
             }))

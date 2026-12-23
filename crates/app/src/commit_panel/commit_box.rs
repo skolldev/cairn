@@ -267,7 +267,7 @@ impl CommitBox {
     }
 
     /// Puts the message git prepared for a merge in an empty field, and takes it out again,
-    /// unless the user changed it, when the merge is over.
+    /// unless the user changed it, when the merge is over. A rebase prepares one for each step.
     fn follow_prepared_message(&mut self, cx: &mut Context<Self>) {
         let Some(state) = self.operations.repo().read(cx).state() else {
             return;
@@ -277,11 +277,12 @@ impl CommitBox {
             return;
         }
         let text = self.message(cx);
+        let untouched = self.draft.prepared.as_deref().map(str::trim_end) == Some(text.as_str());
         match prepared {
-            Some(message) if text.trim().is_empty() => {
+            Some(message) if untouched || text.trim().is_empty() => {
                 self.set_message(message.trim_end().to_owned(), Undo::Keep, cx);
             }
-            None if self.draft.prepared.as_deref().map(str::trim_end) == Some(text.as_str()) => {
+            None if untouched => {
                 self.set_message(String::new(), Undo::Keep, cx);
             }
             _ => {}
@@ -309,7 +310,7 @@ impl CommitBox {
         }
     }
 
-    fn set_amend(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub fn set_amend(&mut self, on: bool, cx: &mut Context<Self>) {
         self.hint = None;
         if !on {
             if let Some(amend) = self.draft.amend.take()

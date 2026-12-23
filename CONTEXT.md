@@ -99,6 +99,10 @@ _Avoid_: Retry, refresh
 To drop a Read Job because a newer Read Job for the same purpose has made its result unwanted.
 _Avoid_: Cancel
 
+**Rebase plan**:
+What the user wants to become of each commit an interactive rebase replays: pick, reword, edit, squash, fixup or drop, and in which order. Cairn hands it to git as the todo list, so git does the rebase.
+_Avoid_: Script, instructions
+
 **Abort**:
 Git's own exit from an in-progress merge, rebase, cherry-pick or revert. It is a Local write Job, not a way of stopping one.
 _Avoid_: Cancel

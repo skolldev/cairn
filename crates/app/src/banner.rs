@@ -69,7 +69,15 @@ pub fn in_progress(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option
     let bisecting = *operation == InProgress::Bisect;
     let can_skip = operation.can_skip();
     let said = describe(operation, repo.branch());
-    let progress = progress(operation, conflicts);
+    let mut progress = progress(operation, conflicts);
+    // git says so only where nobody looks.
+    let editing = repo.state().and_then(|state| state.editing.as_ref());
+    if let Some(commit) = editing {
+        let id = commit.short(8);
+        progress.push(format!(
+            "stopped for you to edit {id}: change its files and stage them, then continue"
+        ));
+    }
     let busy = moving_on(workspace, cx);
     let palette = cx.palette().clone();
     let go_on = Button::new("continue")

@@ -42,6 +42,7 @@ pub struct Invocation {
     stdin: Option<Arc<Vec<u8>>>,
     stop: Option<Stop>,
     gate: Option<StartGate>,
+    sequence_editor: Option<&'static str>,
 }
 
 impl Invocation {
@@ -53,6 +54,7 @@ impl Invocation {
             stdin: None,
             stop: None,
             gate: None,
+            sequence_editor: None,
         }
     }
 
@@ -87,6 +89,15 @@ impl Invocation {
     /// service's gate, so that none starts once a Force quit has decided to exit.
     pub fn through(mut self, gate: &StartGate) -> Self {
         self.gate = Some(gate.clone());
+        self
+    }
+
+    /// Has `editor` write the todo list of this `git rebase -i`, which git otherwise carries out
+    /// as it made it. `editor` is a command for git's own sh, which gets the list's path as its
+    /// argument. Like every editor here it must never wait for anyone, so it is part of the
+    /// program and not the user's.
+    pub fn sequence_editor(mut self, editor: &'static str) -> Self {
+        self.sequence_editor = Some(editor);
         self
     }
 }
@@ -291,6 +302,9 @@ impl Git {
             .args(["-c", "core.longpaths=true", "--no-pager"]);
         if invocation.class == JobClass::Read {
             cmd.arg("--no-optional-locks");
+        }
+        if let Some(editor) = invocation.sequence_editor {
+            cmd.env("GIT_SEQUENCE_EDITOR", editor);
         }
         cmd.args(&invocation.args)
             .stdin(if invocation.stdin.is_some() {

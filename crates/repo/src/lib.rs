@@ -26,6 +26,7 @@ mod network;
 mod outbox;
 mod queries;
 mod reads;
+mod rebase;
 mod refresh;
 mod scheduler;
 mod service;
@@ -68,17 +69,19 @@ pub use intent::{
     SearchQuery, Seen, SwitchTarget,
 };
 pub use local_write::{
-    CommitRequest, IgnoreFile, IgnoreRule, LocalWrite, MergeMode, PatchTarget, PullMode,
-    PushRequest, ReopenConflict, ResetMode, ResolveConflict, Side, StashRef, WorktreeHead,
+    CommitRequest, IgnoreFile, IgnoreRule, LocalWrite, MergeMode, MovedRef, PatchTarget, PullMode,
+    PushRequest, RebaseAction, RebasePlan, RebaseStep, RebaseUndo, ReopenConflict, ResetMode,
+    ResolveConflict, Side, StashRef, WorktreeHead,
 };
 pub use network::PushRejection;
+pub use rebase::{RebaseCommit, RebaseFrom, RebaseRange};
 pub use service::RepoService;
 pub use snapshot::{
     BlameSnapshot, ChangesSnapshot, CommitSnapshot, CommitsSnapshot, ComparisonSnapshot,
     ConflictSnapshot, Count, Counts, CountsSnapshot, DiffAnswer, DiffSnapshot, FileHistorySnapshot,
     Generation, GraphSnapshot, HeadMovesSnapshot, History, JobId, JobKind, JobSnapshot, JobState,
-    RefsSnapshot, SearchResults, SearchSnapshot, Sides, SlotSnapshot, Snapshot, StateSnapshot,
-    SubmodulesSnapshot, UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
+    RebaseSnapshot, RefsSnapshot, SearchResults, SearchSnapshot, Sides, SlotSnapshot, Snapshot,
+    StateSnapshot, SubmodulesSnapshot, UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
 };
 pub use submodules::{Checkout, Submodule};
 pub use tokens::{Tokens, TokensSnapshot};

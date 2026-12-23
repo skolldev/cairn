@@ -651,6 +651,44 @@ fn conflicts_have_their_own_section_and_stage_all_leaves_them(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn each_step_of_a_rebase_brings_its_own_message(cx: &mut TestAppContext) {
+    hermetic();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_commit(dir.path(), "steps");
+    let commit = |text: &str, message: &str| {
+        std::fs::write(repo.join("file.txt"), text).unwrap();
+        git(&repo, &["commit", "--quiet", "-am", message]);
+    };
+    git(&repo, &["switch", "--quiet", "-c", "topic"]);
+    commit("a\n", "first of topic");
+    commit("b\n", "second of topic");
+    git(&repo, &["switch", "--quiet", "main"]);
+    commit("main\n", "on main");
+    git(&repo, &["switch", "--quiet", "topic"]);
+    let mut app = open(cx, Some(&repo));
+    app.until_shown("commit:message");
+    app.send(Intent::Write(LocalWrite::Rebase {
+        onto: "main".to_owned(),
+    }));
+    app.until("the first message is there", |app| {
+        app.draw();
+        app.message() == "first of topic"
+    });
+    // git writes the next step's message over the last one's, and nobody may see it in between.
+    std::fs::write(repo.join(".git/MERGE_MSG"), "second of topic\n").unwrap();
+    // Seen red: the first message stayed, and would have been committed for the second step.
+    app.until("the second message has taken its place", |app| {
+        app.draw();
+        app.message() == "second of topic"
+    });
+    app.send(Intent::Write(LocalWrite::Abort));
+    app.until("the box is empty again", |app| {
+        app.draw();
+        app.message().is_empty()
+    });
+}
+
+#[gpui::test]
 fn a_resolved_merge_commits_with_gits_message(cx: &mut TestAppContext) {
     let f = conflicted();
     let mut app = opened(cx, &f.repo);

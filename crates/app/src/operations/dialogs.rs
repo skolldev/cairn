@@ -297,6 +297,14 @@ impl Form {
     ) {
         let title = self.title.clone();
         let has_text = (self.fields.iter()).any(|field| matches!(field, Field::Text { .. }));
+        // Wide enough for the 72 characters of a message's lines.
+        let width = match self.fields.first() {
+            Some(Field::Text {
+                several_lines: true,
+                ..
+            }) => px(620.),
+            _ => px(460.),
+        };
         let submit: Submit = Rc::new(submit);
         let view = cx.new(|cx| FormView::new(self, repo, submit, window, cx));
         let first = Cell::new(true);
@@ -307,7 +315,7 @@ impl Form {
             let footer = view.update(cx, |view, cx| view.footer(cx));
             dialog
                 .title(div().text_size(px(15.)).child(title.clone()))
-                .w(px(460.))
+                .w(width)
                 .margin_top(px(96.))
                 .entrance(DialogEntrance::None)
                 .close_button(false)
@@ -448,7 +456,19 @@ impl FormView {
             Field::Text { key, .. } => self.inputs.get(key),
             _ => None,
         });
-        if let Some(input) = first {
+        // A message is changed, not replaced: the cursor goes behind its subject.
+        let area = match self.form.fields.first() {
+            Some(Field::Text { key, .. }) => self.areas.get(key),
+            _ => None,
+        };
+        if let Some(area) = area {
+            area.update(cx, |area, cx| {
+                let text = area.value();
+                let end = text.find('\n').unwrap_or(text.len());
+                area.set_selected_range(end..end, cx);
+            });
+            window.focus(&area.focus_handle(cx), cx);
+        } else if let Some(input) = first {
             input.update(cx, |input, cx| input.select_all(window, cx));
             window.focus(&input.focus_handle(cx), cx);
         } else if self.verdict(cx).danger {

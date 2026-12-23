@@ -37,6 +37,7 @@ mod open_file;
 mod operations;
 mod quit;
 mod reach;
+mod rebase_view;
 mod recent;
 mod refs_view;
 mod repo_model;
@@ -79,6 +80,7 @@ fn init_with(file: Option<PathBuf>, cx: &mut App) {
     blame_view::keys::bind(cx);
     conflict_view::keys::bind(cx);
     refs_view::bind_keys(cx);
+    rebase_view::bind_keys(cx);
 }
 
 /// The same for a test, which must not touch the user's own settings.

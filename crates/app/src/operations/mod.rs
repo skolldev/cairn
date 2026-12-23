@@ -18,7 +18,7 @@ mod sync;
 mod tests;
 mod web;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -27,9 +27,12 @@ use gpui::{App, Entity, SharedString, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
 
+use crate::rebase_view::Asked;
 use crate::repo_model::RepoModel;
 use crate::selection::Selection;
 use follow_up::FollowUps;
+
+pub use dialogs::{Answers, Form, Verdict};
 
 /// Cheap to clone: each panel holds its own.
 #[derive(Clone)]
@@ -38,6 +41,8 @@ pub struct Operations {
     repo: Entity<RepoModel>,
     selection: Entity<Selection>,
     follow_ups: Rc<RefCell<FollowUps>>,
+    rebase_asked: Rc<RefCell<Option<Asked>>>,
+    planning: Rc<Cell<bool>>,
 }
 
 impl Operations {
@@ -51,11 +56,27 @@ impl Operations {
             repo,
             selection,
             follow_ups: Rc::default(),
+            rebase_asked: Rc::default(),
+            planning: Rc::default(),
         }
     }
 
     pub fn repo(&self) -> &Entity<RepoModel> {
         &self.repo
+    }
+
+    /// What the commits of a rebase that are being read are for.
+    pub fn rebase_asked(&self) -> &Rc<RefCell<Option<Asked>>> {
+        &self.rebase_asked
+    }
+
+    /// Whether the plan of a rebase is open. Nothing else may rewrite its commits meanwhile.
+    pub fn planning(&self) -> bool {
+        self.planning.get()
+    }
+
+    pub fn set_planning(&self, planning: bool) {
+        self.planning.set(planning);
     }
 
     pub fn send(&self, intent: Intent) {
@@ -96,13 +117,13 @@ impl Operations {
     }
 
     /// Says why something the user asked for can't happen, when no dialog is open to say it.
-    fn tell(&self, message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    pub fn tell(&self, message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
         struct Told;
         window.push_notification(Notification::info(message).id::<Told>(), cx);
     }
 
     /// Why nothing that moves HEAD can start: git is in the middle of something else.
-    fn busy(&self, cx: &App) -> Option<String> {
+    pub fn busy(&self, cx: &App) -> Option<String> {
         let in_progress = self.repo.read(cx).in_progress()?;
         Some(format!(
             "Finish or abort the {} in progress first",
@@ -112,7 +133,7 @@ impl Operations {
 }
 
 /// "1 commit", "2 commits".
-fn count(n: usize, thing: &str) -> String {
+pub fn count(n: usize, thing: &str) -> String {
     if n == 1 {
         return format!("1 {thing}");
     }
@@ -124,7 +145,7 @@ fn count(n: usize, thing: &str) -> String {
 
 /// What a commit-ish is called: a ref by its short name, a full commit id shortened, and
 /// anything else as it is.
-fn shown(name: &str) -> &str {
+pub fn shown(name: &str) -> &str {
     if let Some(short) = ["refs/heads/", "refs/remotes/", "refs/tags/"]
         .iter()
         .find_map(|prefix| name.strip_prefix(prefix))

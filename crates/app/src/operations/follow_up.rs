@@ -69,6 +69,9 @@ impl Operations {
         if self.repo.read(cx).workdir() != Some(job.workdir.as_path()) {
             return false;
         }
+        if let Some(undo) = job.undo_rebase() {
+            self.offer_undo_rebase(job, undo, window, cx);
+        }
         match ended {
             Some(Ok(())) => {
                 if let Some(then) = then {
@@ -245,6 +248,43 @@ impl Operations {
             }
         });
         show(Notification::success(message), [restore], window, cx);
+    }
+
+    /// Says what a rebase did, and offers the way back.
+    fn offer_undo_rebase(
+        &self,
+        job: &JobSnapshot,
+        undo: Intent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Intent::Write(LocalWrite::UndoRebase(back)) = &undo else {
+            return;
+        };
+        let mut message = self.rebased(job, back);
+        // git says both only where nobody reads it.
+        let emptied = job
+            .output
+            .matches("-- patch contents already upstream")
+            .count();
+        if emptied > 0 {
+            message += &format!(
+                " {} had no changes left and went.",
+                count(emptied, "commit")
+            );
+        }
+        let kept = job.output.contains("Your changes are safe in the stash");
+        if kept {
+            message += " Your uncommitted changes don't fit any more, and are in the newest stash.";
+        }
+        let this = self.clone();
+        let back = offer_button("Undo rebase", false, move |_, _| this.send(undo.clone()));
+        let note = if kept {
+            Notification::warning(message)
+        } else {
+            Notification::success(message)
+        };
+        show(note.autohide(false), [back], window, cx);
     }
 
     /// A branch is on a remote for the first time: most often a pull request is next.
