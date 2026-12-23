@@ -21,6 +21,7 @@ use crate::quit::{QuitView, TabId};
 use crate::recent::RecentView;
 use crate::refs_view::RefsView;
 use crate::repo_model::RepoModel;
+use crate::settings_view::accounts::ShownTokens;
 
 /// How long a drain waits for the next frame before going ahead without one. Several frames
 /// long, so a window that is drawing always drains on its frames.
@@ -36,6 +37,7 @@ pub struct Views {
     pub jobs: Entity<JobsView>,
     pub recent: Entity<RecentView>,
     pub repo: Entity<RepoModel>,
+    pub tokens: Entity<ShownTokens>,
     pub graph: Entity<GraphView>,
     pub details: Entity<DetailsPanel>,
     pub diff: Entity<DiffView>,
@@ -250,6 +252,12 @@ impl Bridge {
                             .diff
                             .update(cx, |view, cx| view.set_diff(diff, cx));
                     }
+                }
+                Snapshot::Tokens(tokens) => {
+                    self.views.tokens.update(cx, |shown, cx| {
+                        *shown = Some(tokens);
+                        cx.notify();
+                    });
                 }
                 Snapshot::Search(search) => {
                     if not_older(&mut self.search_shown, search.generation) {

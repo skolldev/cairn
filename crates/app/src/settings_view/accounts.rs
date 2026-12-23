@@ -1,12 +1,15 @@
-//! The Accounts page: the tokens Cairn keeps for https remotes. Everything that asks the OS
-//! keyring runs off the UI thread, since a locked one waits for the user.
+//! The Accounts page: the tokens Cairn keeps for https remotes. It asks the Repo service of the
+//! tab it was opened from, since a locked keyring waits for the user and git tries each token.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
-use cairn_auth::{Account, SavedToken, Secret, TokenStatus, TokenStore};
+use cairn_repo::{
+    Account, Intent, JobKind, JobState, RepoService, Secret, TokenStatus, Tokens, TokensSnapshot,
+};
 use gpui::{
-    App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window, div, prelude::*, px,
+    App, AppContext, Context, Entity, Focusable, Global, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_component::dialog::DialogButtonProps;
@@ -14,155 +17,127 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 
 use crate::icons::IconName;
+use crate::jobs::{JobEnded, JobsView};
 use crate::theme::ActivePalette;
+use crate::workspace::Workspace;
 
-/// Where the tokens are. None of it may run on the UI thread.
-pub trait Accounts: Send + Sync {
-    fn list(&self) -> Vec<SavedToken>;
-    fn add(&self, account: &Account, token: &Secret) -> Result<(), String>;
-    fn remove(&self, account: &Account) -> Result<(), String>;
+/// The accounts a tab's service last published, once it was asked.
+pub type ShownTokens = Option<Arc<TokensSnapshot>>;
+
+struct Place(Rc<dyn Fn() -> Option<Tokens>>);
+
+impl Global for Place {}
+
+/// Says where every Repo service keeps its tokens. Without this there are none.
+pub fn keep_in(place: impl Fn() -> Option<Tokens> + 'static, cx: &mut App) {
+    cx.set_global(Place(Rc::new(place)));
 }
 
-impl Accounts for TokenStore {
-    fn list(&self) -> Vec<SavedToken> {
-        TokenStore::list(self)
-    }
-
-    fn add(&self, account: &Account, token: &Secret) -> Result<(), String> {
-        TokenStore::add(self, account, token).map_err(|e| e.to_string())
-    }
-
-    fn remove(&self, account: &Account) -> Result<(), String> {
-        TokenStore::remove(self, account).map_err(|e| e.to_string())
-    }
-}
-
-struct Store(Arc<dyn Accounts>);
-
-impl Global for Store {}
-
-/// Gives the Accounts page its tokens. Without this it says that it has nowhere to keep them.
-pub fn keep_in(store: Arc<dyn Accounts>, cx: &mut App) {
-    cx.set_global(Store(store));
+/// The place for one Repo service's tokens.
+pub fn tokens(cx: &App) -> Option<Tokens> {
+    (cx.try_global::<Place>()?.0)()
 }
 
 pub struct AccountsPage {
-    store: Option<Arc<dyn Accounts>>,
-    /// `None` until the first list has been read.
-    saved: Option<Vec<SavedToken>>,
+    service: Arc<RepoService>,
+    shown: Entity<ShownTokens>,
     url: Entity<InputState>,
     username: Entity<InputState>,
     token: Entity<InputState>,
-    /// A change is on its way to the keyring.
+    /// A token has been sent and hasn't been taken or refused yet.
     busy: bool,
     problem: Option<SharedString>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl AccountsPage {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let workspace = workspace.read(cx);
+        let service = workspace.service.clone();
+        let (shown, jobs) = (workspace.tokens.clone(), workspace.jobs.clone());
         let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
         };
-        let url = input("https://github.com", window, cx);
+        let url = input("https://github.com/owner/repository", window, cx);
         let username = input("Not needed for GitHub and Azure DevOps", window, cx);
         let token = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
                 .placeholder("Personal access token")
         });
-        for input in [&url, &username, &token] {
-            cx.observe(input, |_, _, cx| cx.notify()).detach();
-        }
-        let this = Self {
-            store: cx.try_global::<Store>().map(|store| store.0.clone()),
-            saved: None,
+        let subscriptions = vec![
+            cx.observe(&url, |_, _, cx| cx.notify()),
+            cx.observe(&token, |_, _, cx| cx.notify()),
+            cx.observe(&shown, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&jobs, window, Self::job_ended),
+        ];
+        service.send(Intent::ShowTokens);
+        Self {
+            service,
+            shown,
             url,
             username,
             token,
             busy: false,
             problem: None,
-        };
-        this.reload(cx);
-        this
+            _subscriptions: subscriptions,
+        }
     }
 
-    fn reload(&self, cx: &mut Context<Self>) {
-        let Some(store) = self.store.clone() else {
-            return;
-        };
-        let list = cx.background_executor().spawn(async move { store.list() });
-        cx.spawn(async move |this, cx| {
-            let saved = list.await;
-            let _ = this.update(cx, |this, cx| {
-                this.saved = Some(saved);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Runs a change off the UI thread, then shows the list again, or what went wrong.
-    fn change(
-        &mut self,
-        change: impl FnOnce(&dyn Accounts) -> Result<(), String> + Send + 'static,
-        done: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(store) = self.store.clone().filter(|_| !self.busy) else {
-            return;
-        };
-        self.busy = true;
-        self.problem = None;
-        let changed = cx
-            .background_executor()
-            .spawn(async move { change(store.as_ref()) });
-        cx.spawn_in(window, async move |this, cx| {
-            let changed = changed.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match changed {
-                    Ok(()) => done(this, window, cx),
-                    Err(error) => this.problem = Some(error.into()),
-                }
-                this.reload(cx);
-                cx.notify();
-            });
-        })
-        .detach();
+    /// Fills in the remote that wants a token.
+    pub fn ask_for(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.url
+            .update(cx, |input, cx| input.set_value(url, window, cx));
+        self.token.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
-    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.url.read(cx).value();
-        let username = self.username.read(cx).value();
-        let username = Some(username.trim()).filter(|name| !name.is_empty());
-        let account = match Account::for_url(url.trim(), username) {
-            Ok(account) => account,
-            Err(error) => {
-                self.problem = Some(error.to_string().into());
-                cx.notify();
-                return;
-            }
-        };
-        let token = match Secret::new(self.token.read(cx).value().trim()) {
-            Ok(token) => token,
-            Err(error) => {
-                self.problem = Some(error.to_string().into());
-                cx.notify();
-                return;
-            }
-        };
-        self.change(
-            move |store| store.add(&account, &token),
-            |this, window, cx| {
-                for input in [&this.url, &this.username, &this.token] {
+    fn job_ended(
+        &mut self,
+        jobs: &Entity<JobsView>,
+        JobEnded(job): &JobEnded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.busy || !matches!(job.kind, JobKind::AddToken { .. }) {
+            return;
+        }
+        self.busy = false;
+        match &job.state {
+            JobState::Done(Ok(())) => {
+                for input in [&self.url, &self.username, &self.token] {
                     input.update(cx, |input, cx| input.set_value("", window, cx));
                 }
-            },
-            window,
-            cx,
-        );
+            }
+            JobState::Done(Err(error)) => {
+                self.problem = Some(error.trim_end().to_owned().into());
+                // Said here, so the panel over the repository needn't.
+                jobs.update(cx, |jobs, cx| jobs.dismiss_failure(cx));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn add(&mut self, cx: &mut Context<Self>) {
+        let url = self.url.read(cx).value().trim().to_owned();
+        let username = self.username.read(cx).value().trim().to_owned();
+        let token = Secret::new(self.token.read(cx).value().trim());
+        let account = Account::for_url(&url, None);
+        self.problem = None;
+        match (account, token) {
+            (Err(error), _) => self.problem = Some(error.to_string().into()),
+            (_, Err(error)) => self.problem = Some(error.to_string().into()),
+            (Ok(_), Ok(token)) => {
+                self.busy = true;
+                self.service.send(Intent::AddToken {
+                    url,
+                    username: (!username.is_empty()).then_some(username),
+                    token,
+                });
+            }
+        }
+        cx.notify();
     }
 
     fn confirm_remove(&mut self, account: Account, window: &mut Window, cx: &mut Context<Self>) {
@@ -180,15 +155,10 @@ impl AccountsPage {
                         .ok_text("Remove")
                         .ok_variant(ButtonVariant::Danger)
                         .show_cancel(true)
-                        .on_ok(move |_, window, cx| {
+                        .on_ok(move |_, _, cx| {
                             let account = account.clone();
-                            let _ = this.update(cx, |this, cx| {
-                                this.change(
-                                    move |store| store.remove(&account),
-                                    |_, _, _| {},
-                                    window,
-                                    cx,
-                                );
+                            let _ = this.update(cx, |this, _| {
+                                this.service.send(Intent::RemoveToken(account));
                             });
                             true
                         }),
@@ -205,12 +175,13 @@ impl Render for AccountsPage {
              here is used instead of them, for its host only. It is kept in this computer's \
              keyring.",
         );
-        if self.store.is_none() {
-            return div()
-                .child(intro)
-                .child("Cairn has no folder to keep a list of tokens in.");
-        }
-        let rows = self.saved.iter().flatten().map(|saved| {
+        let shown = self.shown.read(cx).clone();
+        let accounts = shown.as_ref().map(|shown| shown.accounts.as_slice());
+        let problem = self
+            .problem
+            .clone()
+            .or_else(|| shown.as_ref()?.error.clone().map(SharedString::from));
+        let rows = accounts.into_iter().flatten().map(|saved| {
             let account = saved.account.clone();
             let (icon, color, status) = match saved.status {
                 TokenStatus::Unused => (IconName::KeyRound, palette.muted, "Not used yet"),
@@ -253,7 +224,7 @@ impl Render for AccountsPage {
                 )
         });
         let rows: Vec<_> = rows.collect();
-        let empty = (self.saved.is_some() && rows.is_empty()).then(|| {
+        let empty = (shown.is_some() && rows.is_empty()).then(|| {
             div()
                 .py_1()
                 .text_color(palette.muted)
@@ -286,7 +257,7 @@ impl Render for AccountsPage {
                 .child(field("Remote URL", Input::new(&self.url)))
                 .child(field("Username", Input::new(&self.username)))
                 .child(field("Token", Input::new(&self.token).mask_toggle()))
-                .children(self.problem.clone().map(|problem| {
+                .children(problem.map(|problem| {
                     div()
                         .debug_selector(|| "accounts:problem".to_owned())
                         .text_color(palette.danger)
@@ -301,7 +272,7 @@ impl Render for AccountsPage {
                             .label("Save token")
                             .loading(self.busy)
                             .disabled(!complete)
-                            .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
                     ),
                 ),
         )

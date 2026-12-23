@@ -416,12 +416,21 @@ impl Tabs {
         match &self.settings {
             Some(settings) => settings.update(cx, |settings, cx| settings.show(page, cx)),
             None => {
-                let settings = cx.new(|cx| SettingsView::new(page, window, cx));
+                let workspace = self.active().clone();
+                let settings = cx.new(|cx| SettingsView::new(page, &workspace, window, cx));
                 settings.update(cx, |settings, cx| settings.focus(window, cx));
                 self.settings = Some(settings);
             }
         }
         cx.notify();
+    }
+
+    /// Opens the Accounts page, ready for a token for the remote at `url`.
+    pub fn ask_for_token(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(Page::Accounts, window, cx);
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |settings, cx| settings.ask_for_token(url, window, cx));
+        }
     }
 
     pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {

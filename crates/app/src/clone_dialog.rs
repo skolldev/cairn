@@ -347,18 +347,4 @@ impl Render for CloneDialog {
 }
 
 #[cfg(test)]
-#[test]
-fn the_folder_is_named_as_git_would_name_it() {
-    for (url, name) in [
-        ("https://github.com/owner/repo.git", "repo"),
-        ("https://github.com/owner/repo/", "repo"),
-        ("git@github.com:owner/repo.git", "repo"),
-        ("host:repo", "repo"),
-        ("https://dev.azure.com/org/Some%20Project/_git/repo", "repo"),
-        (r"C:\work\repo", "repo"),
-        ("/srv/git/repo.git/", "repo"),
-        ("", ""),
-    ] {
-        assert_eq!(name_for(url), name, "{url}");
-    }
-}
+mod tests;

@@ -34,8 +34,8 @@ use crate::theme::ActivePalette;
 /// How long a Job that ended well stays in the status bar.
 const DONE_SHOWN: Duration = Duration::from_secs(3);
 
-/// How long the offer to undo a discard stays on screen. The log has it afterwards.
-const UNDO_SHOWN: Duration = Duration::from_secs(10);
+/// How long the notice of a Job that ended well stays on screen. The log has it afterwards.
+const NOTICE_SHOWN: Duration = Duration::from_secs(10);
 
 /// How many Jobs the log keeps, with their output.
 const KEPT: usize = 500;
@@ -72,11 +72,15 @@ pub struct SendIntent(pub Intent);
 /// The user asked to stop this Network Job.
 pub struct StopJob(pub JobId);
 
+/// The user wants to give a token for the remote at this URL, which let nobody in.
+pub struct AskForToken(pub String);
+
 /// A Job has ended. Emitted once for each.
 pub struct JobEnded(pub Arc<JobSnapshot>);
 
 impl EventEmitter<SendIntent> for JobsView {}
 impl EventEmitter<StopJob> for JobsView {}
+impl EventEmitter<AskForToken> for JobsView {}
 impl EventEmitter<JobEnded> for JobsView {}
 
 /// A Job and when the window heard of it, for the log.
@@ -86,15 +90,6 @@ pub struct Seen {
     started: Option<Instant>,
     /// How long git ran, once it has ended. `None` for a Job stopped before it started.
     pub took: Option<Duration>,
-    /// Cairn started it, not the user, so its failure doesn't interrupt.
-    pub automatic: bool,
-}
-
-/// Who a Fetch Intent was sent for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Asked {
-    ByUser,
-    ByTimer,
 }
 
 pub struct JobsView {
@@ -105,12 +100,13 @@ pub struct JobsView {
     /// Hides the newest Job once it has been shown done for [`DONE_SHOWN`].
     hide_done: Option<Task<()>>,
     /// A Fetch Intent has been sent, and no Snapshot of its Job has arrived yet.
-    fetch_asked: Option<Asked>,
+    fetch_asked: bool,
     /// The failed Job whose panel is up.
     failure: Option<JobId>,
-    /// The discard whose Undo is offered over the window, for [`UNDO_SHOWN`].
-    undo: Option<JobId>,
-    hide_undo: Option<Task<()>>,
+    /// The Job that ended well with something to offer, over the window for [`NOTICE_SHOWN`]: a
+    /// discard its Undo, and a push the links its remote printed.
+    notice: Option<JobId>,
+    hide_notice: Option<Task<()>>,
     log_open: bool,
 }
 
@@ -122,26 +118,24 @@ impl JobsView {
             jobs: BTreeMap::new(),
             hidden_through: None,
             hide_done: None,
-            fetch_asked: None,
+            fetch_asked: false,
             failure: None,
-            undo: None,
-            hide_undo: None,
+            notice: None,
+            hide_notice: None,
             log_open: false,
         }
     }
 
     pub fn record_job(&mut self, job: Arc<JobSnapshot>, cx: &mut Context<Self>) {
         let id = job.id;
-        let mut automatic = false;
-        if job.kind == JobKind::Fetch && !self.jobs.contains_key(&id) {
-            automatic = self.fetch_asked.take() == Some(Asked::ByTimer);
+        if job.kind == JobKind::Fetch && !job.automatic {
+            self.fetch_asked = false;
         }
         let seen = self.jobs.entry(id).or_insert_with(|| Seen {
             job: job.clone(),
             asked: SystemTime::now(),
             started: None,
             took: None,
-            automatic,
         });
         let had_ended = ended(&seen.job.state);
         seen.job = job.clone();
@@ -156,13 +150,11 @@ impl JobsView {
             seen.took = ran.then_some(took);
         }
         match &job.state {
-            JobState::Done(Err(_)) if !seen.automatic => self.failure = Some(id),
+            // Nobody asked for an automatic one, so its failure doesn't interrupt.
+            JobState::Done(Err(_)) if !job.automatic => self.failure = Some(id),
             JobState::Done(Ok(())) => {
-                if job.restore_discarded().is_some() {
-                    self.offer_undo(id, cx);
-                }
-                if self.undo.is_some_and(|undo| self.undo_of(undo).is_none()) {
-                    self.undo = None;
+                if ends && (job.restore_discarded().is_some() || !links(&job).is_empty()) {
+                    self.show_notice(id, cx);
                 }
                 let settled = self.failure().is_some_and(|failed| settles(&job, failed));
                 if settled {
@@ -207,18 +199,15 @@ impl JobsView {
 
     /// Records that a Fetch Intent has been sent, until its Job's first Snapshot arrives.
     pub fn record_fetch_sent(&mut self) {
-        self.fetch_asked = Some(Asked::ByUser);
-    }
-
-    /// The same for one the auto-fetch timer sent: if it fails, only the status bar and the log
-    /// say so.
-    pub fn record_automatic_fetch_sent(&mut self) {
-        self.fetch_asked = Some(Asked::ByTimer);
+        self.fetch_asked = true;
     }
 
     /// Whether a fetch has been asked for and hasn't ended, so another would only queue.
     pub fn fetching(&self) -> bool {
-        self.fetch_asked.is_some() || self.running(|kind| *kind == JobKind::Fetch)
+        self.fetch_asked
+            || self
+                .seen()
+                .any(|job| job.kind == JobKind::Fetch && !job.automatic && !ended(&job.state))
     }
 
     /// Whether a Job like this is queued or running.
@@ -226,13 +215,29 @@ impl JobsView {
         self.seen().any(|job| !ended(&job.state) && like(&job.kind))
     }
 
+    /// The newest Job somebody asked for. An automatic one is only in the log.
     fn newest(&self) -> Option<&Seen> {
-        self.jobs.values().next_back()
+        self.jobs.values().rev().find(|seen| !seen.job.automatic)
+    }
+
+    /// The automatic fetch that the newest Job, a Network Job, has to wait for.
+    fn waits_for_automatic(&self) -> Option<JobId> {
+        let job = &self.newest()?.job;
+        if job.state != JobState::Queued || job.kind.is_local_write() {
+            return None;
+        }
+        self.seen()
+            .find(|other| other.automatic && other.state == JobState::Running)
+            .map(|other| other.id)
     }
 
     /// The newest Job, if the user can stop it: a Network Job that hasn't ended. A push isn't
     /// offered, because stopping one can leave the user's work unpublished.
     fn stoppable(&self) -> Option<JobId> {
+        // What stands in the way of the user's own Job goes first.
+        if let Some(automatic) = self.waits_for_automatic() {
+            return Some(automatic);
+        }
         let job = &self.newest()?.job;
         let stops = !job.kind.is_local_write() && !matches!(job.kind, JobKind::Push(_));
         (stops && !ended(&job.state)).then_some(job.id)
@@ -260,17 +265,17 @@ impl JobsView {
         true
     }
 
-    fn offer_undo(&mut self, id: JobId, cx: &mut Context<Self>) {
-        self.undo = Some(id);
-        let timer = cx.background_executor().timer(UNDO_SHOWN);
-        self.hide_undo = Some(cx.spawn(async move |this, cx| {
+    fn show_notice(&mut self, id: JobId, cx: &mut Context<Self>) {
+        self.notice = Some(id);
+        let timer = cx.background_executor().timer(NOTICE_SHOWN);
+        self.hide_notice = Some(cx.spawn(async move |this, cx| {
             timer.await;
-            let _ = this.update(cx, |this, cx| this.dismiss_undo(cx));
+            let _ = this.update(cx, |this, cx| this.dismiss_notice(cx));
         }));
     }
 
-    pub fn dismiss_undo(&mut self, cx: &mut Context<Self>) {
-        self.undo = None;
+    pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
         cx.notify();
     }
 
@@ -287,22 +292,16 @@ impl JobsView {
         (!undone).then_some(undo)
     }
 
-    /// The discard whose Undo is on offer, in words, and the Intent that undoes it.
-    fn undo(&self) -> Option<(String, Intent)> {
-        let id = self.undo?;
-        let said = match &self.jobs.get(&id)?.job.kind {
-            JobKind::Write(LocalWrite::Discard(paths)) => match &paths[..] {
-                [path] => format!("Discarded {path}"),
-                paths => format!("Discarded {} files", paths.len()),
-            },
-            _ => "Discarded a part of a file".to_owned(),
-        };
-        Some((said, self.undo_of(id)?))
+    /// The Job whose notice is up, unless its Undo has been done.
+    fn notice(&self) -> Option<&Arc<JobSnapshot>> {
+        let id = self.notice?;
+        let job = &self.jobs.get(&id)?.job;
+        (self.undo_of(id).is_some() || !links(job).is_empty()).then_some(job)
     }
 
     /// Sends the Intent of an Undo, wherever it was clicked.
     fn take_undo(&mut self, intent: Intent, cx: &mut Context<Self>) {
-        self.dismiss_undo(cx);
+        self.dismiss_notice(cx);
         cx.emit(SendIntent(intent));
     }
 
@@ -350,6 +349,17 @@ impl JobsView {
     }
 }
 
+/// The web pages the remote named after a push, such as the one to open a pull request. The
+/// remote chose them, so each is shown in full, and only an https one can be opened.
+fn links(job: &JobSnapshot) -> Vec<String> {
+    if !matches!(job.kind, JobKind::Push(_)) {
+        return Vec::new();
+    }
+    let mut links = job.remote_links();
+    links.retain(|link| link.starts_with("https://"));
+    links
+}
+
 fn ended(state: &JobState) -> bool {
     matches!(state, JobState::Done(_) | JobState::Stopped)
 }
@@ -383,6 +393,7 @@ fn title(kind: &JobKind) -> String {
         JobKind::Push(_) => "git push".to_owned(),
         JobKind::PullFetch => "git pull".to_owned(),
         JobKind::Clone { url, .. } => format!("git clone {}", without_login(url)),
+        JobKind::AddToken { url } => format!("git ls-remote {}", without_login(url)),
         JobKind::Init { path } => format!("git init {}", path.display()),
         JobKind::Write(write) => write_title(write),
     }
@@ -527,6 +538,8 @@ impl JobsView {
                 "Waiting for you to close the merge tool",
                 "Open. Other changes wait until you close it",
             )
+        } else if self.waits_for_automatic().is_some() {
+            ("Waiting for an automatic fetch to end", "Running")
         } else {
             ("Waiting for the Job before it", "Running")
         };

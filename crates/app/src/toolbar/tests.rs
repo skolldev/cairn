@@ -2,6 +2,7 @@
 //! fetch from a real local remote, its progress and Stop, and git's own error.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use cairn_repo::{Intent, JobKind, JobState, PushRequest};
 use gpui::TestAppContext;
@@ -302,4 +303,123 @@ fn pressing_fetch_again_while_one_is_running_starts_no_other(cx: &mut TestAppCon
     // check for a queued or running one, the third does.
     assert_eq!(app.jobs_seen(), [(JobKind::Fetch, JobState::Done(Ok(())))]);
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "run\n");
+}
+
+impl Fixture {
+    /// A commit on `origin` and another in the clone, so that neither can take the other's.
+    fn diverge(&self) {
+        // The origin has `main` checked out, which git won't let a push move.
+        git(
+            &self.origin,
+            &["config", "receive.denyCurrentBranch", "ignore"],
+        );
+        git(&self.repo, &["config", "user.name", "Cairn Test"]);
+        git(&self.repo, &["config", "user.email", "test@cairn.invalid"]);
+        for (repo, name) in [(&self.origin, "theirs"), (&self.repo, "ours")] {
+            std::fs::write(repo.join(format!("{name}.txt")), "x\n").unwrap();
+            git(repo, &["add", "."]);
+            git(repo, &["commit", "--quiet", "-m", name]);
+        }
+    }
+
+    fn origin_main(&self) -> String {
+        git(&self.origin, &["log", "-1", "--format=%s", "main"])
+    }
+}
+
+#[gpui::test]
+fn a_push_the_remote_is_ahead_of_offers_to_pull_and_forces_only_after_a_yes(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture();
+    f.diverge();
+    let mut app = open_with_remote(cx, &f.repo);
+    app.send(Intent::Push(PushRequest::Configured));
+    app.until("the ways on are offered", |app| {
+        app.draw();
+        app.shown("job:pull-merge") && app.shown("job:force-push")
+    });
+
+    app.click("job:force-push");
+    // Seen red: a Force push that asks nothing.
+    let asked = app.cx.update(gpui_component::WindowExt::has_active_dialog);
+    assert!(asked, "forced without asking");
+    assert_eq!(f.origin_main(), "theirs\n");
+    app.cx.simulate_keystrokes("escape");
+    app.until("the question is gone", |app| {
+        app.draw();
+        !app.cx.update(gpui_component::WindowExt::has_active_dialog)
+    });
+
+    app.click("job:pull-merge");
+    app.until("both sides are here", |_| {
+        f.repo.join("theirs.txt").exists() && f.repo.join("ours.txt").exists()
+    });
+}
+
+#[gpui::test]
+fn a_push_without_an_upstream_offers_to_set_one(cx: &mut TestAppContext) {
+    let f = fixture();
+    git(&f.repo, &["switch", "--quiet", "-c", "topic"]);
+    let mut app = open_with_remote(cx, &f.repo);
+    app.send(Intent::Push(PushRequest::Configured));
+    app.until("an upstream is offered", |app| {
+        app.draw();
+        app.shown("job:set-upstream")
+    });
+    app.click("job:set-upstream");
+    app.until("the branch is on the remote", |_| {
+        !git(&f.origin, &["branch", "--list", "topic"]).is_empty()
+    });
+    app.until("it tracks it", |app| {
+        app.draw();
+        !app.shown("job:set-upstream")
+    });
+    assert_eq!(
+        git(&f.repo, &["config", "branch.topic.remote"]).trim(),
+        "origin"
+    );
+}
+
+#[gpui::test]
+fn an_automatic_fetch_stays_out_of_sight_until_the_users_push_waits_for_it(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture();
+    let release = Release(f.dir.path().join("release"));
+    slow_remote(
+        &f.repo,
+        f.dir.path(),
+        &block_until(&release.0, f.dir.path()),
+    );
+    let mut app = open_with_remote(cx, &f.repo);
+    app.send(Intent::AutoFetch(Some(Duration::from_millis(200))));
+    app.until("the automatic fetch runs", |app| {
+        app.jobs_seen()
+            .iter()
+            .any(|(_, state)| *state == JobState::Running)
+    });
+    app.send(Intent::AutoFetch(None));
+    app.draw();
+    // Seen red: `newest` counting automatic Jobs.
+    assert!(!app.shown("job"));
+
+    app.send(Intent::Push(PushRequest::Configured));
+    app.until("the push waits, and says so", |app| {
+        app.draw();
+        app.shown("job:queued")
+    });
+    app.click("job:stop");
+    // It is the fetch that was in the way that ends.
+    app.until("the fetch is stopped", |app| {
+        app.jobs_seen()
+            .iter()
+            .any(|(kind, state)| *kind == JobKind::Fetch && *state == JobState::Stopped)
+    });
+    release.release();
+    app.until("the push is done", |app| {
+        app.jobs_seen().iter().any(|(kind, state)| {
+            *kind == JobKind::Push(PushRequest::Configured) && *state == JobState::Done(Ok(()))
+        })
+    });
 }

@@ -1,8 +1,9 @@
 //! What the UI asks the Repo service for.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
-use crate::{JobId, LocalWrite, Oid, PullMode, PushRequest, RefName, RepoPath};
+use crate::{Account, JobId, LocalWrite, Oid, PullMode, PushRequest, RefName, RepoPath, Secret};
 #[cfg(doc)]
 use crate::{JobSnapshot, Snapshot};
 
@@ -28,8 +29,14 @@ pub enum Intent {
     /// that tracks something else makes git refuse, and the Job fails with git's error.
     SwitchToRemote(RefName),
     /// Fetch every remote, pruning what they deleted: `git fetch --all --prune`, run as a
-    /// Network Job beside any Local write Job.
+    /// Network Job beside any Local write Job. With several remotes one that fails doesn't keep
+    /// the others from being fetched, though the Job then fails.
     Fetch,
+    /// Fetch as [`Intent::Fetch`] does this often from now on, in whichever repository is open, or
+    /// never again. Never at first. Such a fetch has [`JobSnapshot::automatic`] set, and isn't
+    /// started while another Network Job is queued or running. Once a remote doesn't let one in,
+    /// none starts until the user fetches or pulls, adds a token or opens another repository.
+    AutoFetch(Option<Duration>),
     /// Show ahead/behind counts for these local branches, the ones whose rows are on screen,
     /// in place of those named before. Only a branch whose upstream exists is counted, and
     /// [`Snapshot::Counts`] answers. Counting runs in the Background lane, and a count already
@@ -39,13 +46,29 @@ pub enum Intent {
     Push(PushRequest),
     /// Pull: fetch the remote HEAD's branch tracks as a Network Job, then bring the branch up
     /// to its upstream as a Local write Job. The second starts only if the first succeeded.
-    /// Fails with no upstream.
+    /// The first fails with no upstream, on a detached HEAD, and once the remote has deleted the
+    /// upstream. If HEAD's branch isn't the same any more after the fetch, the second fails.
     Pull(PullMode),
-    /// Clone `url` into the new directory `into`, as a Network Job that needs no open
-    /// repository. It opens nothing: its [`Snapshot::Job`] says when it is done.
+    /// Clone `url` into the directory `into`, which is new or empty, as a Network Job that needs
+    /// no open repository. It opens nothing: its [`Snapshot::Job`] says when it is done. Stopped
+    /// or failed, it leaves nothing behind. It clones no submodules, as `git clone` doesn't.
     Clone { url: String, into: PathBuf },
     /// Make a repository at this path, which needs no open one either, as a Local write Job.
     Init(PathBuf),
+    /// List the accounts Cairn has a token for. [`Snapshot::Tokens`] answers now, and again
+    /// whenever they or what their remotes say of them change.
+    ShowTokens,
+    /// Save a token for the account the https remote at `url` belongs to, as a Network Job that
+    /// needs no open repository. When `url` names a repository, git tries the token on it first,
+    /// and if it doesn't get in the Job fails and nothing changes. Without a `username` it is the
+    /// URL's own, or one that GitHub and Azure DevOps ignore.
+    AddToken {
+        url: String,
+        username: Option<String>,
+        token: Secret,
+    },
+    /// Delete this account's token. [`Snapshot::Tokens`] answers, with the error if it failed.
+    RemoveToken(Account),
     /// Change the open repository, as one Local write Job.
     Write(LocalWrite),
     /// Show the graph of these refs, from now on and in every repository opened later.

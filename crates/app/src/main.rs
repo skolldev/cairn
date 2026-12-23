@@ -49,9 +49,10 @@ mod welcome;
 mod workspace;
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::rc::Rc;
-use std::sync::Arc;
 
+use cairn_repo::Tokens;
 use gpui::{App, AppContext, WindowBounds, WindowOptions, point, px, size};
 use gpui_component::{Root, TitleBar};
 
@@ -110,7 +111,11 @@ fn exit(cx: &mut App) {
     cx.quit();
 }
 
-fn main() {
+fn main() -> ExitCode {
+    // git runs this same program to ask for a token, and then no window may open.
+    if let Some(answered) = cairn_auth::helper_mode(std::env::args_os()) {
+        return answered;
+    }
     #[cfg(feature = "measure")]
     measure::mark(cairn_budget::probe::Mark::Main);
     #[cfg(windows)]
@@ -129,8 +134,8 @@ fn main() {
             measure::mark(cairn_budget::probe::Mark::Launched);
             init_with(app_data::dir().map(|dir| dir.join("settings.toml")), cx);
             if let Some(dir) = app_data::dir() {
-                let store = cairn_auth::TokenStore::open(dir.join("accounts"));
-                settings_view::accounts::keep_in(Arc::new(store), cx);
+                let index = dir.join("accounts");
+                settings_view::accounts::keep_in(move || Tokens::in_keyring(&index).ok(), cx);
             }
             #[cfg(target_os = "macos")]
             cx.set_menus(actions::menus());
@@ -182,6 +187,7 @@ fn main() {
                 cx.activate(true);
             }
         });
+    ExitCode::SUCCESS
 }
 
 /// Whether a script uses the window, which then opens without taking focus.

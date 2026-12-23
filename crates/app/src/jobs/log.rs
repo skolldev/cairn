@@ -76,7 +76,7 @@ impl LogPanel {
                     .truncate()
                     .child(title(&seen.job.kind)),
             )
-            .children(seen.automatic.then(|| {
+            .children(seen.job.automatic.then(|| {
                 div()
                     .flex_none()
                     .text_color(palette.muted)
@@ -163,6 +163,9 @@ impl Render for LogPanel {
                 )
             }
         };
+        let shown_links = shown
+            .map(|seen| super::failure::links_shown(&seen.job))
+            .unwrap_or_default();
         let undo = shown_id.and_then(|id| jobs.undo_of(id)).map(|intent| {
             Button::new("undo-discard")
                 .debug_selector(|| "log:undo".to_owned())
@@ -271,6 +274,7 @@ impl Render for LogPanel {
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_size(cx.theme().mono_font_size)
                             .line_height(gpui::relative(1.45))
+                            .children(shown_links)
                             .child(if words.is_empty() {
                                 Label::new("git wrote nothing.").text_color(palette.muted)
                             } else {

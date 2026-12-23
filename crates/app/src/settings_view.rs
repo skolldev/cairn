@@ -20,6 +20,7 @@ use crate::settings::{self, DiffLayout, FONT_SIZES, Settings, ThemeChoice};
 use crate::shortcuts;
 use crate::theme::ActivePalette;
 use crate::toolbar::PULL_MODES;
+use crate::workspace::Workspace;
 use accounts::AccountsPage;
 
 /// A section of the settings.
@@ -91,7 +92,12 @@ pub struct SettingsView {
 }
 
 impl SettingsView {
-    pub fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        page: Page,
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Listing every font takes a good part of a second.
         let text = cx.text_system().clone();
         let names = cx
@@ -111,7 +117,7 @@ impl SettingsView {
         .detach();
         Self {
             page,
-            accounts: cx.new(|cx| AccountsPage::new(window, cx)),
+            accounts: cx.new(|cx| AccountsPage::new(workspace, window, cx)),
             fonts: Vec::new(),
             focus: cx.focus_handle(),
         }
@@ -120,6 +126,11 @@ impl SettingsView {
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         cx.notify();
+    }
+
+    pub fn ask_for_token(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.accounts
+            .update(cx, |accounts, cx| accounts.ask_for(url, window, cx));
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -317,8 +328,8 @@ impl SettingsView {
             ),
             row(
                 "Fetch in the background",
-                "Only the repository on screen, and only if it has a remote. A failure shows in \
-                 the status bar.",
+                "Every repository you have looked at since Cairn started. A failure shows only in the \
+                 git log.",
                 interval,
                 cx,
             ),

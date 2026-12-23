@@ -13,7 +13,7 @@ use cairn_repo::{
 };
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, IntoElement, ParentElement, Render, Styled,
-    Subscription, Task, WeakEntity, Window, div, prelude::*, px,
+    Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_component::{h_resizable, resizable_panel, v_resizable};
 
@@ -26,7 +26,7 @@ use crate::diff_view::DiffView;
 use crate::graph_view::GraphView;
 use crate::jobs::failure::FailurePanel;
 use crate::jobs::log::LogPanel;
-use crate::jobs::{JobEnded, JobsView, SendIntent, StopJob};
+use crate::jobs::{AskForToken, JobEnded, JobsView, SendIntent, StopJob};
 use crate::operations::Operations;
 use crate::quit::{self, QuitView, TabId};
 use crate::recent::{RecentView, repo_name};
@@ -34,12 +34,14 @@ use crate::refs_view::{RefsView, ShowCounts, SwitchTo, SwitchToRemote};
 use crate::repo_model::RepoModel;
 use crate::selection::{Selected, Selection};
 use crate::settings::Settings;
+use crate::settings_view::accounts::{self, ShownTokens};
 use crate::tabs::Tabs;
 use crate::theme::ActivePalette;
 use crate::welcome;
 
-/// How often the auto-fetch timer looks at the clock.
-const MINUTE: Duration = Duration::from_secs(60);
+fn minutes(count: u32) -> Duration {
+    Duration::from_secs(u64::from(count) * 60)
+}
 
 /// What a tab shares with the rest of the window.
 #[derive(Clone)]
@@ -76,6 +78,8 @@ pub struct Workspace {
     pub diff: Entity<DiffView>,
     pub quit: Entity<QuitView>,
     pub jobs: Entity<JobsView>,
+    /// The accounts with a token, once the Accounts page has asked.
+    pub tokens: Entity<ShownTokens>,
     pub recent: Entity<RecentView>,
     failure: Entity<FailurePanel>,
     log: Entity<LogPanel>,
@@ -89,13 +93,12 @@ pub struct Workspace {
     graph_shown: GraphOptions,
     /// The tab is the one on screen.
     active: bool,
-    /// Minutes since the last fetch, for the auto-fetch.
-    since_fetch: u32,
+    /// How often the service was last asked to fetch by itself, in minutes.
+    fetched_every: Option<u32>,
     /// Holds focus when nothing inside the window does, so that the window's shortcuts
     /// still reach it: with nothing focused, GPUI dispatches keys to no element.
     focus: FocusHandle,
     _bridge: Entity<Bridge>,
-    _auto_fetch: Task<()>,
     _subscriptions: Vec<Subscription>,
     #[cfg(debug_assertions)]
     frame_clock: Option<Rc<crate::frame_overlay::FrameClock>>,
@@ -112,9 +115,13 @@ impl Workspace {
     ) -> Self {
         // A bounded channel of one: wakes that arrive before the bridge runs coalesce.
         let (wake, woken) = async_channel::bounded(1);
-        let service = Arc::new(RepoService::start(move || {
+        let wake = move || {
             let _ = wake.try_send(());
-        }));
+        };
+        let service = Arc::new(match accounts::tokens(cx) {
+            Some(tokens) => RepoService::start_with_tokens(wake, tokens),
+            None => RepoService::start(wake),
+        });
         let (quit, recent) = (host.quit.clone(), host.recent.clone());
         quit.update(cx, |quit, _| quit.add(host.tab, service.clone()));
         let repo = cx.new(|_| RepoModel::default());
@@ -127,6 +134,7 @@ impl Workspace {
         let details = cx.new(|cx| DetailsPanel::new(operations.clone(), selection.clone(), cx));
         let diff = cx.new(|cx| DiffView::new(operations.clone(), selection.clone(), window, cx));
         let jobs = cx.new(|cx| JobsView::new(repo.clone(), cx));
+        let tokens = cx.new(|_| None);
         let failure = cx.new(|cx| FailurePanel::new(jobs.clone(), cx));
         let log = cx.new(|cx| LogPanel::new(jobs.clone(), cx));
         let subscriptions = vec![
@@ -148,10 +156,21 @@ impl Workspace {
             cx.subscribe(&jobs, |workspace, _, StopJob(id), _| {
                 workspace.service.send(Intent::Stop(*id));
             }),
+            cx.subscribe_in(
+                &jobs,
+                window,
+                |workspace, _, AskForToken(url), window, cx| {
+                    let (tabs, url) = (workspace.host.tabs.clone(), url.clone());
+                    // Deferred, because the page looks at this workspace.
+                    window.defer(cx, move |window, cx| {
+                        let _ = tabs.update(cx, |tabs, cx| tabs.ask_for_token(url, window, cx));
+                    });
+                },
+            ),
             cx.subscribe_in(&jobs, window, |workspace, _, JobEnded(job), window, cx| {
                 workspace.job_ended(job, window, cx);
             }),
-            cx.observe_global::<Settings>(Self::show_graph),
+            cx.observe_global::<Settings>(Self::follow_settings),
             cx.observe(&jobs, |_, _, cx| cx.notify()),
             cx.observe(&selection, |_, _, cx| cx.notify()),
             cx.observe(&quit, |_, _, cx| cx.notify()),
@@ -182,6 +201,7 @@ impl Workspace {
                     jobs: jobs.clone(),
                     recent: recent.clone(),
                     repo: repo.clone(),
+                    tokens: tokens.clone(),
                     graph: graph.clone(),
                     details: details.clone(),
                     diff: diff.clone(),
@@ -190,18 +210,8 @@ impl Workspace {
                 cx,
             )
         });
-        let auto_fetch = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(MINUTE).await;
-                let ticked = this.update(cx, |workspace: &mut Self, cx| {
-                    workspace.since_fetch = workspace.since_fetch.saturating_add(1);
-                    workspace.fetch_if_due(cx);
-                });
-                if ticked.is_err() {
-                    break;
-                }
-            }
-        });
+        let fetched_every = Settings::get(cx).auto_fetch_minutes;
+        service.send(Intent::AutoFetch(fetched_every.map(minutes)));
         let graph_shown = GraphOptions {
             only: Vec::new(),
             ..Settings::get(cx).graph.clone()
@@ -226,6 +236,7 @@ impl Workspace {
             diff,
             quit,
             jobs,
+            tokens,
             recent,
             failure,
             log,
@@ -235,10 +246,9 @@ impl Workspace {
             counted: Vec::new(),
             graph_shown,
             active: true,
-            since_fetch: 0,
+            fetched_every,
             focus: cx.focus_handle(),
             _bridge: bridge,
-            _auto_fetch: auto_fetch,
             _subscriptions: subscriptions,
             #[cfg(debug_assertions)]
             frame_clock: crate::frame_overlay::FrameClock::enabled().then(Default::default),
@@ -254,7 +264,6 @@ impl Workspace {
         self.open_failure = None;
         self.visible.clear();
         self.counted.clear();
-        self.since_fetch = 0;
         self.graph_shown.only.clear();
         if self.active {
             Settings::update(cx, |settings| settings.graph.only.clear());
@@ -295,7 +304,6 @@ impl Workspace {
             let only = self.graph_shown.only.clone();
             Settings::update(cx, |settings| settings.graph.only = only);
             self.service.send(Intent::Recheck);
-            self.fetch_if_due(cx);
         }
     }
 
@@ -306,8 +314,13 @@ impl Workspace {
         }
     }
 
-    /// The settings changed: draws the graph they ask for now, if that is another one.
-    fn show_graph(&mut self, cx: &mut Context<Self>) {
+    /// The settings changed: fetches as often as they say, and draws the graph they ask for.
+    fn follow_settings(&mut self, cx: &mut Context<Self>) {
+        let every = Settings::get(cx).auto_fetch_minutes;
+        if every != self.fetched_every {
+            self.fetched_every = every;
+            self.service.send(Intent::AutoFetch(every.map(minutes)));
+        }
         let mut wanted = Settings::get(cx).graph.clone();
         if !self.active {
             wanted.only = self.graph_shown.only.clone();
@@ -394,23 +407,6 @@ impl Workspace {
         });
     }
 
-    fn fetch_if_due(&mut self, cx: &mut Context<Self>) {
-        let due = Settings::get(cx)
-            .auto_fetch_minutes
-            .is_some_and(|minutes| self.since_fetch >= minutes);
-        let remotes = self
-            .repo
-            .read(cx)
-            .refs()
-            .is_some_and(|refs| !refs.remote.is_empty());
-        if due && self.active && remotes && !self.jobs.read(cx).fetching() {
-            self.since_fetch = 0;
-            self.jobs
-                .update(cx, |jobs, _| jobs.record_automatic_fetch_sent());
-            self.service.send(Intent::Fetch);
-        }
-    }
-
     /// Why a command can't do anything here now, or `None` if it can.
     pub fn refuses(&self, needs: Needs, cx: &App) -> Option<&'static str> {
         if needs == Needs::Nothing {
@@ -450,7 +446,6 @@ impl Workspace {
         if !self.allows(Needs::Repository, cx) || self.jobs.read(cx).fetching() {
             return;
         }
-        self.since_fetch = 0;
         self.jobs.update(cx, |jobs, _| jobs.record_fetch_sent());
         self.service.send(Intent::Fetch);
     }
