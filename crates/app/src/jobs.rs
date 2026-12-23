@@ -34,6 +34,9 @@ use crate::theme::ActivePalette;
 /// How long a Job that ended well stays in the status bar.
 const DONE_SHOWN: Duration = Duration::from_secs(3);
 
+/// How long the offer to undo a discard stays on screen. The log has it afterwards.
+const UNDO_SHOWN: Duration = Duration::from_secs(10);
+
 /// How many Jobs the log keeps, with their output.
 const KEPT: usize = 500;
 
@@ -105,6 +108,9 @@ pub struct JobsView {
     fetch_asked: Option<Asked>,
     /// The failed Job whose panel is up.
     failure: Option<JobId>,
+    /// The discard whose Undo is offered over the window, for [`UNDO_SHOWN`].
+    undo: Option<JobId>,
+    hide_undo: Option<Task<()>>,
     log_open: bool,
 }
 
@@ -118,6 +124,8 @@ impl JobsView {
             hide_done: None,
             fetch_asked: None,
             failure: None,
+            undo: None,
+            hide_undo: None,
             log_open: false,
         }
     }
@@ -150,6 +158,12 @@ impl JobsView {
         match &job.state {
             JobState::Done(Err(_)) if !seen.automatic => self.failure = Some(id),
             JobState::Done(Ok(())) => {
+                if job.restore_discarded().is_some() {
+                    self.offer_undo(id, cx);
+                }
+                if self.undo.is_some_and(|undo| self.undo_of(undo).is_none()) {
+                    self.undo = None;
+                }
                 let settled = self.failure().is_some_and(|failed| settles(&job, failed));
                 if settled {
                     self.failure = None;
@@ -246,6 +260,57 @@ impl JobsView {
         true
     }
 
+    fn offer_undo(&mut self, id: JobId, cx: &mut Context<Self>) {
+        self.undo = Some(id);
+        let timer = cx.background_executor().timer(UNDO_SHOWN);
+        self.hide_undo = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| this.dismiss_undo(cx));
+        }));
+    }
+
+    pub fn dismiss_undo(&mut self, cx: &mut Context<Self>) {
+        self.undo = None;
+        cx.notify();
+    }
+
+    /// The Intent that brings back what the Job `id` discarded, unless that has been done.
+    fn undo_of(&self, id: JobId) -> Option<Intent> {
+        let undo = self.jobs.get(&id)?.job.restore_discarded()?;
+        let Intent::Write(write) = &undo else {
+            return None;
+        };
+        let undone = self.seen().any(|job| {
+            job.state == JobState::Done(Ok(()))
+                && matches!(&job.kind, JobKind::Write(done) if done == write)
+        });
+        (!undone).then_some(undo)
+    }
+
+    /// The discard whose Undo is on offer, in words, and the Intent that undoes it.
+    fn undo(&self) -> Option<(String, Intent)> {
+        let id = self.undo?;
+        let said = match &self.jobs.get(&id)?.job.kind {
+            JobKind::Write(LocalWrite::Discard(paths)) => match &paths[..] {
+                [path] => format!("Discarded {path}"),
+                paths => format!("Discarded {} files", paths.len()),
+            },
+            _ => "Discarded a part of a file".to_owned(),
+        };
+        Some((said, self.undo_of(id)?))
+    }
+
+    /// Sends the Intent of an Undo, wherever it was clicked.
+    fn take_undo(&mut self, intent: Intent, cx: &mut Context<Self>) {
+        self.dismiss_undo(cx);
+        cx.emit(SendIntent(intent));
+    }
+
+    /// The merge tool is open, and no other Local write starts until the user closes it.
+    fn merge_tool_open(&self) -> bool {
+        self.running(|kind| matches!(kind, JobKind::Write(LocalWrite::OpenMergetool(_))))
+    }
+
     /// Dismisses the failure and does what it offered.
     fn take_offer(&mut self, intent: Intent, cx: &mut Context<Self>) {
         self.dismiss_failure(cx);
@@ -317,13 +382,25 @@ fn title(kind: &JobKind) -> String {
         JobKind::Fetch => "git fetch".to_owned(),
         JobKind::Push(_) => "git push".to_owned(),
         JobKind::PullFetch => "git pull".to_owned(),
-        JobKind::Clone { url, .. } => format!("git clone {url}"),
+        JobKind::Clone { url, .. } => format!("git clone {}", without_login(url)),
         JobKind::Init { path } => format!("git init {}", path.display()),
         JobKind::Write(write) => write_title(write),
     }
 }
 
-/// The same for a Local write Job.
+/// `url` without a username and password in it, either of which can be a token.
+fn without_login(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    match rest[..end].rsplit_once('@') {
+        Some((_, host)) => format!("{scheme}://{host}{}", &rest[end..]),
+        None => url.to_owned(),
+    }
+}
+
+/// The same for a Local write Job. A remote's URL is left out: it can hold a token.
 fn write_title(write: &LocalWrite) -> String {
     let command = match write {
         LocalWrite::Stage(_) | LocalWrite::StageAll | LocalWrite::MarkResolved(_) => "add",
@@ -358,10 +435,10 @@ fn write_title(write: &LocalWrite) -> String {
         LocalWrite::StashApply { pop, .. } if *pop => "stash pop",
         LocalWrite::StashApply { .. } => "stash apply",
         LocalWrite::StashDrop(_) => "stash drop",
-        LocalWrite::AddRemote { .. }
-        | LocalWrite::RenameRemote { .. }
-        | LocalWrite::SetRemoteUrl { .. }
-        | LocalWrite::RemoveRemote(_) => "remote",
+        LocalWrite::AddRemote { name, .. } => return format!("git remote add {name}"),
+        LocalWrite::RenameRemote { from, to } => return format!("git remote rename {from} {to}"),
+        LocalWrite::SetRemoteUrl { name, .. } => return format!("git remote set-url {name}"),
+        LocalWrite::RemoveRemote(name) => return format!("git remote remove {name}"),
         LocalWrite::WriteCommitGraph => "commit-graph write",
     };
     format!("git {command}")
@@ -442,17 +519,28 @@ impl JobsView {
                 .tooltip("Stop git")
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(StopJob(id))))
         });
+        let newest_writes = self
+            .newest()
+            .is_some_and(|seen| seen.job.kind.is_local_write());
+        let (behind, running) = if self.merge_tool_open() && newest_writes {
+            (
+                "Waiting for you to close the merge tool",
+                "Open. Other changes wait until you close it",
+            )
+        } else {
+            ("Waiting for the Job before it", "Running")
+        };
         match banner {
             Banner::Queued { title } => row
                 .child(icon(IconName::Clock, palette.muted))
                 .child(named(title))
-                .child(line("job:queued", "Waiting for the Job before it".into()))
+                .child(line("job:queued", behind.into()))
                 .children(stop)
                 .into_any_element(),
             Banner::Running { title, output } => row
                 .child(spinner)
                 .child(named(title))
-                .child(line("job:running", "Running".into()))
+                .child(line("job:running", running.into()))
                 .children(output.map(|output| {
                     line("job:output", output.into())
                         .flex_initial()

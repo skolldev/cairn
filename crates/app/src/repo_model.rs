@@ -59,11 +59,6 @@ impl RepoModel {
         self.refs.as_deref().map(|refs| refs.workdir.as_path())
     }
 
-    #[cfg(test)]
-    pub fn generation(&self) -> Option<cairn_repo::Generation> {
-        self.refs.as_ref().map(|refs| refs.generation)
-    }
-
     pub fn refs(&self) -> Option<&Refs> {
         self.refs.as_ref()?.result.as_ref().ok()
     }

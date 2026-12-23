@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use cairn_repo::{Intent, JobKind, JobState, RefName};
+use cairn_repo::{Intent, JobKind, JobState, LocalWrite, RefName, RepoPath};
 use gpui::TestAppContext;
 
-use super::Banner;
+use super::{Banner, without_login};
 use crate::testing::{
     App, Release, block_until, git, hermetic, open, post_checkout_hook, repo_with_commit,
 };
@@ -485,4 +485,106 @@ fn stash_and_switch_on_a_refused_switch_to_a_remote_branch_stashes_then_makes_th
             (feature_x(), JobState::Done(Ok(()))),
         ]
     );
+}
+
+impl App<'_> {
+    fn discard(&mut self, path: &str) {
+        self.send(Intent::Write(LocalWrite::Discard(vec![RepoPath::new(
+            path,
+        )])));
+    }
+
+    fn outwait_the_notice(&mut self) {
+        self.until("the notice leaves by itself", |app| {
+            app.draw();
+            !app.shown("undo")
+        });
+    }
+}
+
+#[gpui::test]
+fn a_discard_can_be_undone_from_its_notice_and_later_from_the_log(cx: &mut TestAppContext) {
+    let f = fixture();
+    let file = f.repo.join("file.txt");
+    std::fs::write(&file, "precious\n").unwrap();
+    let mut app = open_on_main(cx, &f.repo);
+
+    app.discard("file.txt");
+    app.until("Undo is offered", |app| {
+        app.draw();
+        app.shown("undo:undo")
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim_end(), "one");
+    app.click("undo:undo");
+    // Seen red: an Undo that sends nothing.
+    app.until("the change is back", |_| {
+        std::fs::read_to_string(&file).unwrap() == "precious\n"
+    });
+
+    app.discard("file.txt");
+    app.until("Undo is offered again", |app| {
+        app.draw();
+        app.shown("undo:undo")
+    });
+    app.outwait_the_notice();
+    app.click("statusbar:git-log");
+    app.click("log:undo");
+    app.until("the change is back once more", |_| {
+        std::fs::read_to_string(&file).unwrap() == "precious\n"
+    });
+}
+
+#[gpui::test]
+fn undoing_a_discard_over_a_later_edit_changes_nothing_and_says_so(cx: &mut TestAppContext) {
+    let f = fixture();
+    let file = f.repo.join("file.txt");
+    std::fs::write(&file, "precious\n").unwrap();
+    let mut app = open_on_main(cx, &f.repo);
+    app.discard("file.txt");
+    app.until("Undo is offered", |app| {
+        app.draw();
+        app.shown("undo:undo")
+    });
+    std::fs::write(&file, "edited since\n").unwrap();
+    app.click("undo:undo");
+    app.until("the refusal shows", |app| {
+        app.draw();
+        app.shown("job:failed")
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited since\n");
+}
+
+#[gpui::test]
+fn deleting_an_unmerged_branch_is_offered_again_behind_a_question(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open_on_main(cx, &f.repo);
+    app.send(Intent::Write(LocalWrite::DeleteBranch {
+        name: "other".to_owned(),
+        force: false,
+    }));
+    app.until("git refuses", |app| {
+        app.draw();
+        app.shown("job:delete-anyway")
+    });
+    app.click("job:delete-anyway");
+    // Seen red: an offer that asks nothing.
+    let asked = app.cx.update(gpui_component::WindowExt::has_active_dialog);
+    assert!(asked, "deleted without asking");
+    assert!(git(&f.repo, &["branch", "--list", "other"]).contains("other"));
+}
+
+#[test]
+fn a_url_is_shown_without_the_login_in_it() {
+    for (url, shown) in [
+        ("https://user:secret@host/a@b.git", "https://host/a@b.git"),
+        ("https://token@host:8443/x", "https://host:8443/x"),
+        ("https://host/x@y", "https://host/x@y"),
+        (
+            "git@github.com:owner/repo.git",
+            "git@github.com:owner/repo.git",
+        ),
+        (r"C:\repos\x", r"C:\repos\x"),
+    ] {
+        assert_eq!(without_login(url), shown);
+    }
 }

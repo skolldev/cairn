@@ -163,6 +163,16 @@ impl Render for LogPanel {
                 )
             }
         };
+        let undo = shown_id.and_then(|id| jobs.undo_of(id)).map(|intent| {
+            Button::new("undo-discard")
+                .debug_selector(|| "log:undo".to_owned())
+                .xsmall()
+                .label("Undo discard")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let intent = intent.clone();
+                    this.jobs.update(cx, |jobs, cx| jobs.take_undo(intent, cx));
+                }))
+        });
         let shown_title = shown.map(|seen| title(&seen.job.kind)).unwrap_or_default();
         let head = div()
             .flex()
@@ -245,6 +255,7 @@ impl Render for LogPanel {
                             .child(shown_title),
                     )
                     .child(div().flex_1().text_color(palette.muted).child(status))
+                    .children(undo)
                     .child(
                         Clipboard::new("copy-output")
                             .value(words.clone())
