@@ -101,25 +101,26 @@ pub fn render(tabs: &Tabs, window: &Window, cx: &mut Context<Tabs>) -> impl Into
                         .flex_none()
                         .text_color(palette.accent)
                 }))
-                .child(repository(tabs, labels, cx))
-                .children(branch(workspace.read(cx), labels, cx))
                 .child(
-                    div()
-                        .w(px(1.))
-                        .h(px(18.))
-                        .mx_1()
-                        .flex_none()
-                        .bg(palette.border),
-                )
-                .children(tools(workspace.read(cx), labels, cx)),
+                    controls("toolbar:start")
+                        .min_w_0()
+                        .child(repository(tabs, labels, cx))
+                        .children(branch(workspace.read(cx), labels, cx))
+                        .child(
+                            div()
+                                .w(px(1.))
+                                .h(px(18.))
+                                .mx_1()
+                                .flex_none()
+                                .bg(palette.border),
+                        )
+                        .children(tools(workspace.read(cx), labels, cx)),
+                ),
         )
         .child(
-            div()
-                .flex()
+            controls("toolbar:end")
                 .flex_none()
-                .items_center()
-                .gap_1()
-                .pr_2()
+                .mr_2()
                 .child(
                     Button::new("palette")
                         .debug_selector(|| "toolbar:palette".to_owned())
@@ -157,6 +158,17 @@ pub fn render(tabs: &Tabs, window: &Window, cx: &mut Context<Tabs>) -> impl Into
                         })),
                 ),
         )
+}
+
+/// Controls in the bar. The bar is where the window is dragged from, and Windows takes a press there
+/// for itself: the control under it would never see the click. So the controls hide the bar.
+fn controls(selector: &'static str) -> gpui::Div {
+    div()
+        .debug_selector(move || selector.to_owned())
+        .occlude()
+        .flex()
+        .items_center()
+        .gap_1()
 }
 
 /// The repository's name, with the way to every other one under it.
@@ -269,7 +281,7 @@ fn branch(
         ),
     };
     Some(
-        Button::new("branch")
+        Button::new("branch-name")
             .debug_selector(|| "toolbar:branch-name".to_owned())
             .ghost()
             .small()
