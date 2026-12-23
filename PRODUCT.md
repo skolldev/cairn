@@ -85,7 +85,7 @@ When speed, absence of bloat and git fidelity conflict, speed wins. A feature th
 
 - Working name: Cairn (lowercase `cairn` in the repo).
 - "No AI, no telemetry, no accounts" is a permanent product commitment and the stated reason the project exists.
-- The app icon is `assets/icon/cairn.svg`: a stack of stones. No voice guide exists yet.
+- The app icon is `assets/icon/cairn.svg`: a stack of blue stones on a dark tile. The window shows the same stones without the tile. No voice guide exists yet.
 
 ## Evidence on Hand
 

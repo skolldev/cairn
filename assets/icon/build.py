@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Renders the icon's SVGs into the PNGs, cairn.ico and cairn.icns beside this script.
+"""Renders the icon's SVGs into cairn.ico and cairn.icns beside this script.
 
     python -m venv venv && venv/bin/pip install resvg-py==0.5.0 pillow==13.0.0
     venv/bin/python assets/icon/build.py
 
-Below 48 pixels the stones and gaps of cairn.svg blur into each other, so those sizes come from
-drawings of their own, made on the pixel grid. The results are committed: neither a build nor
+Below 48 pixels the stones of cairn.svg are small and their gaps blur, so those sizes come from
+drawings of their own, which fill more of the tile and are made on the pixel grid. The results are committed: neither a build nor
 the release workflow runs this.
 """
 
@@ -17,8 +17,8 @@ import resvg_py
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-PNG_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256, 512, 1024]
-ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+# 36 is the taskbar's at 150%.
+ICO_SIZES = [16, 20, 24, 32, 36, 40, 48, 64, 128, 256]
 # icns type codes, with the pixels each holds. The second column of each pair is @2x.
 ICNS_TYPES = [
     (b"ic04", 16), (b"ic11", 32),
@@ -32,8 +32,8 @@ MAC_FILL = 824 / 1024
 
 
 def render(size: int) -> Image.Image:
-    drawing = {16: "cairn-16", 20: "cairn-20", 24: "cairn-24", 32: "cairn-32", 40: "cairn-20"}
-    svg = HERE / f"{drawing.get(size, 'cairn')}.svg"
+    drawing = {16: 16, 20: 20, 24: 24, 32: 16, 36: 24, 40: 20}
+    svg = HERE / (f"cairn-{drawing[size]}.svg" if size in drawing else "cairn.svg")
     png = resvg_py.svg_to_bytes(
         svg_path=str(svg), width=size, height=size, skip_system_fonts=True
     )
@@ -102,9 +102,6 @@ def icns() -> bytes:
 
 
 def main() -> None:
-    (HERE / "png").mkdir(exist_ok=True)
-    for size in PNG_SIZES:
-        (HERE / "png" / f"cairn-{size}.png").write_bytes(png_bytes(render(size)))
     (HERE / "cairn.ico").write_bytes(ico(ICO_SIZES))
     (HERE / "cairn.icns").write_bytes(icns())
 
