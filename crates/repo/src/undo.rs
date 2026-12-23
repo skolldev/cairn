@@ -16,7 +16,7 @@ pub struct Undo {
 
 impl Undo {
     /// With the copy its Job kept, for a step that needs it.
-    pub(crate) fn from_copy(mut self, copy: Option<Oid>) -> Self {
+    pub(crate) fn with_copy(mut self, copy: Option<Oid>) -> Self {
         if let Intent::Write(LocalWrite::Undo(UndoStep::ReopenConflicts(taken))) = &mut self.intent
         {
             taken.copy = copy;

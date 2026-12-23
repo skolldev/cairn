@@ -310,7 +310,7 @@ impl Writes {
                 let id = job.id;
                 writes.jobs.start_next(&workdir, || next(&writes, id));
             }
-            let undo = undo.map(|undo| undo.from_copy(kept(&output)));
+            let undo = undo.map(|undo| undo.with_copy(kept(&output)));
             job.publish_undoable(state, &output, undo);
         });
     }

@@ -1149,7 +1149,7 @@ fn changes_that_no_longer_fit_after_a_rebase_are_said_to_be_in_the_stash() {
     let error = session.fails(LocalWrite::RebasePlan(plan));
     assert_eq!(sandbox.subjects(), ["three", "one"]);
     // Seen red: "HEAD has moved since these commits were shown. Nothing was changed."
-    assert!(error.contains("safe in the stash"), "{error}");
+    assert!(error.contains("git stash drop"), "{error}");
     let stashed = sandbox.git(&["show", "stash@{0}:two.txt"]);
     assert_eq!(stashed, "mine, and not committed");
 }

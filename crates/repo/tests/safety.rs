@@ -5,9 +5,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use cairn_repo::{
-    CommitRequest, DiffRequest, DiffSource, Head, IgnoreFile, IgnoreRule, Intent, JobKind,
-    JobState, LocalWrite, MergeMode, Oid, PullMode, RefName, RepoPath, ResetMode, Seen, Side,
-    Snapshot, SwitchTarget,
+    CommitRequest, DiffRequest, DiffSource, Head, Intent, JobKind, JobState, LocalWrite, MergeMode,
+    Oid, PullMode, RefName, RepoPath, ResetMode, Seen, Side, Snapshot, SwitchTarget,
 };
 use cairn_write::{Git, Invocation, JobClass};
 use common::writing::Sandbox;
@@ -307,6 +306,7 @@ fn a_write_agreed_to_for_one_place_never_happens_in_another() {
 #[cfg(windows)]
 #[test]
 fn ignoring_a_file_never_writes_through_a_junction() {
+    use cairn_repo::{IgnoreFile, IgnoreRule};
     let mut s = Sandbox::new(&[("a", "1\n")]);
     let outside = s.dir.path().join("outside");
     std::fs::create_dir(&outside).unwrap();

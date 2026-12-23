@@ -66,7 +66,10 @@ impl Operations {
         if self.repo.read(cx).workdir() != Some(job.workdir.as_path()) {
             return false;
         }
-        if let Some(undo) = job.undo_rebase() {
+        // A pull has its own Undo, and is too common to say more of.
+        let pulls = matches!(&job.kind, JobKind::Write(write)
+            if matches!(write.plain(), LocalWrite::IntegrateUpstream(_)));
+        if let Some(undo) = job.undo_rebase().filter(|_| !pulls) {
             self.offer_undo_rebase(job, undo, window, cx);
         }
         match ended {

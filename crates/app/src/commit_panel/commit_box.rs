@@ -38,6 +38,9 @@ const SUBJECT_LIMIT: usize = 72;
 /// How much of what was typed last a crash can take.
 const SAVED_EVERY: Duration = Duration::from_millis(500);
 
+/// How long the Staged list may take to be read after something was staged.
+const READ_AGAIN: Duration = Duration::from_secs(1);
+
 /// How many files each list of the panel holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -137,8 +140,9 @@ pub struct CommitBox {
     /// How many Jobs that stage or unstage have ended, and the newest of them.
     staged: usize,
     last_staged: Option<JobId>,
-    /// One has, and the Staged list hasn't been read since.
-    out_of_date: bool,
+    /// One has, and the Staged list hasn't been read since. Runs out by itself, because the list
+    /// can come before the news that the Job has ended.
+    out_of_date: Option<Task<()>>,
     save_soon: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -182,7 +186,7 @@ impl CommitBox {
             last_job: None,
             staged: 0,
             last_staged: None,
-            out_of_date: false,
+            out_of_date: None,
             save_soon: None,
             _subscriptions: subscriptions,
         }
@@ -320,13 +324,21 @@ impl CommitBox {
     }
 
     pub fn staged_read(&mut self) {
-        self.out_of_date = false;
+        self.out_of_date = None;
     }
 
     /// A Job that stages or unstages has ended: sends the commit that waited for the last one, or
     /// drops it, where it would hold something else than the user saw.
     fn staging_ended(&mut self, well: bool, cx: &mut Context<Self>) {
-        self.out_of_date |= well;
+        if well {
+            self.out_of_date = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(READ_AGAIN).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.out_of_date = None;
+                    cx.notify();
+                });
+            }));
+        }
         if !well && self.draft.waiting.take().is_some() {
             self.hint = Some("Not everything could be staged, so nothing was committed.".into());
         }
@@ -658,7 +670,7 @@ impl CommitBox {
         let amend = self.draft.amend.is_some();
         let merging = matches!(in_progress, Some(InProgress::Merge));
         // The counts are of before then, and git knows better.
-        let settling = self.staging() > 0 || self.out_of_date;
+        let settling = self.staging() > 0 || self.out_of_date.is_some();
         let stage_all =
             !settling && !amend && !merging && staged == 0 && unstaged > 0 && conflicts == 0;
         let label = match in_progress {
