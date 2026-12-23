@@ -49,6 +49,7 @@ pub enum LocalWrite {
     Commit(CommitRequest),
     /// `git switch --detach` to this commit.
     SwitchDetached(Oid),
+    /// The branch tracks nothing, not even when it starts at a remote-tracking one.
     CreateBranch {
         name: String,
         /// Where it starts: a commit or ref name. `None` is HEAD.
@@ -86,7 +87,8 @@ pub enum LocalWrite {
     Rebase {
         onto: String,
     },
-    /// Apply these commits to HEAD, oldest first.
+    /// Apply these commits to HEAD, oldest first. A merge commit counts as what it changed from
+    /// its first parent, here and in a revert.
     CherryPick(Vec<Oid>),
     /// Undo these commits with new ones, newest first.
     Revert(Vec<Oid>),
@@ -98,7 +100,8 @@ pub enum LocalWrite {
     /// The second Job of a Pull: bring HEAD up to its upstream, just fetched.
     IntegrateUpstream(PullMode),
     /// Go on with the merge, rebase, cherry-pick or revert git stopped in, with this commit
-    /// message, or the one git prepared.
+    /// message, or the one git prepared. A step of `git am`, or of a rebase that runs on it,
+    /// takes no other message than its patch's.
     Continue {
         message: Option<String>,
     },
@@ -108,12 +111,14 @@ pub enum LocalWrite {
     Abort,
     /// Stage these conflicted files as resolved.
     MarkResolved(Vec<RepoPath>),
-    /// Resolve these conflicted files with one side's whole version, and stage them.
+    /// Resolve these conflicted files with one side's whole version, and stage them. Where that
+    /// side deleted a file, it is deleted.
     TakeSide {
         paths: Vec<RepoPath>,
         side: Side,
     },
-    /// `git mergetool` on this file. The Job runs until the user closes the tool.
+    /// `git mergetool` on this file, with the tool the user's git config names. The Job runs
+    /// until the user closes the tool, and other Local write Jobs wait for it.
     OpenMergetool(RepoPath),
     /// With nothing to stash it succeeds, and the output holds git's `No local changes to save`.
     StashPush {

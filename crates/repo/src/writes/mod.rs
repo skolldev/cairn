@@ -1,6 +1,6 @@
 //! The Local write Jobs: how each [`LocalWrite`] runs git.
 
-mod branches;
+pub(crate) mod branches;
 mod commit;
 mod discard;
 mod index;
@@ -121,6 +121,19 @@ impl LocalWrite {
                 ..
             } => Refresh::Status,
             LocalWrite::StashDrop(_) => Refresh::Refs,
+            LocalWrite::CreateBranch { switch: false, .. }
+            | LocalWrite::RenameBranch { .. }
+            | LocalWrite::DeleteBranch { .. }
+            | LocalWrite::SetUpstream { .. }
+            | LocalWrite::CreateTag { .. }
+            | LocalWrite::DeleteTag(_)
+            // These take the remote's branches along.
+            | LocalWrite::RenameRemote { .. }
+            | LocalWrite::RemoveRemote(_) => Refresh::Refs,
+            LocalWrite::AddRemote { .. } | LocalWrite::SetRemoteUrl { .. } => Refresh::State,
+            LocalWrite::MarkResolved(_)
+            | LocalWrite::TakeSide { .. }
+            | LocalWrite::OpenMergetool(_) => Refresh::Status,
             // Some change any file, and so can a commit's hooks.
             _ => Refresh::RefsAndStatus,
         }
