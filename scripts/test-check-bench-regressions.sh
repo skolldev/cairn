@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Shows that check-bench-regressions.sh fails on a slowdown over the threshold, passes on
-# anything under it and on a new bench, and fails closed when there is nothing to compare.
+# Shows that check-bench-regressions.sh fails on a slowdown over both the threshold and the minimum,
+# passes on anything under either and on a new bench, and fails closed when there is nothing to
+# compare.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 guard="$here/check-bench-regressions.sh"
@@ -34,11 +35,26 @@ run_guard "$tree" 30
 grep -q "^new: small/walk " <<<"$out" || fail "didn't say the bench was new: $out"
 grep -q "^ok: 2 bench" <<<"$out" || fail "didn't count what it compared: $out"
 
-# 2. A slowdown over the threshold fails and names the bench, among others that pass.
-estimate small/refs head 2700000
+# 2. A slowdown over the threshold and the minimum fails and names the bench, among others that pass.
+estimate small/refs head 3100000
 run_guard "$tree" 30
 [ "$status" -eq 1 ] || fail "expected exit 1 on a regression, got $status"
 grep -q "^regressed: small/refs " <<<"$out" || fail "didn't name the regression: $out"
+
+# Over the threshold but under the minimum passes, saying why. A lower minimum catches it.
+estimate small/refs head 2700000
+run_guard "$tree" 30
+[ "$status" -eq 0 ] || fail "expected 0.7 ms to pass, got $status: $out"
+grep -q "^ok: small/refs .*, over 30% but by less than 1 ms$" <<<"$out" || fail "didn't say why it passed: $out"
+run_guard "$tree" 30 base head 0.5
+[ "$status" -eq 1 ] || fail "expected exit 1 with a minimum of 0.5 ms, got $status: $out"
+
+# Over the minimum but under the threshold passes too.
+estimate small/refs base 100000000
+estimate small/refs head 120000000
+run_guard "$tree" 30
+[ "$status" -eq 0 ] || fail "expected 20 ms on 100 ms to pass, got $status: $out"
+estimate small/refs base 2000000
 
 # 3. A vanished bench is reported, and doesn't by itself fail.
 estimate spawn/read head 1000000
