@@ -23,6 +23,10 @@ impl Operations {
             repo.find(&name)?;
             repo.on_remote(&name)
         });
+        let track = remote.as_ref().map(|(remote, branch)| {
+            let short = format!("{remote}/{branch}");
+            (RefName::new(format!("refs/remotes/{short}")), short)
+        });
         // A branch made from a remote one is most often its local twin.
         let suggestion = remote
             .map(|(_, branch)| branch)
@@ -65,13 +69,30 @@ impl Operations {
                     .command(command::write(&make(name, switch)).filter(|_| !name.is_empty()))
             }
         };
-        Form::new("Create branch")
+        let twin = !suggestion.is_empty();
+        let mut form = Form::new("Create branch")
             .about(from)
             .text("name", "Name", suggestion, "feature/login")
-            .toggle("switch", "Switch to it", true)
-            .check(check)
+            .toggle("switch", "Switch to it", true);
+        if let Some((_, short)) = &track {
+            form = form.toggle("track", format!("Track {short}"), twin);
+        }
+        form.check(check)
             .open(&self.repo, window, cx, move |answers, _, _| {
-                this.write(make(answers.text("name"), answers.on("switch")));
+                let name = answers.text("name");
+                let write = make(name, answers.on("switch"));
+                if answers.on("track")
+                    && let Some((upstream, _)) = &track
+                {
+                    let upstream = LocalWrite::SetUpstream {
+                        branch: name.to_owned(),
+                        upstream: Some(upstream.clone()),
+                    };
+                    this.after(JobKind::Write(write.clone()), move |this, _, _| {
+                        this.write(upstream);
+                    });
+                }
+                this.write(write);
             });
     }
 

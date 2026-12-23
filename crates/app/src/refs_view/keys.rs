@@ -106,20 +106,19 @@ impl RefsView {
         let Some(ix) = self.at() else {
             return;
         };
-        match &self.rows[ix] {
-            row @ (Row::Section { open, .. } | Row::Folder { open, .. }) => {
-                if *open {
-                    // Into it, unless it is empty.
-                    let depth = row.depth();
-                    if self.rows.get(ix + 1).is_some_and(|row| row.depth() > depth) {
-                        self.go_to(ix + 1, cx);
-                    }
-                } else {
-                    let id = row.id();
-                    self.toggle(&id, cx);
-                }
-            }
-            _ => {}
+        let row = &self.rows[ix];
+        let (Row::Section { open, .. } | Row::Folder { open, .. }) = row else {
+            return;
+        };
+        if !*open {
+            let id = row.id();
+            self.toggle(&id, cx);
+            return;
+        }
+        // Into it, unless it is empty.
+        let depth = row.depth();
+        if self.rows.get(ix + 1).is_some_and(|row| row.depth() > depth) {
+            self.go_to(ix + 1, cx);
         }
     }
 

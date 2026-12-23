@@ -111,7 +111,7 @@ impl Operations {
                         "name",
                         names::problem_with(name).filter(|_| !name.is_empty()),
                     )
-                    .command(Some(command::push(&make(answers))).filter(|_| !name.is_empty()))
+                    .command((!name.is_empty()).then(|| command::push(&make(answers))))
             }
         };
         let this = self.clone();

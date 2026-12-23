@@ -13,7 +13,13 @@ pub fn write(write: &LocalWrite) -> Option<String> {
             } else {
                 words(["branch", name])
             };
-            words.extend(at.clone());
+            if let Some(at) = at {
+                // git would have a branch made from a remote one track it, and Cairn asks.
+                if !at.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    words.insert(1, "--no-track".to_owned());
+                }
+                words.push(at.clone());
+            }
             words
         }
         LocalWrite::RenameBranch { from, to } => words(["branch", "-m", from, to]),

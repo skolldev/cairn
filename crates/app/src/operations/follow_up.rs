@@ -12,6 +12,7 @@ use gpui_component::{Sizable as _, WindowExt as _, h_flex};
 use super::{Operations, count};
 
 type Then = Box<dyn FnOnce(&Operations, &mut Window, &mut App)>;
+type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Default)]
 pub struct FollowUps {
@@ -211,7 +212,7 @@ impl Operations {
 struct Offer {
     label: &'static str,
     primary: bool,
-    act: Rc<dyn Fn(&mut Window, &mut App)>,
+    act: Act,
 }
 
 fn offer_button(
