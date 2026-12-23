@@ -466,7 +466,8 @@ impl Render for SettingsView {
             Page::Accounts => vec![self.accounts.clone().into_any_element()],
             Page::Keyboard => vec![shortcuts::list(cx).into_any_element()],
         };
-        let file = settings::saved_in(cx).map(|file| {
+        let in_file = !matches!(self.page, Page::Accounts | Page::Keyboard);
+        let file = settings::saved_in(cx).filter(|_| in_file).map(|file| {
             div()
                 .pt_4()
                 .text_size(px(12.))

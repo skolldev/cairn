@@ -121,7 +121,7 @@ impl Render for FailurePanel {
             );
         div()
             .absolute()
-            .bottom(px(34.))
+            .bottom(px(10.))
             .left_0()
             .right_0()
             .flex()

@@ -16,7 +16,7 @@ use gpui::{
 use gpui_component::command::{Command as Palette, CommandGroup, CommandItem, CommandState};
 use gpui_component::{Disableable, Icon, IndexPath, WindowExt};
 
-use crate::actions::{COMMANDS, Command};
+use crate::actions::{self, COMMANDS, Command, Section};
 use crate::icons::IconName;
 use crate::recent::{parent_shown, repo_name};
 use crate::tabs::Tabs;
@@ -106,9 +106,13 @@ impl CommandPalette {
 
     fn commands(&self, cx: &App) -> Vec<Entry> {
         let workspace = self.tabs.read(cx).active().read(cx);
-        COMMANDS
-            .iter()
-            .filter(|command| !matches!(command.title, "Command palette"))
+        // The other way round than in a menu: what is done to a repository comes before what is
+        // done to the window.
+        Section::ALL
+            .into_iter()
+            .rev()
+            .flat_map(|section| COMMANDS.iter().filter(move |c| c.section == section))
+            .filter(|command| !command.action().partial_eq(&actions::CommandPalette))
             .map(|command| Entry {
                 does: Does::Run(command),
                 label: command.title.into(),

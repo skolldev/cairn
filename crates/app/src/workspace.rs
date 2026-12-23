@@ -501,16 +501,18 @@ impl Workspace {
                     .size_range(px(240.)..px(800.))
                     .child(right),
             );
-        let content = div().flex_1().min_h_0();
-        if !self.jobs.read(cx).log_open() {
-            return content.child(panels).into_any_element();
-        }
-        content
+        let area = self.area(panels.into_any_element());
+        let log_open = self.jobs.read(cx).log_open();
+        // Always the same split, so that opening the log leaves the panels' widths alone.
+        div()
+            .flex_1()
+            .min_h_0()
             .child(
                 v_resizable("with-log")
-                    .child(resizable_panel().child(panels))
+                    .child(resizable_panel().child(area))
                     .child(
                         resizable_panel()
+                            .visible(log_open)
                             .size(px(240.))
                             .size_range(px(120.)..px(600.))
                             .child(self.log.clone()),
@@ -518,19 +520,33 @@ impl Workspace {
             )
             .into_any_element()
     }
+
+    /// `main` with the failure over its lower edge, so that neither hides the git log.
+    fn area(&self, main: AnyElement) -> gpui::Div {
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(main)
+            .child(self.failure.clone())
+    }
 }
 
 impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(debug_assertions)]
         if let Some(clock) = &self.frame_clock {
             clock.begin();
         }
         let content = match (&self.path, self.open_failure) {
-            (None, _) => welcome::page(self, window, cx),
+            (None, _) => {
+                let page = welcome::page(self, cx);
+                self.area(page).flex_1().min_h_0().into_any_element()
+            }
             (Some(path), Some(failure)) => {
-                let path = path.clone();
-                welcome::failed(self, &path, failure, cx)
+                let page = welcome::failed(self, &path.clone(), failure, cx);
+                self.area(page).flex_1().min_h_0().into_any_element()
             }
             (Some(_), None) => self.panels(cx),
         };
@@ -606,8 +622,7 @@ impl Render for Workspace {
             .children(closing)
             .children(in_progress)
             .child(content)
-            .child(self.jobs.clone())
-            .child(self.failure.clone());
+            .child(self.jobs.clone());
         #[cfg(debug_assertions)]
         if let Some(clock) = &self.frame_clock {
             root = root.child(clock.overlay()).child(clock.end_marker());
@@ -619,7 +634,7 @@ impl Render for Workspace {
                 root,
                 self.refs.clone(),
                 self.commit_panel.clone(),
-                window,
+                _window,
                 cx,
             );
         }

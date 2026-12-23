@@ -30,7 +30,7 @@ fn run(
     })
 }
 
-pub fn page(workspace: &Workspace, _: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
+pub fn page(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let palette = cx.palette().clone();
     let list = workspace.recent.update(cx, |recent, cx| {
         recent.list(Place::Empty, cx).into_any_element()
