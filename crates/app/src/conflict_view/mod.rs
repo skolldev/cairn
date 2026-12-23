@@ -10,7 +10,9 @@ mod codec;
 mod draft;
 mod header;
 pub mod keys;
+mod moving;
 mod panes;
+mod resolving;
 mod sides;
 mod special;
 #[cfg(test)]
@@ -22,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cairn_diff::Highlighter;
-use cairn_repo::merge::{Lines, Merge, Pick, Resolution, Source};
+use cairn_repo::merge::{Lines, MARKER_SIZE, Merge, Pick, Source};
 use cairn_repo::{
     Conflict, ConflictKind, ConflictSnapshot, DiffRequest, DiffSource, InProgress, Intent, JobKind,
     JobSnapshot, JobState, LocalWrite, ReopenConflict, RepoPath, ResolveConflict, Span,
@@ -31,9 +33,6 @@ use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
-use gpui_component::WindowExt as _;
-use gpui_component::button::ButtonVariant;
-use gpui_component::dialog::DialogButtonProps;
 use gpui_component::input::{Editor, InputEditsEvent, Redo, Undo};
 use gpui_component::scroll::Scrollbar;
 use gpui_component::{resizable_panel, v_resizable};
@@ -168,34 +167,6 @@ impl Open {
 }
 
 impl Ready {
-    /// Whether the text has something in it that isn't on disk, nor on its way there.
-    fn unsaved(&self) -> bool {
-        let newest = self.saving.last().map(|(_, revision)| *revision);
-        newest.unwrap_or(self.draft.saved) != self.draft.revision
-    }
-
-    /// The file is about to be staged as it is.
-    fn staging(&self) -> bool {
-        self.saving.iter().any(|(saving, _)| saving.stage)
-    }
-
-    /// Sends the text on its way to disk. Jobs run in order, so it goes over the write before.
-    fn write(&mut self, stage: bool, operations: &Operations, cx: &App) {
-        let mut saw = self.draft.saw.clone();
-        if let Some((before, _)) = self.saving.last() {
-            saw.worktree = Some(before.content.clone());
-        }
-        let request = Arc::new(ResolveConflict {
-            path: self.draft.conflict.path.clone(),
-            saw,
-            content: self.draft.content(cx),
-            executable: self.draft.executable,
-            stage,
-        });
-        self.saving.push((request.clone(), self.draft.revision));
-        operations.write(LocalWrite::ResolveConflict(request));
-    }
-
     fn spans(&self, pick: Pick) -> &[Span] {
         let version = match pick.source {
             Source::Ours => 0,
@@ -216,18 +187,14 @@ impl ConflictView {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscriptions = vec![
-            cx.observe_in(&selection, window, |view, _, window, cx| {
-                view.follow(window, cx);
-            }),
+            cx.observe(&selection, |view, _, cx| view.follow(cx)),
             cx.subscribe_in(&selection, window, |view, _, _: &WorkOnFile, window, cx| {
                 if view.is_open() {
                     view.take_focus(window, cx);
                 }
             }),
             cx.subscribe(&selection, |view, _, _: &SaveFile, cx| view.save(cx)),
-            cx.observe_in(operations.repo(), window, |view, _, window, cx| {
-                view.follow(window, cx);
-            }),
+            cx.observe(operations.repo(), |view, _, cx| view.follow(cx)),
             cx.observe_global::<Palette>(|view, cx| {
                 view.drawn.clear();
                 if let Some(ready) = view.draft() {
@@ -297,7 +264,7 @@ impl ConflictView {
     }
 
     /// The open file, or what is known of the repository, has changed.
-    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow(&mut self, cx: &mut Context<Self>) {
         let repo = self.operations.repo().read(cx);
         let gone = repo.workdir().is_none();
         let during = repo.in_progress().cloned();
@@ -343,7 +310,7 @@ impl ConflictView {
         if !same {
             self.leave(cx);
             match wanted {
-                Some(path) => self.enter(path, window, cx),
+                Some(path) => self.enter(path, cx),
                 None => self.operations.send(Intent::ShowConflict(None)),
             }
         }
@@ -354,7 +321,7 @@ impl ConflictView {
         }
     }
 
-    fn enter(&mut self, path: RepoPath, window: &mut Window, cx: &mut Context<Self>) {
+    fn enter(&mut self, path: RepoPath, cx: &mut Context<Self>) {
         self.finished = false;
         self.reset();
         self.operations
@@ -380,7 +347,6 @@ impl ConflictView {
         if let Some(current) = self.current() {
             self.go_to(current, cx);
         }
-        let _ = window;
         cx.notify();
     }
 
@@ -611,16 +577,10 @@ impl ConflictView {
             let path = open.path.clone();
             // As the sides of a merge in which only the right one changed.
             let made = cx.background_spawn(async move {
-                let none = |_: &Lines| Vec::new();
-                let colours = |lines: &Lines| {
-                    Highlighter::new(&path, lines.content().to_vec()).map_or_else(
-                        || none(lines),
-                        |mut own| own.advance(lines.len(), &|| false),
-                    )
-                };
-                let spans: Spans = Arc::new([colours(&before), colours(&after), Vec::new()]);
+                let colours = [colours(&path, &before), colours(&path, &after), Vec::new()];
+                let spans: Spans = Arc::new(colours);
                 let file = after.clone();
-                let merge = Merge::new(before.clone(), before, after, file, 7);
+                let merge = Merge::new(before.clone(), before, after, file, MARKER_SIZE);
                 let comparisons = Arc::new(sides::Comparisons::new(&merge));
                 let merge = Arc::new(merge);
                 (merge, comparisons, spans)
@@ -719,12 +679,8 @@ impl ConflictView {
         let merge = ready.draft.merge.clone();
         let path = ready.draft.conflict.path.clone();
         let spans = cx.background_spawn(async move {
-            let spans: [Vec<Vec<Span>>; 3] =
-                [&merge.ours, &merge.theirs, &merge.base].map(|lines| {
-                    Highlighter::new(&path, lines.content().to_vec())
-                        .map(|mut own| own.advance(lines.len(), &|| false))
-                        .unwrap_or_default()
-                });
+            let versions = [&merge.ours, &merge.theirs, &merge.base];
+            let spans = versions.map(|lines| colours(&path, lines));
             (merge, Arc::new(spans))
         });
         let task = cx.spawn(async move |this, cx| {
@@ -783,494 +739,6 @@ impl ConflictView {
         });
         if let Some(ready) = self.draft_mut() {
             ready.colouring = Some(task);
-        }
-    }
-
-    // The result.
-
-    fn edited(
-        &mut self,
-        editor: &Entity<gpui_component::input::EditorState>,
-        event: &InputEditsEvent,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ready) = self.draft_mut().filter(|r| r.draft.editor == *editor) else {
-            return;
-        };
-        ready.draft.edited(event, cx);
-        self.colour_result(TYPING, cx);
-        cx.notify();
-    }
-
-    /// Resolves these conflicts so, as one step to undo.
-    fn resolve(
-        &mut self,
-        choices: Vec<(usize, Resolution)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ready) = self.draft_mut() else {
-            return;
-        };
-        ready.draft.resolve(choices, window, cx);
-        // The result stays beside its conflict, however long it has become.
-        self.driver = Pane::Sides;
-        self.synced = -1.;
-        cx.notify();
-    }
-
-    /// Takes these versions of the current conflict, and nothing else.
-    fn take(&mut self, sources: &[Source], window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self.current() {
-            self.take_in(index, sources, window, cx);
-        }
-    }
-
-    fn take_in(
-        &mut self,
-        index: usize,
-        sources: &[Source],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ready) = self.draft_mut() else {
-            return;
-        };
-        ready.current = Some(index);
-        let resolution = ready.draft.merge.take(index, sources);
-        self.resolve(vec![(index, resolution)], window, cx);
-    }
-
-    /// Both sides, and asked again, the other way round.
-    fn take_both(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft() else {
-            return;
-        };
-        let both = [Source::Ours, Source::Theirs];
-        let is_so = ready.draft.states[index].resolution == ready.draft.merge.take(index, &both);
-        let turned = [Source::Theirs, Source::Ours];
-        self.take_in(index, if is_so { &turned } else { &both }, window, cx);
-    }
-
-    fn leave_open(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.resolve(vec![(index, Resolution::Open)], window, cx);
-    }
-
-    /// Takes one side of every conflict that isn't resolved yet.
-    fn take_everywhere(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft() else {
-            return;
-        };
-        let draft = &ready.draft;
-        let choices = (0..draft.states.len())
-            .filter(|index| draft.states[*index].open)
-            .map(|index| (index, draft.merge.take(index, &[source])))
-            .collect();
-        self.resolve(choices, window, cx);
-    }
-
-    /// Takes these lines of a conflict, or leaves them out. With the last one left out it is
-    /// open again: neither side is a choice of its own.
-    fn set_lines(
-        &mut self,
-        index: usize,
-        picks: &[Pick],
-        taking: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(ready) = self.draft_mut() else {
-            return;
-        };
-        ready.current = Some(index);
-        let draft = &ready.draft;
-        let state = &draft.states[index];
-        let mut resolution = state.resolution.clone();
-        for pick in picks.iter().filter(|pick| state.has(**pick) != taking) {
-            resolution = draft.merge.toggle(index, &resolution, *pick);
-        }
-        if matches!(&resolution, Resolution::Lines(picks) if picks.is_empty()) {
-            resolution = Resolution::Open;
-        }
-        if resolution != state.resolution {
-            self.resolve(vec![(index, resolution)], window, cx);
-        }
-        cx.notify();
-    }
-
-    fn toggle_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((row, slot)) = self.cursor else {
-            return;
-        };
-        let Some((index, pick)) = self.conflict_line(Hit { row, slot }) else {
-            return;
-        };
-        let has = self
-            .draft()
-            .is_some_and(|ready| ready.draft.states[index].has(pick));
-        self.set_lines(index, &[pick], !has, window, cx);
-    }
-
-    /// Goes back to git's own merge of the file, which it was before anyone touched it.
-    fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft_mut() else {
-            return;
-        };
-        let Some(fresh) = ready.draft.fresh.clone() else {
-            return;
-        };
-        let mut conflict = (*ready.draft.conflict).clone();
-        conflict.seen = ready.draft.saw.clone();
-        let old = ready.draft.merge.clone();
-        let merge = cx.background_spawn(async move {
-            let versions = (old.base.clone(), old.ours.clone(), old.theirs.clone());
-            let file = Lines::new(fresh.clone());
-            let (base, ours, theirs) = versions;
-            let merge = Merge::new(base, ours, theirs, file, old.marker_size());
-            Start::new(Arc::new(conflict), Arc::new(merge), Some(fresh))
-        });
-        let path = ready.draft.conflict.path.clone();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let Some(start) = merge.await else {
-                return;
-            };
-            let _ = this.update_in(cx, |view, window, cx| {
-                if view.open.as_ref().is_some_and(|open| open.path == path) {
-                    view.show(start, window, cx);
-                    // It differs from the file on disk, which a save then replaces.
-                    if let Some(ready) = view.draft_mut() {
-                        ready.draft.revision += 1;
-                    }
-                }
-            });
-        });
-        if let Some(open) = &mut self.open {
-            open.preparing = Some(task);
-        }
-    }
-
-    fn ask_to_start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let view = view.clone();
-            alert
-                .title("Start over with this file?")
-                .description(
-                    "Everything resolved or edited in it is replaced with git's own merge, \
-                     conflicts and all. The file on disk stays as it is until you save.",
-                )
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text("Start over")
-                        .cancel_text("Keep")
-                        .show_cancel(true)
-                        .on_ok(move |_, window, cx| {
-                            let _ = view.update(cx, |view, cx| view.start_over(window, cx));
-                            true
-                        }),
-                )
-        });
-    }
-
-    // Saving.
-
-    fn write(&mut self, stage: bool, cx: &mut Context<Self>) {
-        let operations = self.operations.clone();
-        if let Some(ready) = self.draft_mut() {
-            ready.write(stage, &operations, cx);
-            cx.notify();
-        }
-    }
-
-    /// Writes what is resolved so far to disk, if there is anything new. The files stay in
-    /// conflict. One changed by someone else is left for the user to decide about.
-    pub fn save(&mut self, cx: &mut Context<Self>) {
-        let operations = self.operations.clone();
-        let open = self.open.as_mut().and_then(|open| match &mut open.body {
-            Body::Text(ready) => Some(ready),
-            _ => None,
-        });
-        for ready in self.kept.values_mut().chain(open) {
-            if ready.unsaved() && ready.outside.is_none() {
-                ready.write(false, &operations, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    /// Stages the file as resolved, and asks first when markers would go in with it.
-    fn mark_resolved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft() else {
-            return;
-        };
-        if ready.outside.is_some() || ready.staging() {
-            return;
-        }
-        let open = ready.draft.open();
-        if open == 0 && !ready.draft.has_markers(&ready.draft.content(cx)) {
-            self.write(true, cx);
-            return;
-        }
-        let title = match open {
-            0 => "Git's markers are still in this file".to_owned(),
-            1 => "One conflict isn't resolved".to_owned(),
-            n => format!("{n} conflicts aren't resolved"),
-        };
-        let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let view = view.clone();
-            alert
-                .title(title.clone())
-                .description(
-                    "The lines with <<<<<<< and >>>>>>> would go into your commit as they are.",
-                )
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text("Mark as resolved anyway")
-                        .ok_variant(ButtonVariant::Danger)
-                        .cancel_text("Keep resolving")
-                        .show_cancel(true)
-                        .on_ok(move |_, _, cx| {
-                            let _ = view.update(cx, |view, cx| view.write(true, cx));
-                            true
-                        }),
-                )
-        });
-    }
-
-    /// Puts the last file resolved back in conflict, and opens it.
-    fn reopen_last(&mut self, cx: &mut Context<Self>) {
-        let Some(last) = self.undo.take() else {
-            return;
-        };
-        self.reopening = Some(last.path.clone());
-        self.operations.write(LocalWrite::ReopenConflict(last));
-        cx.notify();
-    }
-
-    /// Takes the file as it is on disk now, or goes on with what is here in its place.
-    fn settle_outside(&mut self, load: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft_mut() else {
-            return;
-        };
-        let Some(outside) = ready.outside.take() else {
-            return;
-        };
-        if !load {
-            ready.draft.saw = outside.seen.clone();
-            cx.notify();
-            return;
-        }
-        if let ConflictKind::Text { merge, fresh } = &outside.kind {
-            let (merge, fresh) = (merge.clone(), fresh.clone());
-            self.prepare(outside, merge, fresh, true, window, cx);
-        }
-    }
-
-    // Getting around.
-
-    fn go_to(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft_mut() else {
-            return;
-        };
-        ready.current = Some(index);
-        ready.draft.set_current(Some(index), cx);
-        let slot = self.cursor.map_or(0, |(_, slot)| slot);
-        let row = self.draft().and_then(|ready| ready.sides.first_line(index));
-        self.cursor = row.map(|row| (row, slot));
-        self.goal = Some(Goal::Conflict(index));
-        cx.notify();
-    }
-
-    fn go_on(&mut self, next: bool, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft() else {
-            return;
-        };
-        let last = ready.draft.states.len().checked_sub(1);
-        let to = match (ready.current, last) {
-            (_, None) => return,
-            (None, _) => 0,
-            (Some(current), Some(last)) if next => (current + 1).min(last),
-            (Some(current), _) => current.saturating_sub(1),
-        };
-        self.go_to(to, cx);
-    }
-
-    /// To the next conflict with markers left, round the end if need be.
-    fn go_to_open(&mut self, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft() else {
-            return;
-        };
-        let states = &ready.draft.states;
-        let from = ready.current.map_or(0, |current| current + 1);
-        let order = (from..states.len()).chain(0..from.min(states.len()));
-        if let Some(index) = order.into_iter().find(|index| states[*index].open) {
-            self.go_to(index, cx);
-        }
-    }
-
-    fn move_cursor(&mut self, by: isize, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft() else {
-            return;
-        };
-        let rows = &ready.sides.rows;
-        let has_line = |row: &usize| rows[*row].line(0).or(rows[*row].line(1)).is_some();
-        let (from, slot) = self.cursor.unwrap_or((0, 0));
-        let to = from.saturating_add_signed(by).min(rows.len() - 1);
-        let found = if by < 0 {
-            (0..=to).rev().find(has_line)
-        } else {
-            (to..rows.len()).find(has_line)
-        };
-        let Some(row) = found else {
-            return;
-        };
-        let conflict = ready.sides.conflict_at(row);
-        self.cursor = Some((row, slot));
-        if let Some(conflict) = conflict
-            && let Some(ready) = self.draft_mut()
-        {
-            ready.current = Some(conflict);
-            ready.draft.set_current(Some(conflict), cx);
-        }
-        self.driver = Pane::Sides;
-        self.goal = Some(Goal::Reveal(row));
-        cx.notify();
-    }
-
-    fn page(&mut self, down: bool, cx: &mut Context<Self>) {
-        let line = self
-            .metrics
-            .as_ref()
-            .map_or(20., |m| f64::from(f32::from(m.line)));
-        let by = (self.scroll.height() - 2. * line).max(line);
-        self.scroll.by(0., if down { by } else { -by });
-        let rows = (by / line) as isize;
-        self.move_cursor(if down { rows } else { -rows }, cx);
-    }
-
-    fn move_side(&mut self, slot: usize, cx: &mut Context<Self>) {
-        if let Some((row, _)) = self.cursor {
-            self.cursor = Some((row, slot));
-            cx.notify();
-        }
-    }
-
-    fn toggle_base(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft_mut() else {
-            return;
-        };
-        if !ready.bases.remove(&index) {
-            ready.bases.insert(index);
-        }
-        ready.current = Some(index);
-        self.lay_out_again();
-        cx.notify();
-    }
-
-    fn set_split(&mut self, split: bool) {
-        if let Some(ready) = self.draft_mut() {
-            ready.split = split;
-        }
-        self.lay_out_again();
-        if let Some(current) = self.current() {
-            self.goal = Some(Goal::Conflict(current));
-        }
-    }
-
-    fn lay_out_again(&mut self) {
-        let Some(ready) = self.draft_mut() else {
-            return;
-        };
-        ready.sides = Rc::new(Sides::new(
-            ready.draft.merge.clone(),
-            ready.draft.comparisons.clone(),
-            ready.split,
-            &ready.bases,
-        ));
-        self.layouts += 1;
-        self.cursor = None;
-        self.hovered = None;
-    }
-
-    // Scrolling the two parts together.
-
-    /// Where the same place is in both parts: from the top of the sides, and of the result.
-    fn anchors(&self, line: f64, cx: &App) -> Vec<(f64, f64)> {
-        let Some(ready) = self.draft() else {
-            return Vec::new();
-        };
-        let text = ready.draft.editor.read(cx).text();
-        let rows = gpui_component::input::RopeExt::lines_len(text);
-        let mut anchors = vec![(0., 0.)];
-        for (index, own) in ready.sides.conflicts.iter().enumerate() {
-            let below = ready.draft.rows(index, cx);
-            anchors.push((self.placed.top(own.start), below.start as f64 * line));
-            anchors.push((self.placed.top(own.end), below.end as f64 * line));
-        }
-        let end = ready.sides.rows.len() - 1;
-        anchors.push((self.placed.top(end), rows as f64 * line));
-        anchors
-    }
-
-    /// Scrolls the result to what the sides show, when it is the sides that were scrolled.
-    fn follow_sides(&mut self, cx: &mut Context<Self>) {
-        let y = self.scroll.y();
-        if self.driver != Pane::Sides || y == self.synced || !self.placed.is_ready() {
-            return;
-        }
-        let Some(editor) = self.draft().map(|ready| ready.draft.editor.clone()) else {
-            return;
-        };
-        let Some((line, height)) = view_of(&editor, cx) else {
-            return;
-        };
-        self.synced = y;
-        let anchors = self.anchors(line, cx);
-        let all = anchors.last().map_or(0., |last| last.1);
-        let own = (self.placed.height(), self.scroll.height());
-        let to = across(&anchors, y, own, (all, height), false);
-        editor.update(cx, |editor, cx| editor.set_scroll_y_f64(-to, cx));
-    }
-
-    /// The conflict the user is typing in is the current one.
-    fn follow_caret(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft() else {
-            return;
-        };
-        let typing = ready.draft.editor.focus_handle(cx).is_focused(window);
-        let at = ready.draft.at_caret(cx).filter(|_| typing);
-        if let Some(at) = at.filter(|at| ready.current != Some(*at))
-            && let Some(ready) = self.draft_mut()
-        {
-            ready.current = Some(at);
-            cx.notify();
-        }
-    }
-
-    /// The other way round.
-    fn follow_result(&mut self, cx: &mut Context<Self>) {
-        if self.driver != Pane::Result || !self.placed.is_ready() {
-            return;
-        }
-        let Some(editor) = self.draft().map(|ready| ready.draft.editor.clone()) else {
-            return;
-        };
-        let Some((line, height)) = view_of(&editor, cx) else {
-            return;
-        };
-        let y = -editor.read(cx).scroll_y_f64();
-        if y == self.synced {
-            return;
-        }
-        self.synced = y;
-        let anchors = self.anchors(line, cx);
-        let all = anchors.last().map_or(0., |last| last.1);
-        let own = (self.placed.height(), self.scroll.height());
-        let to = across(&anchors, y, (all, height), own, true);
-        if self.scroll.to(self.scroll.x(), to) {
-            self.goal = None;
-            cx.notify();
         }
     }
 
@@ -1337,43 +805,11 @@ impl ConflictView {
     }
 }
 
-/// The height of the editor's lines and of what it shows. `None` before it was drawn.
-fn view_of(editor: &Entity<gpui_component::input::EditorState>, cx: &App) -> Option<(f64, f64)> {
-    let editor = editor.read(cx);
-    let line = f64::from(f32::from(editor.line_height()?));
-    let height = f64::from(f32::from(editor.input_bounds().size.height));
-    Some((line, height))
-}
-
-/// Where the second part is to be scrolled for it to show what the first does at `y`. The place
-/// compared moves down the view with the scroll position, so that both reach their top and their
-/// end together. Each part is given as the height of all of it and of what shows.
-fn across(
-    anchors: &[(f64, f64)],
-    y: f64,
-    (all, shown): (f64, f64),
-    (other_all, other_shown): (f64, f64),
-    backwards: bool,
-) -> f64 {
-    let turn = |&(a, b): &(f64, f64)| if backwards { (b, a) } else { (a, b) };
-    let part = (y / (all - shown).max(1.)).clamp(0., 1.);
-    let at = y + part * shown;
-    let next = anchors.partition_point(|anchor| turn(anchor).0 <= at);
-    let place = match (
-        next.checked_sub(1).map(|i| turn(&anchors[i])),
-        anchors.get(next),
-    ) {
-        (Some((from, to)), Some(next)) => {
-            let next = turn(next);
-            to + (at - from) / (next.0 - from).max(1.) * (next.1 - to)
-        }
-        (Some((from, to)), None) => to + (at - from),
-        (None, _) => 0.,
-    };
-    (place - part * other_shown)
-        .min(other_all - other_shown)
-        .max(0.)
-        .round()
+/// The code's colours, by line, as far as its language is known.
+fn colours(path: &RepoPath, lines: &Lines) -> Vec<Vec<Span>> {
+    Highlighter::new(path, lines.content().to_vec())
+        .map(|mut own| own.advance(lines.len(), &|| false))
+        .unwrap_or_default()
 }
 
 impl Focusable for ConflictView {

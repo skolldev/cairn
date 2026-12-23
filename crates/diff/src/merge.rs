@@ -573,7 +573,7 @@ pub fn compare(left: &Lines, right: &Lines, lines: [Range<usize>; 2]) -> Compari
     comparison
 }
 
-/// Whether `text` starts a line that git marks a conflict with, and which.
+/// A line that git marks a conflict with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Marker {
     /// `<<<<<<< ours`
