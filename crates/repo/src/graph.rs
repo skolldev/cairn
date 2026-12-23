@@ -14,7 +14,7 @@ use crate::{GraphOptions, Head, History, Oid, Outbox, RefName, Refs, SlotSnapsho
 
 /// How many rows a repository's first graph shows before its walk has reached everything: a
 /// few screens.
-const FIRST_ROWS: usize = 500;
+const FIRST_ROWS: usize = 1000;
 /// How often a first walk publishes the rows it has.
 const PUBLISH: Duration = Duration::from_millis(250);
 
