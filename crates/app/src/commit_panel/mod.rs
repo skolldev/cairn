@@ -2,16 +2,21 @@
 //! Staged, and the box that commits.
 
 mod commit_box;
+mod identity;
+mod ignore;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod untracked_tests;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cairn_repo::{
     ChangeKind, ChangesSnapshot, CommitSnapshot, DiffBody, DiffRequest, DiffSource, InProgress,
-    JobKind, JobSnapshot, JobState, LocalWrite, PatchTarget, RepoPath, Side, UntrackedSnapshot,
+    Intent, JobKind, JobSnapshot, JobState, LocalWrite, PatchTarget, RepoPath, Side,
+    UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
 };
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -46,6 +51,12 @@ pub struct CommitPanel {
     staged: Option<Arc<ChangesSnapshot>>,
     unstaged: Option<Arc<ChangesSnapshot>>,
     untracked: Option<Arc<UntrackedSnapshot>>,
+    /// The files in the untracked directories that are open.
+    untracked_in: Option<Arc<UntrackedInSnapshot>>,
+    /// The directories the user opened. One can be gone for now, as while all of it is staged.
+    expanded: BTreeSet<RepoPath>,
+    /// Those whose files were last asked for.
+    asked: Vec<RepoPath>,
     conflicts_list: Entity<FileList>,
     unstaged_list: Entity<FileList>,
     staged_list: Entity<FileList>,
@@ -74,8 +85,11 @@ impl CommitPanel {
         let menu = |list: List| {
             let operations = operations.clone();
             let this = this.clone();
-            move |menu: PopupMenu, files: &[FileItem], _: &mut Window, cx: &mut App| {
-                file_menu(menu, list, files, &operations, &this, cx)
+            move |menu: PopupMenu,
+                  files: &[FileItem],
+                  window: &mut Window,
+                  cx: &mut Context<PopupMenu>| {
+                file_menu(menu, list, files, &operations, &this, window, cx)
             }
         };
         let conflicts_list = cx.new(|cx| {
@@ -91,6 +105,7 @@ impl CommitPanel {
             FileList::new("unstaged", cx)
                 .button(IconName::Plus, "Stage (Space)")
                 .menu(menu(List::Unstaged))
+                .expands()
                 .takes_drops()
         });
         let staged_list = cx.new(|cx| {
@@ -126,6 +141,9 @@ impl CommitPanel {
             staged: None,
             unstaged: None,
             untracked: None,
+            untracked_in: None,
+            expanded: BTreeSet::new(),
+            asked: Vec::new(),
             conflicts_list,
             unstaged_list,
             staged_list,
@@ -149,7 +167,69 @@ impl CommitPanel {
 
     pub fn set_untracked(&mut self, snapshot: Arc<UntrackedSnapshot>, cx: &mut Context<Self>) {
         self.untracked = Some(snapshot);
+        self.ask_for_directories();
         self.lists_read(cx);
+    }
+
+    pub fn set_untracked_in(&mut self, snapshot: Arc<UntrackedInSnapshot>, cx: &mut Context<Self>) {
+        self.untracked_in = Some(snapshot);
+        self.fill_lists(cx);
+        self.follow_open_file(cx);
+        cx.notify();
+    }
+
+    fn listed_untracked(&self) -> &[RepoPath] {
+        let untracked = self.untracked.as_deref().map(|list| &list.result);
+        match untracked {
+            Some(Ok(paths)) => paths,
+            _ => &[],
+        }
+    }
+
+    /// Asks for the files of the open directories, when those aren't the ones asked for already.
+    fn ask_for_directories(&mut self) {
+        // Once one of its files is staged git lists the others by themselves, and the directories
+        // left in it: those were open too.
+        let inner: Vec<RepoPath> = (self.listed_untracked().iter())
+            .filter(|path| {
+                let path = path.as_bytes();
+                let within = |open: &RepoPath| {
+                    path.len() > open.as_bytes().len() && path.starts_with(open.as_bytes())
+                };
+                path.ends_with(b"/") && self.expanded.iter().any(within)
+            })
+            .cloned()
+            .collect();
+        self.expanded.extend(inner);
+        let open: Vec<RepoPath> = (self.listed_untracked().iter())
+            .filter(|path| self.expanded.contains(path))
+            .cloned()
+            .collect();
+        if open != self.asked {
+            self.asked = open.clone();
+            self.operations.send(Intent::ShowUntrackedIn(open));
+        }
+    }
+
+    fn expand(&mut self, directory: &RepoPath, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.expanded.insert(directory.clone());
+        } else {
+            self.expanded.remove(directory);
+        }
+        self.ask_for_directories();
+        self.fill_lists(cx);
+        self.mark_open(cx);
+    }
+
+    /// The files read of an open directory. `None` until they are.
+    fn files_in(&self, directory: &RepoPath) -> Option<Result<&UntrackedDirectory, &str>> {
+        match &self.untracked_in.as_ref()?.result {
+            Ok(directories) => (directories.iter())
+                .find(|read| read.path == *directory)
+                .map(Ok),
+            Err(error) => Some(Err(error)),
+        }
     }
 
     /// The commit an amend asked for, when it is that one.
@@ -205,6 +285,18 @@ impl CommitPanel {
     pub fn commit(&mut self, cx: &mut Context<Self>) {
         self.commit_box
             .update(cx, |commit_box, cx| commit_box.commit(cx));
+    }
+
+    /// Turns on Amend, for the user to change HEAD's commit.
+    pub fn amend(&mut self, cx: &mut Context<Self>) {
+        self.commit_box
+            .update(cx, |commit_box, cx| commit_box.set_amend(true, cx));
+    }
+
+    /// The message in the box, as it stands.
+    #[cfg(test)]
+    pub fn message(&self, cx: &App) -> String {
+        self.commit_box.read(cx).message(cx)
     }
 
     pub fn focus_message(&self, window: &mut Window, cx: &mut App) {
@@ -264,7 +356,8 @@ impl CommitPanel {
 
     fn paths(&self, list: List, cx: &App) -> Vec<RepoPath> {
         let items = self.list(list).read(cx).items();
-        items.iter().map(|item| item.path.clone()).collect()
+        let items = file_list::outermost(items);
+        items.map(|item| item.path.clone()).collect()
     }
 
     /// Another repository's files must not stay on screen while it opens.
@@ -274,6 +367,9 @@ impl CommitPanel {
             self.staged = None;
             self.unstaged = None;
             self.untracked = None;
+            self.untracked_in = None;
+            self.expanded.clear();
+            self.asked.clear();
             self.moving.clear();
             self.open_in = None;
             self.fill_lists(cx);
@@ -304,15 +400,21 @@ impl CommitPanel {
         let (conflicts, unstaged): (Vec<_>, Vec<_>) = changes(&self.unstaged)
             .into_iter()
             .partition(|change| change.kind == ChangeKind::Unmerged);
-        let untracked = self.untracked.as_ref().and_then(|s| s.result.as_ref().ok());
+        let mut untracked = Vec::new();
+        let mut directories = HashMap::new();
+        for path in self.listed_untracked() {
+            untracked.push(path.clone());
+            if !self.expanded.contains(path) {
+                continue;
+            }
+            let read = self.files_in(path);
+            if let Some(Ok(directory)) = read {
+                untracked.extend(directory.files.iter().cloned());
+            }
+            directories.insert(path.clone(), note(read));
+        }
         let mut unstaged: Vec<FileItem> = unstaged.iter().map(FileItem::from).collect();
-        unstaged.extend(
-            untracked
-                .into_iter()
-                .flatten()
-                .cloned()
-                .map(FileItem::untracked),
-        );
+        unstaged.extend(untracked.into_iter().map(FileItem::untracked));
         unstaged.sort_by(|a, b| a.path.cmp(&b.path));
         let staged: Vec<FileItem> = changes(&self.staged)
             .iter()
@@ -321,20 +423,21 @@ impl CommitPanel {
             .map(FileItem::from)
             .collect();
         let conflicts: Vec<FileItem> = conflicts.iter().map(FileItem::from).collect();
+        let unstaged_list = self.unstaged_list.clone();
+        unstaged_list.update(cx, |list, cx| {
+            list.set_directories(directories, cx);
+            list.set_items(std::mem::take(&mut unstaged), cx);
+        });
         let counts = Counts {
             staged: staged.len(),
-            unstaged: unstaged.len(),
+            unstaged: unstaged_list.read(cx).count(),
             conflicts: conflicts.len(),
             // Untracked files take longest to find, and a commit of what is staged can go ahead.
             known: self.staged.is_some()
                 && self.unstaged.is_some()
                 && (self.untracked.is_some() || !staged.is_empty()),
         };
-        for (list, items) in [
-            (List::Conflicts, conflicts),
-            (List::Unstaged, unstaged),
-            (List::Staged, staged),
-        ] {
+        for (list, items) in [(List::Conflicts, conflicts), (List::Staged, staged)] {
             self.list(list)
                 .clone()
                 .update(cx, |list, cx| list.set_items(items, cx));
@@ -464,6 +567,7 @@ impl CommitPanel {
                 List::Unstaged => self.act(List::Staged, paths.clone(), cx),
                 List::Conflicts => {}
             },
+            FileListEvent::Expand { directory, open } => self.expand(directory, *open, cx),
         }
     }
 
@@ -543,6 +647,21 @@ impl CommitPanel {
         for list in [&self.unstaged_list, &self.staged_list] {
             list.update(cx, |list, cx| list.stay(touched, cx));
         }
+    }
+}
+
+/// What to say under the files of an open directory, when they aren't all there is to know.
+fn note(read: Option<Result<&UntrackedDirectory, &str>>) -> Option<SharedString> {
+    match read {
+        None => Some("Reading…".into()),
+        Some(Err(error)) => Some(format!("Couldn't be read: {}", error.trim()).into()),
+        Some(Ok(directory)) if directory.is_repository => {
+            Some("A git repository of its own, whose files aren't this one's".into())
+        }
+        Some(Ok(directory)) if directory.more => {
+            Some(format!("Only the first {} files are listed", directory.files.len()).into())
+        }
+        Some(Ok(_)) => None,
     }
 }
 
@@ -656,7 +775,8 @@ fn file_menu(
     selected: &[FileItem],
     operations: &Operations,
     panel: &WeakEntity<CommitPanel>,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let paths: Vec<RepoPath> = selected.iter().map(|item| item.path.clone()).collect();
     let several = match selected.len() {
@@ -710,6 +830,12 @@ fn file_menu(
         List::Unstaged => menu
             .item(act(format!("Stage{several}")))
             .item(stash)
+            .when(selected.iter().all(FileItem::is_untracked), |menu| {
+                let (files, operations) = (selected.to_vec(), operations.clone());
+                menu.submenu("Ignore", window, cx, move |menu, _, _| {
+                    ignore::menu(menu, &files, &operations)
+                })
+            })
             .separator()
             .item(
                 PopupMenuItem::new(format!("Discard{several}…"))
@@ -783,7 +909,7 @@ fn quiet(text: &'static str, cx: &App) -> AnyElement {
 
 impl CommitPanel {
     fn unstaged_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let count = self.unstaged_list.read(cx).items().len();
+        let count = self.unstaged_list.read(cx).count();
         let error = |error: Option<&String>, what| error.map(|error| unread(what, error, cx));
         let errors = [
             error(

@@ -1,7 +1,10 @@
 //! The git command that does the same as a dialog's button, as the user would type it. Dialogs
 //! show it, so that nobody has to guess what Cairn is about to do.
 
-use cairn_repo::{LocalWrite, MergeMode, PushRequest, ResetMode, StashRef};
+use cairn_repo::{
+    LocalWrite, MergeMode, MoveBack, PushRequest, RepoPath, ResetMode, StashRef, SwitchTarget,
+    UndoStep, WorktreeHead,
+};
 
 use super::{shown, web};
 
@@ -99,19 +102,77 @@ pub fn write(write: &LocalWrite) -> Option<String> {
         LocalWrite::RenameRemote { from, to } => words(["remote", "rename", from, to]),
         LocalWrite::SetRemoteUrl { name, url } => words(["remote", "set-url", name, url]),
         LocalWrite::RemoveRemote(name) => words(["remote", "remove", name]),
-        LocalWrite::SetIdentity {
-            name,
-            email,
-            global,
-        } => {
-            let scope = if *global { "--global" } else { "--local" };
-            let name = line(&words(["config", scope, "user.name", name]));
-            let email = line(&words(["config", scope, "user.email", email]));
-            return Some(format!("{name}\n{email}"));
+        LocalWrite::AddWorktree { path, head } => {
+            let path = path.display().to_string();
+            match head {
+                WorktreeHead::Branch(name) => words(["worktree", "add", &path, name]),
+                WorktreeHead::New { name, at } => {
+                    let mut words = words(["worktree", "add", "-b", name, &path]);
+                    words.extend(at.as_deref().map(|at| shown(at).to_owned()));
+                    words
+                }
+                WorktreeHead::Detached(id) => {
+                    words(["worktree", "add", "--detach", &path, id.short(10)])
+                }
+            }
         }
+        LocalWrite::RemoveWorktree { path, force } => {
+            let mut words = words(["worktree", "remove"]);
+            words.extend(force.then(|| "--force".to_owned()));
+            words.push(path.display().to_string());
+            words
+        }
+        LocalWrite::LockWorktree { path, reason } => {
+            let mut words = words(["worktree", "lock"]);
+            if !reason.is_empty() {
+                words.extend(["--reason".to_owned(), reason.clone()]);
+            }
+            words.push(path.display().to_string());
+            words
+        }
+        LocalWrite::PruneWorktrees => words(["worktree", "prune", "--expire=now"]),
+        LocalWrite::Undo(step) => return undo(step),
         _ => return None,
     };
     Some(line(&words))
+}
+
+/// Only a step that one command takes has one.
+fn undo(step: &UndoStep) -> Option<String> {
+    let words = match step {
+        UndoStep::Move {
+            to: Some(to), how, ..
+        } => words([
+            "reset",
+            match how {
+                MoveBack::KeepAll => "--soft",
+                MoveBack::KeepWorktree => "--mixed",
+                MoveBack::KeepChanges => "--keep",
+            },
+            to.short(10),
+        ]),
+        UndoStep::SwitchBack {
+            to, remove: false, ..
+        } => match to {
+            SwitchTarget::Branch(name) => words(["switch", name]),
+            SwitchTarget::Detached(id) => words(["switch", "--detach", id.short(10)]),
+            _ => return None,
+        },
+        UndoStep::RestoreTag { name, at } => words(["tag", name, at.short(10)]),
+        _ => return None,
+    };
+    Some(line(&words))
+}
+
+pub fn switch(branch: &str) -> String {
+    line(&words(["switch", branch]))
+}
+
+pub fn update_submodules(paths: &[RepoPath], recursive: bool) -> String {
+    let mut words = words(["submodule", "update", "--init"]);
+    words.extend(recursive.then(|| "--recursive".to_owned()));
+    words.extend(paths.iter().map(ToString::to_string));
+    line(&words)
 }
 
 /// The same for a push.
@@ -194,7 +255,9 @@ fn line(words: &[String]) -> String {
 
 /// `word` as a shell reads it back, sh and PowerShell alike unless it holds a single quote.
 fn quote(word: &str) -> String {
-    let plain = |c: char| c.is_alphanumeric() || "-_./:=@+,%".contains(c);
+    // PowerShell and cmd take a backslash as it is, and nothing shows one elsewhere.
+    let plain =
+        |c: char| c.is_alphanumeric() || "-_./:=@+,%".contains(c) || (cfg!(windows) && c == '\\');
     if !word.is_empty() && word.chars().all(plain) {
         word.to_owned()
     } else {

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use cairn_repo::{DiffSource, FileHistoryRequest, Oid, RepoPath};
-use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext};
+use gpui::TestAppContext;
 
 use crate::selection::Selected;
 use crate::testing::{App, git, open, repo_with_commit};
@@ -50,26 +50,6 @@ impl App<'_> {
 
     fn type_keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
-        self.cx.run_until_parked();
-        self.draw();
-    }
-
-    fn right_click(&mut self, selector: &str) {
-        let position = self.bounds(selector).expect(selector).center();
-        let (button, modifiers) = (MouseButton::Right, Modifiers::default());
-        self.cx.simulate_event(MouseDownEvent {
-            position,
-            modifiers,
-            button,
-            click_count: 1,
-            first_mouse: false,
-        });
-        self.cx.simulate_event(MouseUpEvent {
-            position,
-            modifiers,
-            button,
-            click_count: 1,
-        });
         self.cx.run_until_parked();
         self.draw();
     }

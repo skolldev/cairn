@@ -72,12 +72,14 @@ impl Reading {
             }
         };
         let in_progress = files.in_progress()?;
+        let editing = files.editing()?;
         let prepared_message = files.prepared_message(&config)?;
         Ok(Self {
             git_dir: files.dir,
             common_dir,
             state: RepoState {
                 in_progress,
+                editing,
                 prepared_message,
                 commit_template: config.template(path),
                 comment_prefix: config.comment_prefix().to_owned(),
@@ -179,6 +181,17 @@ impl Files<'_> {
             step: self.number(&at(step))?,
             total: self.number(&at(total))?,
         })
+    }
+
+    /// The commit an `edit` step made and left for the user. git writes `amend` once it has made
+    /// it, and `done` ends with the step it is at.
+    fn editing(&self) -> Result<Option<Oid>, String> {
+        let done = self.read("rebase-merge/done")?.unwrap_or_default();
+        let step = done.lines().next_back().unwrap_or_default();
+        if !matches!(step.split(' ').next(), Some("edit" | "e")) {
+            return Ok(None);
+        }
+        Ok(self.line("rebase-merge/amend")?.map(Oid::from_hex))
     }
 
     /// The commit this ref names, while git is stopped at it.

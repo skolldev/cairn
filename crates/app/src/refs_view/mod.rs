@@ -1,11 +1,12 @@
-//! The sidebar: the Refs Snapshot as Local, Remotes, Tags and Stashes, with remote groups,
-//! folders for `/` in names, and a filter box on top. Only the visible rows are laid out, so
+//! The sidebar: the Refs Snapshot as Local, Remotes, Tags and Stashes, and the worktrees and
+//! submodules of a repository that has some, with remote groups, folders for `/` in names, and a filter box on top. Only the visible rows are laid out, so
 //! a repository with thousands of tags stays responsive with every section open.
 //!
 //! One row has the cursor, and going to a row takes the graph to its commit. Several branches
 //! can be selected at once, to act on together.
 
 mod keys;
+mod places;
 mod row;
 mod rows;
 #[cfg(test)]
@@ -15,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cairn_repo::{CountsSnapshot, Generation, Head, RefName, RefsSnapshot};
+use cairn_repo::{CountsSnapshot, Generation, Head, RefName, RefsSnapshot, Submodule, Worktree};
 use gpui::{
     Anchor, AnyElement, Context, DismissEvent, Entity, EventEmitter, FocusHandle, IntoElement,
     ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Styled, Subscription,
@@ -70,8 +71,10 @@ pub struct RefsView {
     opened: Option<PathBuf>,
     /// The Snapshot's refs as a tree, or `None` while there are none to show.
     tree: Option<Tree>,
-    /// The remotes the tree was built with.
+    /// The remotes, worktrees and submodules the tree was built with.
     remotes: Vec<String>,
+    worktrees: Vec<Worktree>,
+    submodules: Vec<Submodule>,
     /// The ids of the sections and folders the user closed. The filter leaves it alone, so
     /// clearing the filter brings back the state from before.
     closed: HashSet<String>,
@@ -133,6 +136,8 @@ impl RefsView {
             opened: None,
             tree: None,
             remotes: Vec::new(),
+            worktrees: Vec::new(),
+            submodules: Vec::new(),
             closed: HashSet::new(),
             closed_elsewhere: HashMap::new(),
             showing: None,
@@ -196,10 +201,18 @@ impl RefsView {
     }
 
     fn build_tree(&mut self, cx: &mut Context<Self>) {
-        self.remotes = self.operations.repo().read(cx).remotes();
+        let repo = self.operations.repo().read(cx);
+        self.remotes = repo.remotes();
+        self.worktrees = repo.worktrees().to_vec();
+        self.submodules = repo.submodules().to_vec();
         let refs = self.snapshot.as_ref().map(|snapshot| &snapshot.result);
         self.tree = match refs {
-            Some(Ok(refs)) => Some(Tree::new(refs, &self.remotes)),
+            Some(Ok(refs)) => Some(Tree::new(
+                refs,
+                &self.remotes,
+                &self.worktrees,
+                &self.submodules,
+            )),
             _ => None,
         };
         let at = self.cursor.as_deref().and_then(|id| self.row_of(id));
@@ -218,9 +231,13 @@ impl RefsView {
         }
     }
 
-    /// The config was read: a remote can have come or gone without a ref changing.
+    /// A remote, a worktree or a submodule can come or go without a ref changing.
     fn repo_changed(&mut self, repo: &Entity<RepoModel>, cx: &mut Context<Self>) {
-        if self.tree.is_some() && repo.read(cx).remotes() != self.remotes {
+        let now = repo.read(cx);
+        let same = now.remotes() == self.remotes
+            && now.worktrees() == self.worktrees
+            && now.submodules() == self.submodules;
+        if self.tree.is_some() && !same {
             self.build_tree(cx);
             cx.notify();
         }
@@ -314,9 +331,12 @@ impl RefsView {
     /// What a double-click or Enter does: switches to a branch, asks about a tag, and opens or
     /// closes a folder.
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(ix) else {
+        let Some(row) = self.rows.get(ix).cloned() else {
             return;
         };
+        if self.activate_place(&row, window, cx) {
+            return;
+        }
         if row.toggles() {
             let id = row.id();
             self.toggle(&id, cx);
@@ -457,6 +477,13 @@ impl RefsView {
             }
             if let Some(stash) = row.stash() {
                 return operations.stash_menu(menu, &stash, cx);
+            }
+            match &row {
+                Row::Worktree(worktree) => return operations.worktree_menu(menu, worktree),
+                Row::Submodule(submodule) => {
+                    return operations.submodule_menu(menu, submodule, cx);
+                }
+                _ => {}
             }
             if let Row::Section { section, .. } = &row {
                 return operations.section_menu(menu, *section, cx);

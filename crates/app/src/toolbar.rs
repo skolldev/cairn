@@ -18,6 +18,7 @@ use gpui_component::{Disableable, Icon, Sizable, TitleBar};
 use crate::actions::{self, Command, Needs};
 use crate::command_palette::Scope;
 use crate::icons::IconName;
+use crate::jobs::undo::TakeBack;
 use crate::recent::{Place, RecentView, repo_name};
 use crate::settings_view::Page;
 use crate::tabs::Tabs;
@@ -389,7 +390,85 @@ fn tools(workspace: &Workspace, labels: bool, cx: &Context<Tabs>) -> Vec<AnyElem
         .button(workspace, labels, cx)
         .on_click(on(Workspace::pop_stash))
         .into_any_element(),
+        div()
+            .flex()
+            .items_center()
+            .child(undo_button(workspace, labels, cx).on_click(on(Workspace::undo)))
+            .child(undo_menu(workspace, cx))
+            .into_any_element(),
     ]
+}
+
+/// Undo, whose tooltip says what it would undo.
+fn undo_button(workspace: &Workspace, labels: bool, cx: &App) -> Button {
+    let next = workspace.jobs.read(cx).next_undo(cx);
+    let button = Button::new("undo")
+        .debug_selector(|| "toolbar:undo".to_owned())
+        .ghost()
+        .small()
+        .icon(IconName::Undo2)
+        .when(labels, |button| button.label("Undo"))
+        .accessibility_label("Undo");
+    match (
+        workspace.refuses(Needs::Undo, cx),
+        next.map(|next| as_undo(&next)),
+    ) {
+        (None, Some(title)) => button.tooltip_with_action(title, &actions::UndoLast, Some("Cairn")),
+        (reason, _) => button
+            .disabled(true)
+            .tooltip(reason.unwrap_or("There is nothing to undo")),
+    }
+}
+
+/// An offer's title as something Undo does: the way back from a deletion doesn't say it is one.
+fn as_undo(take: &TakeBack) -> String {
+    let title = &take.title;
+    if title.starts_with("Undo ") {
+        return title.clone();
+    }
+    let mut letters = title.chars();
+    let first = letters.next().map(|first| first.to_ascii_lowercase());
+    format!("Undo: {}{}", String::from_iter(first), letters.as_str())
+}
+
+/// What else there is to undo, and to do again.
+fn undo_menu(workspace: &Workspace, cx: &App) -> impl IntoElement + use<> {
+    let tabs = workspace.host.tabs.clone();
+    let jobs = workspace.jobs.clone();
+    let focus = workspace.focus_handle();
+    Button::new("undo-more")
+        .debug_selector(|| "toolbar:undo-more".to_owned())
+        .ghost()
+        .xsmall()
+        .icon(IconName::ChevronDown)
+        .disabled(workspace.refuses(Needs::Repository, cx).is_some())
+        .accessibility_label("Redo and recent actions")
+        .tooltip("Redo and recent actions")
+        .dropdown_menu(move |menu, _, cx| {
+            let undo = jobs.read(cx).next_undo(cx).map(|next| as_undo(&next));
+            let redo = jobs.read(cx).next_redo(cx).map(|next| next.title);
+            let item = |label: Option<String>, otherwise: &str, action: Box<dyn gpui::Action>| {
+                let tabs = tabs.clone();
+                let run = action.boxed_clone();
+                PopupMenuItem::new(label.clone().unwrap_or_else(|| otherwise.to_owned()))
+                    .action(action)
+                    .disabled(label.is_none())
+                    .on_click(move |_, window, cx| {
+                        let (tabs, run) = (tabs.clone(), run.boxed_clone());
+                        // Once the menu has given the focus back, so that it lands in the window.
+                        window.defer(cx, move |window, cx| {
+                            let _ = tabs.update(cx, |tabs, cx| tabs.run(run, window, cx));
+                        });
+                    })
+            };
+            let recent = Some(command(actions::RecentActions).title.to_owned());
+            // Where these keys work, so that the menu can name them.
+            menu.action_context(focus.clone())
+                .item(item(undo, "Nothing to undo", Box::new(actions::UndoLast)))
+                .item(item(redo, "Nothing to redo", Box::new(actions::RedoLast)))
+                .separator()
+                .item(item(recent, "", Box::new(actions::RecentActions)))
+        })
 }
 
 /// The other ways to pull, once each. The check marks the one the button takes.

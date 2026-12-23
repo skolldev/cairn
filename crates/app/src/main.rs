@@ -31,12 +31,14 @@ mod frame_overlay;
 mod graph_view;
 mod icons;
 mod jobs;
+mod lfs_notice;
 #[cfg(feature = "measure")]
 mod measure;
 mod open_file;
 mod operations;
 mod quit;
 mod reach;
+mod rebase_view;
 mod recent;
 mod refs_view;
 mod repo_model;
@@ -72,6 +74,11 @@ use tabs::{Launch, Tabs};
 /// the defaults and nothing saved without one.
 fn init_with(file: Option<PathBuf>, cx: &mut App) {
     gpui_component::init(cx);
+    lfs_notice::init(
+        file.as_ref()
+            .map(|settings| settings.with_file_name("lfs-told.txt")),
+        cx,
+    );
     settings::init(file, cx);
     theme::follow_settings(cx);
     actions::bind_keys(cx);
@@ -79,6 +86,7 @@ fn init_with(file: Option<PathBuf>, cx: &mut App) {
     blame_view::keys::bind(cx);
     conflict_view::keys::bind(cx);
     refs_view::bind_keys(cx);
+    rebase_view::bind_keys(cx);
 }
 
 /// The same for a test, which must not touch the user's own settings.

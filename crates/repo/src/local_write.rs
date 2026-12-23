@@ -104,6 +104,24 @@ pub enum LocalWrite {
     Rebase {
         onto: String,
     },
+    /// Rebase HEAD's commits one by one, as the user planned it: `git rebase -i` with this plan for
+    /// its todo list. It stops for the user where a step is [`Edit`](RebaseAction::Edit), and
+    /// succeeds then: [`RepoState::editing`](crate::RepoState::editing) says so.
+    ///
+    /// The range must be the one [`Intent::ShowRebase`](crate::Intent::ShowRebase) showed. If HEAD
+    /// has moved since, nothing is changed and the Job fails. The caller says first which commits
+    /// on a remote it rewrites. Where only HEAD's own message changes, it amends that commit.
+    RebasePlan(RebasePlan),
+    /// Meld what is staged into this commit of HEAD's history, which was at `head`: `git commit
+    /// --fixup` and a rebase that puts it there, or an amend of HEAD's own commit. Changes that
+    /// aren't staged stay as they are. Aborting it stages everything again.
+    FixupStaged {
+        into: Oid,
+        head: Oid,
+    },
+    /// What [`JobSnapshot::undo_rebase`](crate::JobSnapshot::undo_rebase) offers. Changes nothing
+    /// if HEAD or one of the branches has moved since, or an uncommitted change is in the way.
+    UndoRebase(RebaseUndo),
     /// Apply these commits to HEAD, oldest first. A merge commit counts as what it changed from
     /// its first parent, here and in a revert.
     CherryPick(Vec<Oid>),
@@ -400,6 +418,66 @@ pub enum ResetMode {
     ///
     /// [`JobSnapshot::restore_discarded`]: crate::JobSnapshot::restore_discarded
     Hard,
+}
+
+/// What becomes of the commits after `base`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebasePlan {
+    /// The commit the first one goes onto. `None` when that is the first of all.
+    pub base: Option<Oid>,
+    /// Each commit of the range once, the ones to drop too, oldest first as git takes them. Only
+    /// commits of one [`stretch`](crate::RebaseCommit::stretch) can change places.
+    pub steps: Vec<RebaseStep>,
+    /// Where HEAD was when the user saw the commits.
+    pub expected_head: Oid,
+    /// Stash uncommitted changes and put them back at the end. git refuses to start with any
+    /// otherwise.
+    pub autostash: bool,
+    /// Move the other branches that point into the range along: `--update-refs`, git 2.38.
+    pub update_refs: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebaseStep {
+    pub commit: Oid,
+    pub action: RebaseAction,
+}
+
+/// What a rebase does with one commit. A merge commit can only be picked or reworded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RebaseAction {
+    Pick,
+    /// Pick it with this message. A line that starts with `#` is part of it.
+    Reword(String),
+    /// Pick it, and stop for the user to change it.
+    Edit,
+    /// Meld it into the commit before it, which gets this message. Of several in a row the last
+    /// one's counts.
+    Squash(String),
+    /// Meld it into the commit before it, whose message stays.
+    Fixup,
+    Drop,
+}
+
+/// Where a rebase moved HEAD, and the way back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RebaseUndo {
+    /// HEAD's branch, or `HEAD` while it was detached.
+    pub head: MovedRef,
+    /// The branches that moved along.
+    pub others: Vec<MovedRef>,
+    /// The commit HEAD was at when what was staged was melded: whatever `head` goes back to has
+    /// over it is staged again.
+    pub staged_on: Option<Oid>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MovedRef {
+    pub name: RefName,
+    /// Where it was moved to, and has to be still.
+    pub from: Oid,
+    /// Where it goes back to.
+    pub to: Oid,
 }
 
 /// How a Pull brings the branch up to its upstream.

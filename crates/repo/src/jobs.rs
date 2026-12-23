@@ -169,7 +169,7 @@ impl Writes {
         follows: Option<JobId>,
     ) {
         let refresh = write.refresh();
-        let undoable = Undoable::of(&write);
+        let undoable = Undoable::of(write.plain());
         self.queue_undoable(
             JobKind::Write(write.shown()),
             span,

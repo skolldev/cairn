@@ -9,6 +9,7 @@ mod index;
 pub(crate) mod integrate;
 mod kept;
 mod paths;
+mod rebase_plan;
 mod remotes;
 mod seen;
 pub(crate) mod stash;
@@ -21,6 +22,7 @@ use std::path::Path;
 use cairn_write::{Git, Invocation, JobClass, Output, StartGate};
 
 pub(crate) use kept::{kept, too_large};
+pub(crate) use rebase_plan::undo_in;
 
 use crate::{LocalWrite, PatchTarget, Refresh, Touched, UndoStep};
 
@@ -215,6 +217,9 @@ impl LocalWrite {
             LocalWrite::DeleteTag(name) => tags::delete(write, name),
             LocalWrite::Merge { what, mode } => integrate::merge(write, what, *mode),
             LocalWrite::Rebase { onto } => integrate::rebase(write, onto),
+            LocalWrite::RebasePlan(plan) => rebase_plan::run(write, plan),
+            LocalWrite::FixupStaged { into, head } => rebase_plan::fixup_staged(write, into, head),
+            LocalWrite::UndoRebase(undo) => rebase_plan::undo(write, undo),
             LocalWrite::CherryPick(commits) => integrate::cherry_pick(write, commits),
             LocalWrite::Revert(commits) => integrate::revert(write, commits),
             LocalWrite::Reset { to, mode } => integrate::reset(write, to, *mode),

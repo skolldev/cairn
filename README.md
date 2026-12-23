@@ -89,12 +89,16 @@ These are all of them. The app lists them too, under Settings, and the command p
 | Blame | `Ctrl+Alt+B` | `Cmd+Option+B` |
 | Toggle git log | `Ctrl+J` | `Cmd+J` |
 | **Changes** | | |
+| Undo | `Ctrl+Z` | `Cmd+Z` |
+| Redo | `Ctrl+Shift+Z` | `Cmd+Shift+Z` |
+| Recent actions… | `Ctrl+Shift+Y` | `Cmd+Shift+Y` |
 | Write commit message | `Ctrl+Shift+M` | `Cmd+Shift+M` |
 | Commit | `Ctrl+Enter` | `Cmd+Enter` |
 | Stage all changes | `Ctrl+Shift+A` | `Cmd+Shift+A` |
 | Stash changes… | `Ctrl+Shift+S` | `Cmd+Shift+S` |
 | **Branch** | | |
 | Create branch… | `Ctrl+B` | `Cmd+B` |
+| Interactive rebase… | `Ctrl+Shift+I` | `Cmd+Shift+I` |
 | **Remote** | | |
 | Fetch | `Ctrl+Shift+F` | `Cmd+Shift+F` |
 | Pull | `Ctrl+Shift+L` | `Cmd+Shift+L` |
@@ -127,6 +131,30 @@ These are all of them. The app lists them too, under Settings, and the command p
 | Open in editor | `E` | `E` |
 | File history | `H` | `H` |
 | Blame | `B` | `B` |
+| **In an interactive rebase** | | |
+| Pick: keep as it is | `P` | `P` |
+| Reword | `R` | `R` |
+| Edit: stop at it | `E` | `E` |
+| Squash into the one below | `S` | `S` |
+| Fixup: squash, without its message | `F` | `F` |
+| Drop | `D` `Delete` `Backspace` | `D` `Delete` `Backspace` |
+| Next action | `Space` | `Space` |
+| Write the message | `Enter` `F2` | `Enter` `F2` |
+| Move up | `Alt+Up` | `Option+Up` |
+| Move down | `Alt+Down` | `Option+Down` |
+| Previous commit | `Up` `K` | `Up` `K` |
+| Next commit | `Down` `J` | `Down` `J` |
+| Select up | `Shift+Up` `Shift+K` | `Shift+Up` `Shift+K` |
+| Select down | `Shift+Down` `Shift+J` | `Shift+Down` `Shift+J` |
+| Select all | `Ctrl+A` | `Cmd+A` |
+| Page up | `Page Up` | `Page Up` |
+| Page down | `Page Down` | `Page Down` |
+| First | `Home` | `Home` |
+| Last | `End` | `End` |
+| Undo | `Ctrl+Z` | `Cmd+Z` |
+| Redo | `Ctrl+Shift+Z` `Ctrl+Y` | `Cmd+Shift+Z` `Cmd+Y` |
+| Start the rebase | `Ctrl+Enter` | `Cmd+Enter` |
+| Cancel | `Esc` | `Esc` |
 | **In a file's blame** | | |
 | Show the line's commit | `Enter` `Space` | `Enter` `Space` |
 | Blame before this change | `B` | `B` |

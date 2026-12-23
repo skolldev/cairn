@@ -14,8 +14,8 @@ use crate::writes::{branches, integrate, worktrees};
 use crate::{
     AuthFailure, Blame, CommitDetails, CommitSummary, Compared, ConflictAnswer, DiffRequest,
     FileChange, FileDiff, FileHistory, GraphOptions, HeadMove, LocalWrite, Oid, PatchTarget,
-    PushRequest, RefName, Refs, RepoPath, RepoState, ResetMode, SearchQuery, TokensSnapshot, Undo,
-    UndoStep, switch, writes,
+    PushRequest, RebaseRange, RefName, Refs, RepoPath, RepoState, ResetMode, SearchQuery,
+    TokensSnapshot, Undo, UndoStep, switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -57,6 +57,8 @@ pub enum Snapshot {
     /// The diff [`Intent::ShowDiff`] asked for. A generation can publish twice: first the diff,
     /// and then the same diff with its colours.
     Diff(Arc<DiffSnapshot>),
+    /// The commits [`Intent::ShowRebase`] asked for.
+    Rebase(Arc<RebaseSnapshot>),
     /// The conflicted file [`Intent::ShowConflict`] named. A generation can publish twice, the
     /// second time with what git makes of the file.
     Conflict(Arc<ConflictSnapshot>),
@@ -267,6 +269,8 @@ impl JobSnapshot {
             write.plain(),
             LocalWrite::Merge { .. }
                 | LocalWrite::Rebase { .. }
+                | LocalWrite::RebasePlan(_)
+                | LocalWrite::FixupStaged { .. }
                 | LocalWrite::CherryPick(_)
                 | LocalWrite::Revert(_)
                 | LocalWrite::IntegrateUpstream(_)
@@ -319,7 +323,13 @@ impl JobSnapshot {
                 intent: self.restore_discarded()?,
             })
         };
-        self.undo.clone().or_else(discarded)
+        let rebased = || {
+            Some(Undo {
+                what: "Undo the rebase".to_owned(),
+                intent: self.undo_rebase()?,
+            })
+        };
+        self.undo.clone().or_else(discarded).or_else(rebased)
     }
 
     /// Undoes what this Job discarded or wrote over, if it has ended and kept a copy.
@@ -368,6 +378,26 @@ impl JobSnapshot {
             JobKind::Write(write) => Some(write.plain()),
             _ => None,
         }
+    }
+
+    /// Undoes the rebase, or the amend that stood in for one, if this Job finished it. A rebase that
+    /// stopped is finished by the Job that went on with it.
+    pub fn undo_rebase(&self) -> Option<Intent> {
+        let finishes = matches!(
+            self.kind,
+            JobKind::Write(
+                LocalWrite::RebasePlan(_)
+                    | LocalWrite::FixupStaged { .. }
+                    | LocalWrite::Rebase { .. }
+                    | LocalWrite::Continue { .. }
+                    | LocalWrite::Skip
+            )
+        );
+        if !finishes || self.state != JobState::Done(Ok(())) {
+            return None;
+        }
+        let undo = writes::undo_in(&self.output)?;
+        Some(Intent::Write(LocalWrite::UndoRebase(undo)))
     }
 
     /// The worktree git refused to remove only because it has changed or untracked files. Removing
@@ -423,6 +453,7 @@ pub type GraphSnapshot = SlotSnapshot<History>;
 pub type CommitsSnapshot = SlotSnapshot<Vec<CommitSummary>>;
 pub type CommitSnapshot = SlotSnapshot<CommitDetails>;
 pub type DiffSnapshot = SlotSnapshot<DiffAnswer>;
+pub type RebaseSnapshot = SlotSnapshot<RebaseRange>;
 pub type ConflictSnapshot = SlotSnapshot<ConflictAnswer>;
 pub type StateSnapshot = SlotSnapshot<RepoState>;
 pub type HeadMovesSnapshot = SlotSnapshot<Vec<HeadMove>>;

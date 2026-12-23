@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable as _, IntoElement,
-    KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
-    prelude::*, px,
+    KeyDownEvent, ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription,
+    Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
@@ -176,6 +176,8 @@ enum Field {
         value: String,
         placeholder: SharedString,
         suggest: Option<Suggest>,
+        /// It is a folder, which the system's own dialog can choose.
+        folder: bool,
         /// It has more than one line, and Enter starts the next.
         several_lines: bool,
     },
@@ -228,6 +230,7 @@ impl Form {
             value: value.into(),
             placeholder: placeholder.into(),
             suggest: None,
+            folder: false,
             several_lines: false,
         });
         self
@@ -245,6 +248,14 @@ impl Form {
     pub fn suggest(mut self, names: impl Fn(&App) -> Vec<String> + 'static) -> Self {
         if let Some(Field::Text { suggest, .. }) = self.fields.last_mut() {
             *suggest = Some(Rc::new(names));
+        }
+        self
+    }
+
+    /// Offers to choose a folder for the text field added last.
+    pub fn browse(mut self) -> Self {
+        if let Some(Field::Text { folder, .. }) = self.fields.last_mut() {
+            *folder = true;
         }
         self
     }
@@ -304,6 +315,14 @@ impl Form {
     ) {
         let title = self.title.clone();
         let has_text = (self.fields.iter()).any(|field| matches!(field, Field::Text { .. }));
+        // Wide enough for the 72 characters of a message's lines.
+        let width = match self.fields.first() {
+            Some(Field::Text {
+                several_lines: true,
+                ..
+            }) => px(620.),
+            _ => px(460.),
+        };
         let submit: Submit = Rc::new(submit);
         let view = cx.new(|cx| FormView::new(self, repo, submit, window, cx));
         let first = Cell::new(true);
@@ -314,7 +333,7 @@ impl Form {
             let footer = view.update(cx, |view, cx| view.footer(cx));
             dialog
                 .title(div().text_size(px(15.)).child(title.clone()))
-                .w(px(460.))
+                .w(width)
                 .margin_top(px(96.))
                 .entrance(DialogEntrance::None)
                 .close_button(false)
@@ -455,7 +474,19 @@ impl FormView {
             Field::Text { key, .. } => self.inputs.get(key),
             _ => None,
         });
-        if let Some(input) = first {
+        // A message is changed, not replaced: the cursor goes behind its subject.
+        let area = match self.form.fields.first() {
+            Some(Field::Text { key, .. }) => self.areas.get(key),
+            _ => None,
+        };
+        if let Some(area) = area {
+            area.update(cx, |area, cx| {
+                let text = area.value();
+                let end = text.find('\n').unwrap_or(text.len());
+                area.set_selected_range(end..end, cx);
+            });
+            window.focus(&area.focus_handle(cx), cx);
+        } else if let Some(input) = first {
             input.update(cx, |input, cx| input.select_all(window, cx));
             window.focus(&input.focus_handle(cx), cx);
         } else if self.verdict(cx).danger {
@@ -486,6 +517,40 @@ impl FormView {
             window.close_dialog(cx);
             submit(&answers, window, cx);
         });
+    }
+
+    /// Asks the system for a folder, and puts it in this field.
+    fn choose_folder(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |view, window, cx| {
+                    view.fill(key, path.display().to_string(), window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn fill(
+        &mut self,
+        key: &'static str,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.inputs[key].update(cx, |input, cx| {
+            input.set_value(value.clone(), window, cx);
+        });
+        self.answers.texts.insert(key, value);
+        cx.notify();
     }
 
     fn footer(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -528,6 +593,7 @@ impl FormView {
                 key,
                 label,
                 suggest,
+                folder,
                 ..
             } => {
                 let key = *key;
@@ -552,7 +618,8 @@ impl FormView {
                     .gap_1()
                     .child(div().text_color(palette.muted).child(*label))
                     .child(
-                        div()
+                        h_flex()
+                            .gap_1()
                             .debug_selector(move || format!("dialog:field:{key}"))
                             .map(|this| match self.areas.get(key) {
                                 Some(area) => this.child(Textarea::new(area).small()),
@@ -563,7 +630,15 @@ impl FormView {
                                             input.border_color(palette.danger)
                                         }),
                                 ),
-                            }),
+                            })
+                            .children(folder.then(|| {
+                                Button::new((key, 0_usize))
+                                    .small()
+                                    .label("Choose…")
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.choose_folder(key, window, cx);
+                                    }))
+                            })),
                     )
                     .children(wrong.map(|text| {
                         div()
@@ -587,11 +662,7 @@ impl FormView {
                                 .on_click(cx.listener({
                                     let name = name.clone();
                                     move |view, _, window, cx| {
-                                        view.inputs[key].update(cx, |input, cx| {
-                                            input.set_value(name.clone(), window, cx);
-                                        });
-                                        view.answers.texts.insert(key, name.clone());
-                                        cx.notify();
+                                        view.fill(key, name.clone(), window, cx);
                                     }
                                 }))
                                 .child(div().min_w_0().truncate().child(name))

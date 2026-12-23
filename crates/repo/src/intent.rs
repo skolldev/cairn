@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::{
-    Account, Head, JobId, LocalWrite, Oid, PullMode, PushRequest, RefName, RepoPath, Secret,
+    Account, Head, JobId, LocalWrite, Oid, PullMode, PushRequest, RebaseFrom, RefName, RepoPath,
+    Secret,
 };
 #[cfg(doc)]
 use crate::{JobSnapshot, Snapshot};
@@ -88,6 +89,10 @@ pub enum Intent {
     /// Read this file's diff. [`Snapshot::Diff`] answers now, and again when the file or the
     /// index changes under it. `None` ends that.
     ShowDiff(Option<DiffRequest>),
+    /// Read the commits an interactive rebase from there would replay. [`Snapshot::Rebase`] answers
+    /// once: a plan made from it holds only while HEAD stays where it was, and a
+    /// [`LocalWrite::RebasePlan`] checks that. `None` ends the reading.
+    ShowRebase(Option<RebaseFrom>),
     /// Show the files in these directories of the Untracked list, the ones that are expanded, in
     /// place of those named before. [`Snapshot::UntrackedIn`] answers now, and again when they
     /// change. An empty list ends that.

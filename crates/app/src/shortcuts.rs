@@ -6,6 +6,7 @@ use gpui_component::kbd::Kbd;
 
 use crate::actions::{COMMANDS, Command, Section};
 use crate::diff_view::keys;
+use crate::rebase_view;
 use crate::theme::ActivePalette;
 use crate::{blame_view, conflict_view};
 
@@ -72,6 +73,10 @@ fn sections() -> Vec<(&'static str, Vec<Entry>)> {
     });
     let mut sections: Vec<_> = everywhere.collect();
     sections.push(("In a diff", diff));
+    let plan = rebase_view::COMMANDS
+        .iter()
+        .map(|c| (c.title, c.keys.to_vec()));
+    sections.push(("In an interactive rebase", plan.collect()));
     let blame = blame_view::keys::COMMANDS.iter();
     let blame = blame.map(|c| (c.title, c.keys.to_vec())).collect();
     sections.push(("In a file's blame", blame));

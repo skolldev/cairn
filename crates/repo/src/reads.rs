@@ -9,9 +9,9 @@ use crate::queries::{read_refs, read_staged, read_unstaged, read_untracked, read
 use crate::scheduler::{JobContext, Running, Slot};
 use crate::{
     BlameRequest, CommitDetails, Comparison, DiffRequest, DiffSource, FileChange,
-    FileHistoryRequest, GraphOptions, Oid, Outbox, Refresh, RepoPath, SearchQuery, SlotSnapshot,
-    Touched, ahead_behind, blame, commits, compare, conflict, diff, fallback, file_history, graph,
-    head_moves, narrow, state, submodules,
+    FileHistoryRequest, GraphOptions, Oid, Outbox, RebaseFrom, Refresh, RepoPath, SearchQuery,
+    SlotSnapshot, Touched, ahead_behind, blame, commits, compare, conflict, diff, fallback,
+    file_history, graph, head_moves, narrow, rebase, state, submodules,
 };
 
 /// The Read Job Slots and the outbox, shared with Local write Jobs so they can refresh.
@@ -29,6 +29,7 @@ pub(crate) struct Reads {
     pub(crate) commits_slot: Slot,
     pub(crate) commit_slot: Slot,
     pub(crate) diff_slot: Slot,
+    pub(crate) rebase_slot: Slot,
     pub(crate) conflict_slot: Slot,
     pub(crate) comparison_slot: Slot,
     /// In the Background lane, as the counts and the graph are.
@@ -83,6 +84,7 @@ impl Reads {
             &self.commits_slot,
             &self.commit_slot,
             &self.diff_slot,
+            &self.rebase_slot,
             &self.conflict_slot,
             &self.search_slot,
             &self.file_history_slot,
@@ -117,6 +119,7 @@ impl Reads {
             &self.commits_slot,
             &self.commit_slot,
             &self.diff_slot,
+            &self.rebase_slot,
             &self.conflict_slot,
             &self.search_slot,
             &self.file_history_slot,
@@ -485,6 +488,19 @@ impl Reads {
                 Some(request) => self.submit_diff(path, request, asked),
                 None => self.diff_slot.drop_jobs(),
             }
+        });
+    }
+
+    pub(crate) fn show_rebase(&self, from: Option<RebaseFrom>, span: &tracing::Span) {
+        self.ask(span, |path, _, asked| match from {
+            Some(from) => self.submit(
+                &self.rebase_slot,
+                path,
+                asked,
+                move |path, job| rebase::read(path, job, &from),
+                |p| &mut p.rebase,
+            ),
+            None => self.rebase_slot.drop_jobs(),
         });
     }
 

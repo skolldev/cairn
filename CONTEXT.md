@@ -54,6 +54,10 @@ _Avoid_: Operation, command
 Taking back what one Job, or the last command in the terminal, did: itself a Local write Job. It fails and changes nothing once the repository has moved on, or where uncommitted work would be lost.
 _Avoid_: Revert (git's own word for a commit that undoes another), Abort
 
+**Recent actions**:
+What moved HEAD lately, from its reflog: commits, switches, resets and the rest, whether a Job or the terminal made them. The user can go back to where HEAD was after any of them.
+_Avoid_: Reflog, history (that is the graph's)
+
 **Working tree row**:
 The first row of the graph, which stands for the files as they are now. It is always there, a child of HEAD, whether or not anything has changed.
 _Avoid_: WIP
@@ -98,6 +102,10 @@ _Avoid_: Retry, refresh
 **Supersede**:
 To drop a Read Job because a newer Read Job for the same purpose has made its result unwanted.
 _Avoid_: Cancel
+
+**Rebase plan**:
+What the user wants to become of each commit an interactive rebase replays: pick, reword, edit, squash, fixup or drop, and in which order. Cairn hands it to git as the todo list, so git does the rebase.
+_Avoid_: Script, instructions
 
 **Abort**:
 Git's own exit from an in-progress merge, rebase, cherry-pick or revert. It is a Local write Job, not a way of stopping one.

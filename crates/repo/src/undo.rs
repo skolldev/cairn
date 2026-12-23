@@ -143,6 +143,16 @@ impl UndoStep {
     /// What a button that takes this step says.
     pub fn what(&self) -> String {
         match self {
+            // What it was has no name, so this says where HEAD goes.
+            UndoStep::Move {
+                operation: Operation::Other,
+                from,
+                to: Some(to),
+                ..
+            } => {
+                let what = from.branch.as_deref().unwrap_or("HEAD");
+                format!("Move {what} to {}", to.short(7))
+            }
             UndoStep::Move {
                 operation, redo, ..
             } => {

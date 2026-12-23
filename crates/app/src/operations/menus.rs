@@ -1,6 +1,7 @@
 //! The context menus. An item that can't be chosen now stays, and says why.
 
-use cairn_repo::{GraphOptions, Intent, Oid, PullMode, RefEntry, RefName, StashRef};
+use cairn_graph::EdgeKind;
+use cairn_repo::{GraphOptions, Intent, Oid, PullMode, RebaseFrom, RefEntry, RefName, StashRef};
 use gpui::{Action, App, ClipboardItem, ParentElement as _, Styled as _, Window, div, px};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{Icon, Sizable as _, h_flex};
@@ -9,6 +10,8 @@ use super::web::{Web, public_url};
 use super::{Operations, command, count};
 use crate::actions;
 use crate::icons::IconName;
+use crate::reach;
+use crate::rebase_view::Quick;
 use crate::refs_view::{self, Section};
 use crate::settings::Settings;
 use crate::theme::ActivePalette as _;
@@ -47,7 +50,7 @@ impl Item {
         self
     }
 
-    fn danger(mut self) -> Self {
+    pub(super) fn danger(mut self) -> Self {
         self.danger = true;
         self
     }
@@ -89,7 +92,7 @@ impl Item {
     }
 }
 
-fn copy(menu: PopupMenu, label: &str, text: impl Into<String>) -> PopupMenu {
+pub(super) fn copy(menu: PopupMenu, label: &str, text: impl Into<String>) -> PopupMenu {
     let text = text.into();
     item(IconName::Copy, label).run(menu, move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -137,7 +140,7 @@ impl Operations {
             let name = branch.name.short().to_owned();
             menu = item(IconName::GitBranch, format!("Switch to {name}")).run(
                 menu,
-                self.does(move |this, _, _| this.send(Intent::Switch(name.clone()))),
+                self.does(move |this, window, cx| this.switch(&name, window, cx)),
             );
         }
         let detached = repo.branch().is_none().then_some("HEAD is on it");
@@ -172,23 +175,30 @@ impl Operations {
                 self.does(move |this, window, cx| this.revert(vec![id.clone()], window, cx))
             })
             .separator();
-        let menu = item(IconName::GitMerge, format!("Merge into {head}…"))
+        // HEAD has all of its own history already, so there is nothing to merge or rebase onto in
+        // it. What can be done to it is changing it.
+        let menu = if self.in_history_of_head(&id, cx) {
+            self.rewrite_items(menu, &id, busy, cx)
+        } else {
+            let menu = item(IconName::GitMerge, format!("Merge into {head}…"))
+                .unless(at_head)
+                .unless(busy.clone())
+                .run(menu, {
+                    let id = id.clone();
+                    self.does(move |this, window, cx| this.merge(id.as_str(), window, cx))
+                });
+            let menu = item(
+                IconName::GitCompareArrows,
+                format!("Rebase {head} onto this…"),
+            )
             .unless(at_head)
             .unless(busy.clone())
             .run(menu, {
                 let id = id.clone();
-                self.does(move |this, window, cx| this.merge(id.as_str(), window, cx))
+                self.does(move |this, window, cx| this.rebase(id.as_str(), window, cx))
             });
-        let menu = item(
-            IconName::GitCompareArrows,
-            format!("Rebase {head} onto this…"),
-        )
-        .unless(at_head)
-        .unless(busy)
-        .run(menu, {
-            let id = id.clone();
-            self.does(move |this, window, cx| this.rebase(id.as_str(), window, cx))
-        });
+            self.rebase_interactively(menu, id.as_str(), "this", busy, cx)
+        };
         let menu = item(IconName::ArrowDownToLine, format!("Reset {head} to here…"))
             .run(menu, {
                 let id = id.clone();
@@ -210,6 +220,105 @@ impl Operations {
         copy(menu, "Copy short id", id.short(7))
     }
 
+    /// Whether HEAD leads to this commit, as far as the graph can tell.
+    fn in_history_of_head(&self, commit: &Oid, cx: &App) -> bool {
+        let repo = self.repo.read(cx);
+        let led_to = || reach::led_to(repo.history()?, repo.head()?, std::slice::from_ref(commit));
+        led_to().is_some_and(|reached| reached[0])
+    }
+
+    /// What changes a commit of HEAD's history, and with it every one made on top.
+    fn rewrite_items(
+        &self,
+        menu: PopupMenu,
+        id: &Oid,
+        busy: Option<String>,
+        cx: &App,
+    ) -> PopupMenu {
+        let repo = self.repo.read(cx);
+        let at_head = repo.head() == Some(id);
+        // A commit and the lines out of it are in every graph that shows it.
+        let parents = repo.history().and_then(|history| {
+            let row = history.layout.row_of(id)?;
+            let lanes = history.layout.rows(row..row + 1).into_iter().next()?;
+            let out = lanes.edges.iter().filter(|e| e.kind == EdgeKind::FromNode);
+            Some(out.count())
+        });
+        let merge = parents
+            .is_some_and(|parents| parents > 1)
+            .then_some("It is a merge");
+        let first = (parents == Some(0)).then_some("It is the first commit");
+        let staged = repo.changes().is_some_and(|changes| changes.staged > 0);
+        let change = |how: Quick| {
+            let id = id.clone();
+            self.does(move |this, window, cx| this.change_commit(id.clone(), how, window, cx))
+        };
+        let menu = item(IconName::Pencil, "Reword…")
+            .unless(busy.clone())
+            .run(menu, change(Quick::Reword));
+        let menu = item(IconName::SquarePen, "Edit its files")
+            .unless(merge)
+            .unless(busy.clone())
+            .run(menu, change(Quick::Edit));
+        let menu = item(IconName::Plus, "Add staged changes to it")
+            .unless(merge)
+            .unless((!staged).then_some("Nothing is staged"))
+            .unless(busy.clone())
+            .run(menu, change(Quick::FixupStaged));
+        let menu = item(IconName::CornerLeftDown, "Squash into parent…")
+            .unless(merge)
+            .unless(first)
+            .unless(busy.clone())
+            .run(menu, change(Quick::SquashIntoParent));
+        let menu = item(IconName::ArrowUp, "Move up")
+            .unless(merge)
+            .unless(at_head.then_some("It is the newest"))
+            .unless(busy.clone())
+            .run(menu, change(Quick::MoveUp));
+        let menu = item(IconName::ArrowDown, "Move down")
+            .unless(merge)
+            .unless(first)
+            .unless(busy.clone())
+            .run(menu, change(Quick::MoveDown));
+        let menu = item(IconName::Trash, "Drop…")
+            .danger()
+            .unless(merge)
+            .unless(busy.clone())
+            .run(menu, change(Quick::Drop));
+        item(IconName::ListOrdered, "Interactive rebase from here…")
+            .unless(busy)
+            .run(menu, {
+                let id = id.clone();
+                self.does(move |this, window, cx| {
+                    this.plan_rebase(RebaseFrom::Commit(id.clone()), window, cx);
+                })
+            })
+    }
+
+    /// Plans HEAD's commits onto this branch, tag or commit.
+    fn rebase_interactively(
+        &self,
+        menu: PopupMenu,
+        onto: &str,
+        named: &str,
+        busy: Option<String>,
+        cx: &App,
+    ) -> PopupMenu {
+        let head = self.repo.read(cx).head_name();
+        let onto = onto.to_owned();
+        item(
+            IconName::ListOrdered,
+            format!("Rebase {head} interactively onto {named}…"),
+        )
+        .unless(busy)
+        .run(
+            menu,
+            self.does(move |this, window, cx| {
+                this.plan_rebase(RebaseFrom::Onto(onto.clone()), window, cx);
+            }),
+        )
+    }
+
     /// What the user can do to a local branch, a remote one or a tag.
     pub fn ref_menu(&self, menu: PopupMenu, name: &RefName, cx: &App) -> PopupMenu {
         let Some(entry) = self.repo.read(cx).find(name) else {
@@ -228,7 +337,11 @@ impl Operations {
         let repo = self.repo.read(cx);
         let name = entry.name.short().to_owned();
         let current = repo.branch() == Some(&name);
-        let on_it = current.then_some("You are on it");
+        let on_it = if current {
+            Some("You are on it")
+        } else {
+            repo.elsewhere(&name).map(|_| "Another worktree has it")
+        };
         let upstream = entry.upstream.as_ref();
         let there = upstream
             .filter(|up| up.target.is_some())
@@ -272,6 +385,17 @@ impl Operations {
                 .separator()
         };
         let menu = self.made_from(menu, entry);
+        let menu = match repo.elsewhere(&name) {
+            None if current => menu,
+            None => item(IconName::FolderTree, "Check out in a new worktree…").run(menu, {
+                let name = name.clone();
+                self.does(move |this, window, cx| this.add_worktree(Some(&name), window, cx))
+            }),
+            Some(worktree) => item(IconName::FolderTree, "Open its worktree").run(menu, {
+                let path = worktree.path.clone();
+                self.does(move |this, window, cx| this.open_in_tab(&path, window, cx))
+            }),
+        };
         let menu = item(IconName::Pencil, "Rename…")
             .key(refs_view::Rename)
             .run(menu, {
@@ -382,21 +506,23 @@ impl Operations {
         // By its full name, since a tag can have the same short one.
         let merged = what.as_str().to_owned();
         let onto = merged.clone();
+        let planned = merged.clone();
         let menu = item(IconName::GitMerge, format!("Merge into {head}…"))
             .unless(busy.clone())
             .run(
                 menu,
                 self.does(move |this, window, cx| this.merge(&merged, window, cx)),
             );
-        item(
+        let menu = item(
             IconName::GitCompareArrows,
             format!("Rebase {head} onto it…"),
         )
-        .unless(busy)
+        .unless(busy.clone())
         .run(
             menu,
             self.does(move |this, window, cx| this.rebase(&onto, window, cx)),
-        )
+        );
+        self.rebase_interactively(menu, &planned, "it", busy, cx)
     }
 
     fn made_from(&self, menu: PopupMenu, entry: &RefEntry) -> PopupMenu {
@@ -645,6 +771,15 @@ impl Operations {
                 self.shown_in_graph(menu, "stashes", graph.stashes, |graph| {
                     graph.stashes = !graph.stashes;
                 })
+            }
+            Section::Worktrees => self.worktrees_menu(menu, cx),
+            Section::Submodules => {
+                let menu = item(IconName::RefreshCw, "Update all…").run(
+                    menu,
+                    self.does(|this, window, cx| this.update_submodules(Vec::new(), window, cx)),
+                );
+                item(IconName::Globe, "Take URLs from .gitmodules again")
+                    .run(menu, self.does(|this, _, _| this.sync_submodules()))
             }
         }
     }

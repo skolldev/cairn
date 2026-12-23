@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use super::paths::{in_the_way, on_disk};
+use super::rebase_plan::{self, Tips};
 use super::{Write, kept};
 use crate::state::Reading;
 use crate::{InProgress, MergeMode, Oid, PullMode, RepoPath, ResetMode, Side, status};
@@ -54,7 +55,12 @@ pub(crate) fn is_dirty(error: &str) -> bool {
 }
 
 pub(super) fn rebase(write: &mut Write, onto: &str) -> Result<(), String> {
-    write.git(["rebase", "--", onto]).map(drop)
+    let tips = Tips::now(write);
+    write.git(["rebase", "--", onto])?;
+    if let Some(tips) = tips {
+        tips.offer_undo(write);
+    }
+    Ok(())
 }
 
 /// `-m 1` picks a merge commit as what it changed from its first parent, which is the diff
@@ -190,9 +196,28 @@ fn stopped_in(write: &Write) -> Result<(InProgress, Reading), String> {
 /// rebased commit's author.
 pub(super) fn go_on(write: &mut Write, message: Option<&str>) -> Result<(), String> {
     let (operation, reading) = stopped_in(write)?;
+    let tips = Tips::of_rebase(&reading.git_dir);
+    go_on_from(write, operation, &reading, message)?;
+    if let Some(tips) = tips {
+        tips.offer_undo(write);
+    }
+    Ok(())
+}
+
+fn go_on_from(
+    write: &mut Write,
+    operation: InProgress,
+    reading: &Reading,
+    message: Option<&str>,
+) -> Result<(), String> {
     let prepared = reading.state.prepared_message.as_deref().unwrap_or("");
     let message =
         message.filter(|message| !message.trim().is_empty() && message.trim() != prepared.trim());
+    let step = match (&operation, message) {
+        (InProgress::Rebase { .. }, None) => rebase_plan::message_of_step(write, &reading.git_dir),
+        _ => None,
+    };
+    let message = message.or(step.as_deref());
     // Without the help text git writes for the user of an editor, which would be committed where
     // `commit.cleanup` keeps comment lines.
     let mut on = vec!["-c", "commit.status=false"];
@@ -237,7 +262,8 @@ pub(super) fn go_on(write: &mut Write, message: Option<&str>) -> Result<(), Stri
             };
             // A rebase runs no `pre-commit` or `commit-msg` hook.
             if amends {
-                commit(write, &["--no-verify", "--amend"], message)?;
+                // A commit that others were melded into can end up without changes.
+                commit(write, &["--no-verify", "--amend", "--allow-empty"], message)?;
             } else if has("MERGE_HEAD") {
                 commit(write, &["--no-verify"], message)?;
             } else if staged()? {
@@ -290,17 +316,30 @@ fn commit(write: &mut Write, options: &[&str], message: &str) -> Result<(), Stri
 }
 
 pub(super) fn skip(write: &mut Write) -> Result<(), String> {
-    match stopped_in(write)?.0 {
+    let (operation, Reading { git_dir, .. }) = stopped_in(write)?;
+    match operation {
         InProgress::Merge => Err("A merge is one step, so there is nothing to skip to.".to_owned()),
         InProgress::Bisect => write.git(["bisect", "skip"]).map(drop),
-        operation => write.git([operation.command(), "--skip"]).map(drop),
+        operation => {
+            let tips = Tips::of_rebase(&git_dir);
+            write.git([operation.command(), "--skip"])?;
+            if let Some(tips) = tips {
+                tips.offer_undo(write);
+            }
+            Ok(())
+        }
     }
 }
 
 pub(super) fn abort(write: &mut Write) -> Result<(), String> {
-    match stopped_in(write)?.0 {
+    let (operation, Reading { git_dir, .. }) = stopped_in(write)?;
+    match operation {
         InProgress::Bisect => write.git(["bisect", "reset"]).map(drop),
-        operation => write.git([operation.command(), "--abort"]).map(drop),
+        operation => {
+            let tips = Tips::of_rebase(&git_dir);
+            write.git([operation.command(), "--abort"])?;
+            tips.map_or(Ok(()), |tips| tips.stage_again(write))
+        }
     }
 }
 

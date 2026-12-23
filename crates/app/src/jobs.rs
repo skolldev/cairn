@@ -12,6 +12,7 @@ pub mod failure;
 pub mod log;
 #[cfg(test)]
 mod tests;
+pub mod undo;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -99,6 +100,10 @@ pub struct Seen {
     started: Option<Instant>,
     /// How long git ran, once it has ended. `None` for a Job stopped before it started.
     pub took: Option<Duration>,
+    /// It took back something: a Job here, or what the terminal did.
+    undoes: bool,
+    /// What it did has been taken back since.
+    taken_back: bool,
 }
 
 pub struct JobsView {
@@ -113,8 +118,9 @@ pub struct JobsView {
     /// The failed Job whose panel is up.
     failure: Option<JobId>,
     /// The Job that ended well with something to offer, over the window for [`NOTICE_SHOWN`]: a
-    /// discard its Undo, and a push the links its remote printed.
-    notice: Option<JobId>,
+    /// deletion or a discard its Undo, and a push the links its remote printed. Branches deleted
+    /// together share one.
+    notice: Vec<JobId>,
     hide_notice: Option<Task<()>>,
     log_open: bool,
 }
@@ -129,7 +135,7 @@ impl JobsView {
             hide_done: None,
             fetch_asked: false,
             failure: None,
-            notice: None,
+            notice: Vec::new(),
             hide_notice: None,
             log_open: false,
         }
@@ -145,6 +151,8 @@ impl JobsView {
             asked: SystemTime::now(),
             started: None,
             took: None,
+            undoes: false,
+            taken_back: false,
         });
         let had_ended = ended(&seen.job.state);
         seen.job = job.clone();
@@ -158,11 +166,14 @@ impl JobsView {
             let took = seen.started.map_or(Duration::ZERO, |at| at.elapsed());
             seen.took = ran.then_some(took);
         }
+        if ends && job.state == JobState::Done(Ok(())) {
+            self.note_undo(&job);
+        }
         match &job.state {
             // Nobody asked for an automatic one, so its failure doesn't interrupt.
             JobState::Done(Err(_)) if !job.automatic => self.failure = Some(id),
             JobState::Done(Ok(())) => {
-                if ends && (job.restore_discarded().is_some() || tells_of_links(&job)) {
+                if ends && (undo::is_offered(&job) || tells_of_links(&job)) {
                     self.show_notice(id, cx);
                 }
                 let settled = self.failure().is_some_and(|failed| settles(&job, failed));
@@ -284,7 +295,10 @@ impl JobsView {
     }
 
     fn show_notice(&mut self, id: JobId, cx: &mut Context<Self>) {
-        self.notice = Some(id);
+        if !self.is_deleted_with_the_last(id) {
+            self.notice.clear();
+        }
+        self.notice.push(id);
         let timer = cx.background_executor().timer(NOTICE_SHOWN);
         self.hide_notice = Some(cx.spawn(async move |this, cx| {
             timer.await;
@@ -293,37 +307,8 @@ impl JobsView {
     }
 
     pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
-        self.notice = None;
+        self.notice.clear();
         cx.notify();
-    }
-
-    /// The Intent that brings back what the Job `id` discarded, unless that has been done.
-    fn undo_of(&self, id: JobId) -> Option<Intent> {
-        let undo = self.jobs.get(&id)?.job.restore_discarded()?;
-        let Intent::Write(write) = &undo else {
-            return None;
-        };
-        // Only a later Job: discarding the same again within a second keeps a copy with the same
-        // id, which an earlier Undo has already named.
-        let undone = self.seen().any(|job| {
-            job.id > id
-                && job.state == JobState::Done(Ok(()))
-                && matches!(&job.kind, JobKind::Write(done) if done == write)
-        });
-        (!undone).then_some(undo)
-    }
-
-    /// The Job whose notice is up, unless its Undo has been done.
-    fn notice(&self) -> Option<&Arc<JobSnapshot>> {
-        let id = self.notice?;
-        let job = &self.jobs.get(&id)?.job;
-        (self.undo_of(id).is_some() || tells_of_links(job)).then_some(job)
-    }
-
-    /// Sends the Intent of an Undo, wherever it was clicked.
-    fn take_undo(&mut self, intent: Intent, cx: &mut Context<Self>) {
-        self.dismiss_notice(cx);
-        cx.emit(SendIntent(intent));
     }
 
     /// The merge tool is open, and no other Local write starts until the user closes it.
@@ -485,6 +470,11 @@ fn write_title(write: &LocalWrite) -> String {
         LocalWrite::DeleteTag(name) => return format!("git tag -d {name}"),
         LocalWrite::Merge { what, .. } => return format!("git merge {what}"),
         LocalWrite::Rebase { onto } => return format!("git rebase {onto}"),
+        LocalWrite::RebasePlan(_) => "rebase --interactive",
+        LocalWrite::FixupStaged { into, .. } => {
+            return format!("git commit --fixup {}", into.short(10));
+        }
+        LocalWrite::UndoRebase(_) => return "Undo rebase".to_owned(),
         LocalWrite::CherryPick(_) => "cherry-pick",
         LocalWrite::Revert(_) => "revert",
         LocalWrite::Reset { to, .. } => return format!("git reset {}", to.short(10)),

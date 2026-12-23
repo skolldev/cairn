@@ -4,8 +4,7 @@
 use std::rc::Rc;
 
 use cairn_repo::{
-    Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite, Oid, PullMode, PushRejection,
-    PushRequest,
+    Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite, PullMode, PushRejection, PushRequest,
 };
 use gpui::{App, IntoElement, RenderOnce, SharedString, Window, prelude::*};
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -24,8 +23,6 @@ pub struct FollowUps {
     /// The newest Jobs that were followed up, since each can publish its end only once but
     /// the window reads every Snapshot.
     ended: Vec<JobId>,
-    /// The branches deleted since the user last asked for it, and where they were.
-    deleted: Vec<(String, Oid)>,
 }
 
 /// Notifications that offer a way on: a new one replaces the last.
@@ -69,6 +66,9 @@ impl Operations {
         if self.repo.read(cx).workdir() != Some(job.workdir.as_path()) {
             return false;
         }
+        if let Some(undo) = job.undo_rebase() {
+            self.offer_undo_rebase(job, undo, window, cx);
+        }
         match ended {
             Some(Ok(())) => {
                 if let Some(then) = then {
@@ -82,6 +82,13 @@ impl Operations {
     }
 
     fn refused(&self, job: &JobSnapshot, error: &str, window: &mut Window, cx: &mut App) -> bool {
+        if let Some(path) = job.dirty_worktree() {
+            if !window.has_active_dialog(cx) {
+                self.force_remove_worktree(path, window, cx);
+            }
+            // Its panel offers it again once the dialog was cancelled.
+            return false;
+        }
         if let Some(branch) = job.unmerged_branch() {
             if !window.has_active_dialog(cx) {
                 self.force_delete_branch(branch, window, cx);
@@ -218,39 +225,41 @@ impl Operations {
         );
     }
 
-    /// A new deletion begins: the branches of the last one can't be brought back from here on.
-    pub(super) fn forget_deleted(&self) {
-        self.follow_ups.borrow_mut().deleted.clear();
-    }
-
-    /// Says a branch was deleted, together with those deleted with it, and offers them back.
-    pub(super) fn offer_undelete(&self, name: &str, at: Oid, window: &mut Window, cx: &mut App) {
-        let deleted = {
-            let mut follow_ups = self.follow_ups.borrow_mut();
-            follow_ups.deleted.push((name.to_owned(), at));
-            follow_ups.deleted.clone()
+    /// Says what a rebase did, and offers the way back.
+    fn offer_undo_rebase(
+        &self,
+        job: &JobSnapshot,
+        undo: Intent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Intent::Write(LocalWrite::UndoRebase(back)) = &undo else {
+            return;
         };
-        let (message, label) = match &deleted[..] {
-            [(name, at)] => (
-                format!("Deleted {name}, which was at {}.", at.short(7)),
-                "Restore branch",
-            ),
-            _ => (
-                format!("Deleted {}.", count(deleted.len(), "branch")),
-                "Restore branches",
-            ),
+        let mut message = self.rebased(job, back);
+        // git says both only where nobody reads it.
+        let emptied = job
+            .output
+            .matches("-- patch contents already upstream")
+            .count();
+        if emptied > 0 {
+            message += &format!(
+                " {} had no changes left and went.",
+                count(emptied, "commit")
+            );
+        }
+        let kept = job.output.contains("Your changes are safe in the stash");
+        if kept {
+            message += " Your uncommitted changes don't fit any more, and are in the newest stash.";
+        }
+        let this = self.clone();
+        let back = offer_button("Undo rebase", false, move |_, _| this.send(undo.clone()));
+        let note = if kept {
+            Notification::warning(message)
+        } else {
+            Notification::success(message)
         };
-        let undo = self.clone();
-        let restore = offer_button(label, false, move |_, _| {
-            for (name, at) in &deleted {
-                undo.write(LocalWrite::CreateBranch {
-                    name: name.clone(),
-                    at: Some(at.to_string()),
-                    switch: false,
-                });
-            }
-        });
-        show(Notification::success(message), [restore], window, cx);
+        show(note.autohide(false), [back], window, cx);
     }
 
     /// A branch is on a remote for the first time: most often a pull request is next.

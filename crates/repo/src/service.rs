@@ -81,15 +81,16 @@ impl RepoService {
             unstaged_slot: Slot::new("unstaged", &interactive),
             untracked_slot: Slot::new("untracked", &interactive),
             untracked_in_slot: Slot::new("untracked_in", &interactive),
-            head_moves_slot: Slot::new("head_moves", &interactive),
-            submodules_slot: Slot::new("submodules", &interactive),
+            // The window keeps both up to date for whenever they are looked at.
+            head_moves_slot: Slot::new("head_moves", &background),
+            submodules_slot: Slot::new("submodules", &background),
             submodule_paths: Arc::default(),
             state_slot: Slot::new("state", &interactive),
             commits_slot: Slot::new("commits", &interactive),
             commit_slot: Slot::new("commit", &interactive),
             diff_slot: Slot::new("diff", &interactive),
+            rebase_slot: Slot::new("rebase", &interactive),
             conflict_slot: Slot::new("conflict", &interactive),
-
             comparison_slot: Slot::new("comparison", &interactive),
             search_slot: Slot::new("search", &background),
             file_history_slot: Slot::new("file_history", &background),
@@ -338,6 +339,10 @@ impl RepoService {
                 let span = tracing::info_span!("intent", kind = "show_diff");
                 self.reads.show_diff(request, &span);
             }
+            Intent::ShowRebase(from) => {
+                let span = tracing::info_span!("intent", kind = "show_rebase");
+                self.reads.show_rebase(from, &span);
+            }
             Intent::ShowUntrackedIn(directories) => {
                 let span = tracing::info_span!("intent", kind = "show_untracked_in");
                 self.reads.show_untracked_in(directories, &span);
@@ -485,6 +490,7 @@ impl RepoService {
             pending.commits.take().map(Snapshot::Commits),
             pending.commit.take().map(Snapshot::Commit),
             pending.diff.take().map(Snapshot::Diff),
+            pending.rebase.take().map(Snapshot::Rebase),
             pending.conflict.take().map(Snapshot::Conflict),
             pending.search.take().map(Snapshot::Search),
             pending.file_history.take().map(Snapshot::FileHistory),

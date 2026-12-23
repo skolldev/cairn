@@ -16,7 +16,7 @@ use gpui::{
     NavigationDirection, ParentElement, Render, Styled, Subscription, WeakEntity, Window, div,
     prelude::*, px,
 };
-use gpui_component::{h_resizable, resizable_panel, v_resizable};
+use gpui_component::{WindowExt as _, h_resizable, resizable_panel, v_resizable};
 
 use crate::actions::{self, Needs};
 use crate::banner;
@@ -31,9 +31,12 @@ use crate::file_history::HistoryView;
 use crate::graph_view::GraphView;
 use crate::jobs::failure::FailurePanel;
 use crate::jobs::log::LogPanel;
+use crate::jobs::undo::TakeBack;
 use crate::jobs::{AskForToken, DeleteAnyway, JobEnded, JobsView, SendIntent, StopJob};
+use crate::lfs_notice;
 use crate::operations::Operations;
 use crate::quit::{self, QuitView, TabId};
+use crate::rebase_view::{AmendHead, RebaseView, Toggled};
 use crate::recent::{RecentView, repo_name};
 use crate::refs_view::{RefsView, ShowCounts, SwitchTo, SwitchToRemote};
 use crate::repo_model::RepoModel;
@@ -43,6 +46,9 @@ use crate::settings_view::accounts::{self, ShownTokens};
 use crate::tabs::Tabs;
 use crate::theme::ActivePalette;
 use crate::welcome;
+
+/// How many of HEAD's moves Recent actions lists.
+const HEAD_MOVES: usize = 200;
 
 fn minutes(count: u32) -> Duration {
     Duration::from_secs(u64::from(count) * 60)
@@ -81,6 +87,7 @@ pub struct Workspace {
     pub commit_panel: Entity<CommitPanel>,
     pub details: Entity<DetailsPanel>,
     pub diff: Entity<DiffView>,
+    pub rebase: Entity<RebaseView>,
     pub history: Entity<HistoryView>,
     pub blame: Entity<BlameView>,
     pub compare: Entity<CompareView>,
@@ -104,6 +111,8 @@ pub struct Workspace {
     graph_shown: GraphOptions,
     /// The tab is the one on screen.
     active: bool,
+    /// What the first look at the repository doesn't need has been asked for.
+    asked_for_the_rest: bool,
     /// How often the service was last asked to fetch by itself, in minutes.
     fetched_every: Option<u32>,
     /// Holds focus when nothing inside the window does, so that the window's shortcuts
@@ -137,13 +146,22 @@ impl Workspace {
         quit.update(cx, |quit, _| quit.add(host.tab, service.clone()));
         let repo = cx.new(|_| RepoModel::default());
         let selection = cx.new(|_| Selection::new(service.clone()));
-        let operations = Operations::new(service.clone(), repo.clone(), selection.clone());
+        let operations = Operations::new(
+            service.clone(),
+            repo.clone(),
+            selection.clone(),
+            host.tabs.clone(),
+        );
         let refs = cx.new(|cx| RefsView::new(operations.clone(), selection.clone(), window, cx));
         let graph = cx.new(|cx| GraphView::new(operations.clone(), selection.clone(), window, cx));
         let commit_panel =
             cx.new(|cx| CommitPanel::new(operations.clone(), selection.clone(), window, cx));
         let details = cx.new(|cx| DetailsPanel::new(operations.clone(), selection.clone(), cx));
         let diff = cx.new(|cx| DiffView::new(operations.clone(), selection.clone(), window, cx));
+        let rebase = cx.new(|cx| {
+            let (operations, selection) = (operations.clone(), selection.clone());
+            RebaseView::new(operations, selection, details.clone(), cx)
+        });
         let history = cx.new(|cx| {
             let (operations, selection) = (operations.clone(), selection.clone());
             HistoryView::new(operations, selection, diff.clone(), window, cx)
@@ -166,14 +184,20 @@ impl Workspace {
         let failure = cx.new(|cx| FailurePanel::new(jobs.clone(), cx));
         let log = cx.new(|cx| LogPanel::new(jobs.clone(), cx));
         let subscriptions = vec![
-            cx.subscribe(&refs, |workspace, _, SwitchTo(branch), _| {
-                workspace.service.send(Intent::Switch(branch.clone()));
-            }),
-            cx.subscribe(&refs, |workspace, _, SwitchToRemote(remote), _| {
-                workspace
-                    .service
-                    .send(Intent::SwitchToRemote(remote.clone()));
-            }),
+            cx.subscribe_in(
+                &refs,
+                window,
+                |workspace, _, SwitchTo(branch), window, cx| {
+                    workspace.operations.switch(branch, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &refs,
+                window,
+                |workspace, _, SwitchToRemote(remote), window, cx| {
+                    workspace.operations.switch_to_remote(remote, window, cx);
+                },
+            ),
             cx.subscribe(&refs, |workspace, _, ShowCounts(branches), cx| {
                 workspace.visible = branches.clone();
                 workspace.show_counts(cx);
@@ -209,7 +233,9 @@ impl Workspace {
             cx.observe(&jobs, |_, _, cx| cx.notify()),
             cx.observe(&quit, |_, _, cx| cx.notify()),
             cx.observe(&recent, |_, _, cx| cx.notify()),
-            cx.observe(&repo, |workspace, _, cx| {
+            cx.observe_in(&repo, window, |workspace, _, window, cx| {
+                workspace.ask_for_the_rest(cx);
+                workspace.tell_of_lfs(window, cx);
                 workspace.show_counts(cx);
                 workspace.look_at_failure(cx);
                 cx.notify();
@@ -218,6 +244,28 @@ impl Workspace {
                 workspace.settle_focus(window, cx);
                 cx.notify();
             }),
+            cx.subscribe_in(
+                &rebase,
+                window,
+                |workspace, rebase, _: &Toggled, window, cx| {
+                    // Its list isn't drawn any more, so the keys it had would reach nothing.
+                    if !rebase.read(cx).is_open() {
+                        window.focus(&workspace.focus, cx);
+                    }
+                    workspace.settle_focus(window, cx);
+                    cx.notify();
+                },
+            ),
+            cx.subscribe_in(
+                &rebase,
+                window,
+                |workspace, _, _: &AmendHead, window, cx| {
+                    workspace
+                        .commit_panel
+                        .update(cx, |panel, cx| panel.amend(cx));
+                    window.dispatch_action(Box::new(actions::FocusCommitMessage), cx);
+                },
+            ),
             cx.observe(&conflict, |_, _, cx| cx.notify()),
             cx.observe_in(&graph, window, |workspace, _, window, cx| {
                 workspace.settle_focus(window, cx);
@@ -249,6 +297,7 @@ impl Workspace {
                     graph: graph.clone(),
                     details: details.clone(),
                     diff: diff.clone(),
+                    rebase: rebase.clone(),
                     history: history.clone(),
                     blame: blame.clone(),
                     compare: compare.clone(),
@@ -282,6 +331,7 @@ impl Workspace {
             commit_panel,
             details,
             diff,
+            rebase,
             history,
             blame,
             compare,
@@ -299,6 +349,7 @@ impl Workspace {
             counted: Vec::new(),
             graph_shown,
             active: true,
+            asked_for_the_rest: false,
             fetched_every,
             focus: cx.focus_handle(),
             _bridge: bridge,
@@ -317,6 +368,7 @@ impl Workspace {
         self.open_failure = None;
         self.visible.clear();
         self.counted.clear();
+        self.asked_for_the_rest = false;
         self.graph_shown.only.clear();
         if self.active {
             Settings::update(cx, |settings| settings.graph.only.clear());
@@ -331,6 +383,7 @@ impl Workspace {
         self.selection
             .update(cx, |selection, cx| selection.opening(cx));
         self.graph.update(cx, |graph, cx| graph.opening(cx));
+        self.rebase.update(cx, |rebase, cx| rebase.opening(cx));
         self.history.update(cx, |history, _| history.opening());
         self.blame.update(cx, |blame, cx| blame.opening(cx));
         self.service.send(Intent::Open(path));
@@ -360,6 +413,11 @@ impl Workspace {
             Settings::update(cx, |settings| settings.graph.only = only);
             self.service.send(Intent::Recheck);
         }
+    }
+
+    /// What has the focus when nothing in the tab does.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
     }
 
     /// Takes the focus, unless something in the tab has it, and passes it on to the graph.
@@ -579,6 +637,26 @@ impl Workspace {
                 .in_progress()
                 .is_none()
                 .then_some("Nothing is in progress"),
+            Needs::Undo => self
+                .jobs
+                .read(cx)
+                .next_undo(cx)
+                .is_none()
+                .then_some("There is nothing to undo"),
+            Needs::Redo => self
+                .jobs
+                .read(cx)
+                .next_redo(cx)
+                .is_none()
+                .then_some("There is nothing to do again"),
+            Needs::Worktrees => repo
+                .worktrees()
+                .is_empty()
+                .then_some("There is only this worktree"),
+            Needs::Submodules => repo
+                .submodules()
+                .is_empty()
+                .then_some("There are no submodules"),
         }
     }
 
@@ -616,6 +694,52 @@ impl Workspace {
     pub fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.allows(Needs::Repository, cx) {
             self.operations.stash(window, cx);
+        }
+    }
+
+    /// Reads what no panel needs for its first picture: what HEAD did lately, for Undo, and the
+    /// submodules. Both take git processes, so they come after everything that is waited for.
+    fn ask_for_the_rest(&mut self, cx: &mut Context<Self>) {
+        let repo = self.repo.read(cx);
+        let shown = repo.refs().is_some() && repo.state().is_some() && repo.changes().is_some();
+        if shown && !self.asked_for_the_rest {
+            self.asked_for_the_rest = true;
+            self.service.send(Intent::ShowHeadMoves(HEAD_MOVES));
+            self.service.send(Intent::ShowSubmodules(true));
+        }
+    }
+
+    /// Says once, for each repository, that its large files need a program that isn't there.
+    fn tell_of_lfs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let repo = self.repo.read(cx);
+        let lfs = repo.state().and_then(|state| state.lfs);
+        if let (Some(lfs), Some(workdir)) = (lfs, repo.workdir()) {
+            lfs_notice::tell(lfs, workdir.to_owned(), window, cx);
+        }
+    }
+
+    /// Asks, and takes back what was done last.
+    pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.jobs.read(cx).next_undo(cx);
+        self.take_back(next, window, cx);
+    }
+
+    pub fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.jobs.read(cx).next_redo(cx);
+        self.take_back(next, window, cx);
+    }
+
+    fn take_back(&mut self, next: Option<TakeBack>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = next
+            && !window.has_active_dialog(cx)
+        {
+            self.operations.take_back(next, window, cx);
+        }
+    }
+
+    pub fn add_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.allows(Needs::Repository, cx) {
+            self.operations.add_worktree(None, window, cx);
         }
     }
 
@@ -691,7 +815,15 @@ impl Workspace {
     /// diff is in the graph's place: keys sent to an element that isn't drawn reach nothing.
     fn settle_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let graph = self.graph.focus_handle(cx);
-        let shows_graph = self.has_repo() && self.selection.read(cx).shows_graph();
+        let middle = self.has_repo() && self.selection.read(cx).shows_graph();
+        let plans = self.rebase.read(cx).is_open();
+        let shows_graph = middle && !plans;
+        let plan = self.rebase.focus_handle(cx);
+        if plans && middle && self.focus.is_focused(window) {
+            window.focus(&plan, cx);
+        } else if plans && !middle && plan.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         if shows_graph && self.focus.is_focused(window) {
             window.focus(&graph, cx);
         } else if !shows_graph && graph.contains_focused(window, cx) {
@@ -785,7 +917,17 @@ impl Workspace {
                     .size_range(px(240.)..px(800.))
                     .child(right),
             );
-        let area = self.area(panels.into_any_element());
+        // A plan has the graph's place, and the panels beside it too: a file, a blame or a
+        // conflict opens over it as over the graph.
+        let plans = self.rebase.read(cx).is_open()
+            && self.selection.read(cx).shows_graph()
+            && !self.conflict.read(cx).is_open();
+        let main = if plans {
+            self.rebase.clone().into_any_element()
+        } else {
+            panels.into_any_element()
+        };
+        let area = self.area(main);
         let log_open = self.jobs.read(cx).log_open();
         // Always the same split, so that opening the log leaves the panels' widths alone.
         div()
@@ -861,12 +1003,48 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::CreateBranch, window, cx| {
                 this.create_branch(window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &actions::InteractiveRebase, window, cx| {
+                    if this.has_repo() {
+                        this.rebase
+                            .update(cx, |rebase, cx| rebase.begin(window, cx));
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &actions::StashChanges, window, cx| {
                 this.stash(window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &actions::PopStash, window, cx| this.pop_stash(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &actions::UndoLast, window, cx| {
+                this.undo(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::RedoLast, window, cx| {
+                this.redo(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::AddWorktree, window, cx| {
+                this.add_worktree(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::PruneWorktrees, window, cx| {
+                    if this.allows(Needs::Worktrees, cx) {
+                        this.operations.prune_worktrees(window, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::UpdateSubmodules, window, cx| {
+                    if this.allows(Needs::Submodules, cx) {
+                        this.operations.update_submodules(Vec::new(), window, cx);
+                    }
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::SyncSubmodules, _, cx| {
+                if this.allows(Needs::Submodules, cx) {
+                    this.operations.sync_submodules();
+                }
+            }))
             .on_action(cx.listener(|this, _: &actions::ContinueOperation, _, cx| {
                 banner::go_on(this, cx);
             }))
