@@ -395,6 +395,13 @@ impl Operations {
         reach::only_from(self.repo.read(cx).history()?, &branch.target, &others)
     }
 
+    /// How many commits lead to this one that no branch or tag has. `None` when the graph can't
+    /// tell, as when it doesn't show it.
+    pub(super) fn only_at(&self, commit: &Oid, cx: &App) -> Option<usize> {
+        let others = self.commits_of_refs(&[], cx)?;
+        reach::only_from(self.repo.read(cx).history()?, commit, &others)
+    }
+
     /// How many commits these two branches have that nothing else has, for when both go.
     pub(super) fn only_on_both(&self, one: &RefEntry, two: &RefEntry, cx: &App) -> Option<usize> {
         let mut others = self.commits_of_refs(&[&one.name, &two.name], cx)?;

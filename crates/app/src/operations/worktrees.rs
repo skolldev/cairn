@@ -9,7 +9,7 @@ use gpui_component::menu::PopupMenu;
 
 use super::dialogs::{Answers, Form, Verdict};
 use super::menus::{copy, item};
-use super::{Operations, command, names};
+use super::{Operations, command, count, names};
 use crate::icons::IconName;
 use crate::recent::repo_name;
 use crate::refs_view;
@@ -320,26 +320,51 @@ impl Operations {
         };
         let shown = worktree.path.display().to_string();
         let kept = match &worktree.branch {
-            Some(branch) => format!("The branch {} and its commits stay.", branch.short()),
-            None => "Its commits stay, though no branch may have them.".to_owned(),
+            Some(branch) => format!("The branch {} and its commits stay. ", branch.short()),
+            None => String::new(),
         };
+        let lost = self.lost_with_head_of(worktree, cx);
         let command = command::write(&write);
         let this = self.clone();
         Form::new(format!("Remove the worktree {name}"))
             .check(move |_, _| {
-                Verdict::ready("Remove worktree")
+                let verdict = Verdict::ready("Remove worktree")
                     .danger()
                     .refusal(open.then_some("It is open in a tab. Close that first."))
                     .list([shown.clone()])
-                    .lose("The folder is deleted, with the files in it that git ignores.")
+                    .lose("The folder is deleted, with the files in it that git ignores.");
+                let verdict = match &lost {
+                    Some(lost) => verdict.lose(lost.clone()),
+                    None => verdict,
+                };
+                verdict
                     .note(format!(
-                        "{kept} Where it has uncommitted changes, git refuses and Cairn asks again."
+                        "{kept}Where it has uncommitted changes, git refuses and Cairn asks again."
                     ))
                     .command(command.clone())
             })
             .open(&self.repo, window, cx, move |_, _, _| {
                 this.write(write.clone());
             });
+    }
+
+    /// What goes with a worktree whose HEAD is on no branch: nothing else remembers where that was.
+    fn lost_with_head_of(&self, worktree: &Worktree, cx: &App) -> Option<String> {
+        let head = worktree
+            .head
+            .as_ref()
+            .filter(|_| worktree.branch.is_none())?;
+        let there = format!("HEAD there is at {}, on no branch.", head.short(10));
+        match self.only_at(head, cx) {
+            Some(0) => None,
+            Some(n) => Some(format!(
+                "{there} {} that no branch or tag has will be lost.",
+                count(n, "commit")
+            )),
+            None => Some(format!(
+                "{there} If no branch or tag has its commits, they will be lost."
+            )),
+        }
     }
 
     /// git wouldn't remove it, because that would lose work.
@@ -423,13 +448,20 @@ impl Operations {
             self.tell("The folder of every worktree is there.", window, cx);
             return;
         }
+        let lost: Vec<String> = worktrees
+            .iter()
+            .filter(|worktree| worktree.prunable.is_some())
+            .filter_map(|worktree| self.lost_with_head_of(worktree, cx))
+            .collect();
         let this = self.clone();
         Form::new("Forget the worktrees whose folder is gone")
             .check(move |_, _| {
-                Verdict::ready("Forget them")
+                let verdict = Verdict::ready("Forget them")
                     .list(gone.clone())
-                    .note("Their branches and commits stay.")
-                    .command(command::write(&LocalWrite::PruneWorktrees))
+                    .note("Their branches stay, with every commit on them.")
+                    .command(command::write(&LocalWrite::PruneWorktrees));
+                let lost = lost.iter().cloned();
+                lost.fold(verdict, |verdict, lost| verdict.danger().lose(lost))
             })
             .open(&self.repo, window, cx, move |_, _, _| {
                 this.write(LocalWrite::PruneWorktrees);

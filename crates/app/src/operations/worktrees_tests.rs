@@ -252,3 +252,23 @@ fn a_url_that_hides_a_sign_in_says_a_new_one_replaces_it(cx: &mut TestAppContext
     app.operate(|operations, window, cx| operations.edit_remote_url("plain", window, cx));
     assert!(app.shown("dialog:submit") && !app.shown(warning));
 }
+
+#[gpui::test]
+fn commits_that_only_a_detached_worktree_leads_to_are_said_to_go(cx: &mut TestAppContext) {
+    let f = fixture();
+    let at = f.dir.path().join("detached");
+    let there = at.to_str().unwrap();
+    git(&f.repo, &["worktree", "add", "--quiet", "--detach", there]);
+    let args = ["commit", "--quiet", "--allow-empty", "-m", "on no branch"];
+    git(&at, &args);
+    let head = git(&at, &["rev-parse", "HEAD"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.wait_for("sidebar:section:Worktrees");
+    app.remove("detached");
+    // Seen red: "Its commits stay, though no branch may have them."
+    assert!(app.shown(&format!(
+        "dialog:note:HEAD there is at {}, on no branch. If no branch or tag has its commits, \
+             they will be lost.",
+        &head[..10]
+    )));
+}
