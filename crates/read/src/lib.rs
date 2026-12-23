@@ -14,6 +14,7 @@
 //! CLI (#13), so an index-vs-worktree pass here would only repeat their work.
 
 mod commits;
+mod content;
 mod excludes;
 mod history;
 mod index;
@@ -212,5 +213,13 @@ impl Repo {
         on_hit: impl FnMut(usize, &[u8]) -> ControlFlow<()>,
     ) -> Result<(), ReadError> {
         commits::search(self, ids, query, interrupt, on_hit)
+    }
+}
+
+impl Repo {
+    /// `content`, a file's bytes in the working tree at `path`, as `git add` would store them:
+    /// with line endings converted and clean filters run, as config and `.gitattributes` say.
+    pub fn as_stored(&self, path: &RepoPath, content: &[u8]) -> Result<Vec<u8>, ReadError> {
+        content::as_stored(&self.0.to_thread_local(), path, content)
     }
 }

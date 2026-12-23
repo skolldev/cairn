@@ -13,7 +13,6 @@ cairn-write.workspace = true
 cairn-graph.workspace = true
 cairn-diff.workspace = true
 notify.workspace = true
-redb.workspace = true
 tracing.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

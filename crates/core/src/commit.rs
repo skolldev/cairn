@@ -28,7 +28,7 @@ pub struct CommitSummary {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitDetails {
     pub summary: CommitSummary,
-    /// The whole message, as `git log --format=%B` prints it.
+    /// The whole message, as `git log --format=%B` prints it, without the line break at its end.
     pub message: String,
     /// The files it changed against its first parent, or against nothing for a root commit,
     /// with renames detected. Sorted by path.
