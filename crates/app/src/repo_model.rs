@@ -256,12 +256,6 @@ impl RepoModel {
         self.changes().map_or(0, |changes| changes.conflicted)
     }
 
-    /// Whether anything tracked differs from HEAD.
-    pub fn has_changes(&self) -> bool {
-        self.changes()
-            .is_some_and(|c| c.staged + c.unstaged + c.conflicted > 0)
-    }
-
     /// The tracked files with uncommitted changes, staged or not. `None` until they were read.
     pub fn uncommitted(&self) -> Option<Vec<&RepoPath>> {
         let staged = self.staged.as_ref()?.result.as_ref().ok()?;

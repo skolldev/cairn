@@ -125,7 +125,13 @@ pub fn in_progress(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option
                     .label("Skip")
                     .disabled(busy)
                     .tooltip_with_action("Leave this commit out", &SkipStep, None)
-                    .on_click(cx.listener(|this, _, _, cx| self::skip(this, cx)))
+                    .on_click(cx.listener(|this, click: &gpui::ClickEvent, _, cx| {
+                        // git can be at the next commit by the second click of two, and that one
+                        // would be left out too.
+                        if click.click_count() < 2 {
+                            self::skip(this, cx);
+                        }
+                    }))
             }))
             .child(
                 Button::new("abort")
@@ -173,7 +179,9 @@ pub fn abort(workspace: &Workspace, window: &mut Window, cx: &mut Context<Worksp
     let past_steps = matches!(operation, InProgress::Rebase { step, .. } if *step > 1);
     let bisecting = *operation == InProgress::Bisect;
     let operations = workspace.operations.clone();
-    if bisecting || (!repo.has_changes() && !past_steps) {
+    // Not while the changes are still being read, or couldn't be.
+    let nothing_to_lose = repo.uncommitted().is_some_and(|files| files.is_empty());
+    if bisecting || (nothing_to_lose && !past_steps) {
         operations.write(LocalWrite::Abort);
         return;
     }
