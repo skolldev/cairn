@@ -8,7 +8,7 @@ mod integrate;
 mod kept;
 mod paths;
 mod remotes;
-mod stash;
+pub(crate) mod stash;
 mod tags;
 
 use std::path::Path;
