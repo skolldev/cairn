@@ -42,17 +42,18 @@ impl Operations {
         follow_ups.waiting.push((kind, Box::new(then)));
     }
 
-    /// Every Job Snapshot passes through here.
-    pub fn job_changed(&self, job: &JobSnapshot, window: &mut Window, cx: &mut App) {
+    /// Every Job Snapshot passes through here. Returns whether this tells the user of the
+    /// failure it ended in, so that nothing else has to.
+    pub fn job_changed(&self, job: &JobSnapshot, window: &mut Window, cx: &mut App) -> bool {
         let ended = match &job.state {
-            JobState::Queued | JobState::Running => return,
+            JobState::Queued | JobState::Running => return false,
             JobState::Done(result) => Some(result),
             JobState::Stopped => None,
         };
         let then = {
             let mut follow_ups = self.follow_ups.borrow_mut();
             if follow_ups.ended.contains(&job.id) {
-                return;
+                return false;
             }
             follow_ups.ended.push(job.id);
             if follow_ups.ended.len() > 64 {
@@ -66,91 +67,113 @@ impl Operations {
         };
         // Another repository can be open by now, and none of this is about that one.
         if self.repo.read(cx).workdir() != Some(job.workdir.as_path()) {
-            return;
+            return false;
         }
         match ended {
             Some(Ok(())) => {
                 if let Some(then) = then {
                     then(self, window, cx);
                 }
+                false
             }
             Some(Err(error)) => self.refused(job, error, window, cx),
-            None => {}
+            None => false,
         }
     }
 
-    fn refused(&self, job: &JobSnapshot, error: &str, window: &mut Window, cx: &mut App) {
+    fn refused(&self, job: &JobSnapshot, error: &str, window: &mut Window, cx: &mut App) -> bool {
         if let Some(branch) = job.unmerged_branch() {
             if !window.has_active_dialog(cx) {
                 self.force_delete_branch(branch, window, cx);
             }
-            return;
+            // Its panel offers the deletion again once the dialog was cancelled.
+            return false;
         }
         match &job.kind {
             JobKind::Push(push) => match job.push_rejected() {
-                Some(PushRejection::Behind) => self.push_rejected(push, window, cx),
+                Some(PushRejection::Behind) => self.push_rejected(push, error, window, cx),
                 Some(PushRejection::StaleLease) => self.lease_is_stale(push, window, cx),
-                _ => {}
+                _ => false,
             },
             JobKind::Write(LocalWrite::IntegrateUpstream(PullMode::FastForwardOnly))
                 if diverged(error) =>
             {
                 self.pull_diverged(window, cx);
+                true
             }
-            _ => {}
+            // The strip over the panels says it, and the files wait beside it. A stash has no
+            // strip, and git says that it was kept.
+            JobKind::Write(LocalWrite::StashApply { .. }) => false,
+            _ => job.stopped_in_conflicts(),
         }
     }
 
     /// The remote has commits the branch doesn't: take them in, or replace them.
-    fn push_rejected(&self, push: &PushRequest, window: &mut Window, cx: &mut App) {
+    fn push_rejected(
+        &self,
+        push: &PushRequest,
+        error: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         let repo = self.repo.read(cx);
         let Some(current) = repo.branch().map(str::to_owned) else {
-            return;
+            return false;
         };
         let branch = match push {
             PushRequest::Configured => current.clone(),
             PushRequest::Branch { branch, .. } | PushRequest::Overwrite { branch, .. } => {
                 branch.clone()
             }
-            _ => return,
+            _ => return false,
         };
         let there = self.push_target(&branch, push, cx);
         let Some((remote, to)) = there else {
-            return;
+            return false;
         };
         let title = format!("{remote}/{to} has commits {branch} doesn't");
-        let pull = self.clone();
+        // git says `fetch first` of commits nobody here has seen, which somebody else must have
+        // pushed. Those it knows were most often replaced by an amend or a rebase.
+        let new = error.contains("(fetch first)");
+        let message = if new {
+            "Somebody pushed since you last fetched. Pull their commits in, then push again."
+        } else {
+            "If you amended or rebased commits you had pushed, replace them. If not, pull them in, \
+             then push again."
+        };
+        // A fast-forward can't join the two, so that isn't offered.
+        let pull = |mode| {
+            let this = self.clone();
+            move |window: &mut Window, cx: &mut App| this.pull_as(mode, window, cx)
+        };
         let force = self.clone();
         // Only the branch that is checked out can be pulled.
         let pulls = branch == current && repo.local(&branch).is_some_and(|b| b.upstream.is_some());
         let force_branch = branch.clone();
-        self.offer(
-            title,
-            "The push was rejected. Pull them in first, or replace them with yours.",
-            pulls
-                .then(|| offer_button("Pull", true, move |window, cx| pull.pull(window, cx)))
-                .into_iter()
-                .chain([offer_button(
-                    "Force with lease…",
-                    false,
-                    move |window, cx| {
-                        force.force_push(&force_branch, &remote, &to, window, cx);
-                    },
-                )]),
-            window,
-            cx,
-        );
+        let pulls = pulls.then(|| {
+            [
+                offer_button("Pull and rebase", new, pull(PullMode::Rebase)),
+                offer_button("Pull and merge", false, pull(PullMode::Merge)),
+            ]
+        });
+        let force = offer_button("Force with lease…", false, move |window, cx| {
+            force.force_push(&force_branch, &remote, &to, window, cx);
+        });
+        let mut offers: Vec<Offer> = pulls.into_iter().flatten().collect();
+        offers.insert(if new { offers.len() } else { 0 }, force);
+        self.offer(title, message, offers, window, cx);
+        true
     }
 
     /// The remote's branch isn't where the user saw it, so what they agreed to lose isn't all
     /// that would be lost. They have to see it first.
-    fn lease_is_stale(&self, push: &PushRequest, window: &mut Window, cx: &mut App) {
+    fn lease_is_stale(&self, push: &PushRequest, window: &mut Window, cx: &mut App) -> bool {
         let there = match push {
             PushRequest::Branch { remote, to, .. } | PushRequest::Overwrite { remote, to, .. } => {
                 format!("{remote}/{to}")
             }
             PushRequest::DeleteBranch { remote, branch } => format!("{remote}/{branch}"),
-            _ => return,
+            _ => return false,
         };
         let this = self.clone();
         self.offer(
@@ -162,6 +185,7 @@ impl Operations {
             window,
             cx,
         );
+        true
     }
 
     /// Both sides have commits the other doesn't, which a fast-forward can't join.
@@ -269,6 +293,7 @@ fn show(
     let offers: Vec<Offer> = offers.into_iter().collect();
     let note = note.id::<WayOn>().content(move |_, _, _| {
         h_flex()
+            .flex_wrap()
             .pt_2()
             .gap_2()
             .children(offers.clone())

@@ -24,6 +24,7 @@ pub(crate) fn stash(
             workdir,
             gate,
             output,
+            autostash: false,
         };
         refuse_to_lose_untracked(&write, &[])?;
     }

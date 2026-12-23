@@ -48,8 +48,12 @@ pub fn open(
             url.focus_handle(cx).focus(window, cx);
         }
         dialog
-            .title("Clone repository")
+            .title(div().text_size(px(15.)).child("Clone repository"))
             .w(px(520.))
+            .margin_top(px(96.))
+            .close_button(false)
+            .bg(cx.palette().raised)
+            .text_size(px(13.))
             .child(form.clone())
     });
 }

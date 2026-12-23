@@ -415,6 +415,7 @@ fn looking_at_a_repository_runs_no_program_that_git_status_would_not() {
             from: None,
             context: 3,
             ignore_whitespace: false,
+            unlimited: false,
         };
         harness.service.send(Intent::ShowDiff(Some(asked.clone())));
         harness.drain_until(|s| match s {

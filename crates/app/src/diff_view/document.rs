@@ -228,6 +228,29 @@ impl Document {
         document
     }
 
+    /// A whole file: its lines are one hunk without a heading, and none of them is a change.
+    pub fn of_file(
+        diff: Arc<FileDiff>,
+        options: Options,
+        rows: Vec<Row>,
+        columns: Vec<u32>,
+    ) -> Self {
+        Self {
+            diff,
+            options,
+            parts: Vec::new(),
+            changes: Vec::new(),
+            below: None,
+            added: 0,
+            removed: 0,
+            columns: columns.iter().max().map_or(0, |columns| *columns as usize),
+            last_number: rows.len() as u32,
+            rows,
+            line_columns: vec![columns],
+            endings: HashMap::new(),
+        }
+    }
+
     pub fn text(&self) -> &TextDiff {
         text_of(&self.diff)
     }

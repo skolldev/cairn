@@ -287,3 +287,59 @@ fn the_refs_one_tab_shows_alone_are_nothing_to_the_others_or_the_next_launch(
     app.press_in_window("ctrl-tab");
     assert_eq!(shown(&mut app), only, "A forgot what it showed");
 }
+
+#[gpui::test]
+fn a_closed_tab_lets_go_of_its_repository(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open(cx, Some(&f.a));
+    app.shows("in-a");
+    app.open_in_window(&f.b);
+    app.shows("in-b");
+    let service = app.workspace.read_with(app.cx, |workspace, _| {
+        std::sync::Arc::downgrade(&workspace.service)
+    });
+    app.press_in_window(if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-w"
+    });
+    app.shows("in-a");
+    // Its threads and its watcher end with it.
+    app.until("the closed tab's Repo service has ended", |_| {
+        service.strong_count() == 0
+    });
+}
+
+#[gpui::test]
+fn a_repository_whose_folder_goes_away_says_so_and_opens_again_once_it_is_back(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_commit(dir.path(), "one");
+    let away = dir.path().join("moved");
+    let mut app = open(cx, Some(&repo));
+    app.until("it has opened", |app| {
+        app.draw();
+        app.shown("sidebar:refs/heads/main")
+    });
+
+    // Windows keeps a folder that is being watched from moving for a moment.
+    app.until("its folder moves", |_| {
+        std::fs::rename(&repo, &away).is_ok()
+    });
+    let look = |app: &mut App| {
+        app.cx.deactivate_window();
+        app.cx.update(|window, _| window.activate_window());
+        app.draw();
+    };
+    app.until("the window says that it is gone", |app| {
+        look(app);
+        app.shown("open-failed:Missing")
+    });
+
+    std::fs::rename(&away, &repo).unwrap();
+    app.until("it is open again", |app| {
+        look(app);
+        app.shown("sidebar:refs/heads/main")
+    });
+}

@@ -536,7 +536,8 @@ impl Operations {
         let mut form = Form::new("Create tag")
             .about(format!("On commit {}.", commit.short(7)))
             .text("name", "Name", "", "v1.0.0")
-            .text("message", "Message (optional)", "", "");
+            .text("message", "Message (optional)", "", "")
+            .several_lines();
         if let Some(remote) = &remote {
             form = form.toggle("push", format!("Push it to {remote}"), false);
         }

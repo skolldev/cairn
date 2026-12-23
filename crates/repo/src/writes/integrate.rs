@@ -40,6 +40,19 @@ fn short_name(write: &Write, what: &str) -> String {
         .unwrap_or_else(|| what.to_owned())
 }
 
+/// git's refusals to rebase or merge over local changes, as it writes them under the runner's
+/// `LC_ALL=C`. An untracked file in the way isn't among them: a stash leaves those alone.
+const DIRTY: [&str; 4] = [
+    "error: cannot rebase: You have unstaged changes.",
+    "error: cannot rebase: Your index contains uncommitted changes.",
+    "error: Your local changes to the following files would be overwritten by merge:",
+    "error: Your local changes to the following files would be overwritten by checkout:",
+];
+
+pub(crate) fn is_dirty(error: &str) -> bool {
+    error.lines().any(|line| DIRTY.contains(&line))
+}
+
 pub(super) fn rebase(write: &mut Write, onto: &str) -> Result<(), String> {
     write.git(["rebase", "--", onto]).map(drop)
 }

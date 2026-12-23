@@ -30,7 +30,7 @@ impl Undoable {
     pub(crate) fn of(write: &LocalWrite) -> Option<Self> {
         use MoveBack::*;
         use Operation::*;
-        Some(match write {
+        Some(match write.plain() {
             LocalWrite::Commit(request) if request.amend => Self::Head(Amend, KeepAll),
             LocalWrite::Commit(_) | LocalWrite::Continue { .. } | LocalWrite::Skip => Self::Going,
             LocalWrite::Merge { .. } => Self::Head(Merge, KeepChanges),

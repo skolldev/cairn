@@ -4,8 +4,10 @@
 
 mod command;
 mod dialogs;
+mod files;
 mod follow_up;
 mod history;
+mod identity;
 mod menus;
 mod names;
 mod refs;
@@ -26,6 +28,7 @@ use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
 
 use crate::repo_model::RepoModel;
+use crate::selection::Selection;
 use follow_up::FollowUps;
 
 /// Cheap to clone: each panel holds its own.
@@ -33,14 +36,20 @@ use follow_up::FollowUps;
 pub struct Operations {
     service: Arc<RepoService>,
     repo: Entity<RepoModel>,
+    selection: Entity<Selection>,
     follow_ups: Rc<RefCell<FollowUps>>,
 }
 
 impl Operations {
-    pub fn new(service: Arc<RepoService>, repo: Entity<RepoModel>) -> Self {
+    pub fn new(
+        service: Arc<RepoService>,
+        repo: Entity<RepoModel>,
+        selection: Entity<Selection>,
+    ) -> Self {
         Self {
             service,
             repo,
+            selection,
             follow_ups: Rc::default(),
         }
     }

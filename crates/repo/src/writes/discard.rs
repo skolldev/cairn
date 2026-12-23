@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use super::index::{Entry, SUBMODULE};
 use super::paths::{above, in_the_way, on_disk};
 use super::{Write, kept};
-use crate::RepoPath;
+use crate::{Oid, RepoPath};
 
 const NESTED: &str = "a git repository of its own";
 const CHANGED_SUBMODULE: &str = "a submodule, whose changes belong to its own repository";
@@ -138,6 +138,25 @@ pub(super) fn discard(write: &mut Write, paths: &[RepoPath]) -> Result<(), Strin
         said += &format!("  {}: {why}\n", String::from_utf8_lossy(&path));
     }
     Err(said)
+}
+
+/// Writes `path` as it was in the commit `from`, after keeping what is there now.
+pub(super) fn restore_from(write: &mut Write, path: &RepoPath, from: &Oid) -> Result<(), String> {
+    let path = path.as_bytes();
+    if let Some(way) = in_the_way(write.workdir, path) {
+        let way = String::from_utf8_lossy(&way).into_owned();
+        return Err(format!(
+            "{} wasn't restored: {way} is in its place\n",
+            String::from_utf8_lossy(path)
+        ));
+    }
+    // Around it, because the file will be neither as it was nor as the index has it.
+    kept::keep_around(write, path, |write| {
+        let source = format!("--source={from}");
+        write
+            .git_on(&["restore", &source, "--worktree"], [path])
+            .map(drop)
+    })
 }
 
 /// The files among `tracked` that `git add --intent-to-add` put in the index with no content.

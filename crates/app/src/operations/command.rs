@@ -9,6 +9,10 @@ use super::{shown, web};
 pub fn write(write: &LocalWrite) -> Option<String> {
     let words: Vec<String> = match write {
         LocalWrite::SwitchDetached(id) => words(["switch", "--detach", id.short(10)]),
+        LocalWrite::RestoreFile { path, from } => {
+            let source = format!("--source={}", from.short(10));
+            words(["restore", &source, "--", &path.to_str_lossy()])
+        }
         LocalWrite::CreateBranch { name, at, switch } => {
             let mut words = if *switch {
                 words(["switch", "-c", name])
@@ -95,6 +99,16 @@ pub fn write(write: &LocalWrite) -> Option<String> {
         LocalWrite::RenameRemote { from, to } => words(["remote", "rename", from, to]),
         LocalWrite::SetRemoteUrl { name, url } => words(["remote", "set-url", name, url]),
         LocalWrite::RemoveRemote(name) => words(["remote", "remove", name]),
+        LocalWrite::SetIdentity {
+            name,
+            email,
+            global,
+        } => {
+            let scope = if *global { "--global" } else { "--local" };
+            let name = line(&words(["config", scope, "user.name", name]));
+            let email = line(&words(["config", scope, "user.email", email]));
+            return Some(format!("{name}\n{email}"));
+        }
         _ => return None,
     };
     Some(line(&words))

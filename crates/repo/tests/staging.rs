@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cairn_diff::Selection;
 use cairn_repo::{
-    DiffBody, DiffRequest, DiffSource, Intent, JobState, LineKind, LocalWrite, PatchTarget,
-    RepoPath, Snapshot,
+    DiffBody, DiffRequest, DiffSource, Head, Intent, JobState, LineKind, LocalWrite, Oid,
+    PatchTarget, Refs, RepoPath,
 };
 use common::writing::{Sandbox, paths, put};
 use common::{git_output, git_read, job_of, refs_of, trace};
@@ -276,25 +276,24 @@ fn staging_reads_the_status_again_and_not_the_refs() {
     let mut s = Sandbox::new(&[("file", "1\n")]);
     s.put("file", "2\n");
     let staging = s.done(LocalWrite::Stage(paths(["file"])));
-    let commit = s.done(LocalWrite::Commit(cairn_repo::CommitRequest {
+    s.done(LocalWrite::Commit(cairn_repo::CommitRequest {
         message: "second".to_owned(),
         ..Default::default()
     }));
-    let from = |s: &Snapshot, job: &cairn_repo::JobSnapshot| match s {
-        Snapshot::Refs(s) => s.span.id() == job.span.id(),
-        Snapshot::Staged(s) | Snapshot::Unstaged(s) => s.span.id() == job.span.id(),
-        _ => false,
-    };
-    // The control, and the marker: the commit's own answer about the refs.
-    s.seen.extend(
-        s.harness
-            .drain_until(|s| refs_of(s).is_some() && from(s, &commit)),
-    );
+    let made = s.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    // The marker, whatever asked for it: the refs as the commit left them. A read of the refs that
+    // staging had asked for would have been answered before this one.
+    s.seen.extend(s.harness.drain_until(|s| {
+        refs_of(s).is_some_and(|refs| {
+            matches!(&refs.result, Ok(Refs { head: Head::Branch { target: Some(at), .. }, .. })
+                if at.as_str() == made)
+        })
+    }));
     // Seen red: with `Refresh::RefsAndStatus` for a Stage.
     assert!(
         !s.seen
             .iter()
-            .any(|s| refs_of(s).is_some() && from(s, &staging))
+            .any(|s| { refs_of(s).is_some_and(|refs| refs.span.id() == staging.span.id()) })
     );
 }
 
@@ -489,6 +488,7 @@ fn request(source: DiffSource, path: &str) -> DiffRequest {
         from: None,
         context: 3,
         ignore_whitespace: false,
+        unlimited: false,
     }
 }
 
@@ -652,4 +652,69 @@ fn a_part_no_patch_can_be_cut_for_is_refused() {
     let error = s.fails(write(&request, &nothing, PatchTarget::Stage));
     assert!(error.contains("Select a changed line"), "{error}");
     assert_eq!(s.status().staged, [""; 0]);
+}
+
+#[test]
+fn a_file_is_restored_from_an_older_commit_and_what_was_there_comes_back() {
+    let mut s = Sandbox::with(|repo| {
+        common::git(repo, &["config", "core.autocrlf", "true"]);
+        put(repo, "dir with space/[ab].txt", "one\r\n");
+        put(repo, "dir with space/a.txt", "not named\r\n");
+        common::git(repo, &["add", "-A"]);
+        common::git(repo, &["commit", "--quiet", "-m", "first"]);
+        put(repo, "dir with space/[ab].txt", "two\r\n");
+        put(repo, "dir with space/a.txt", "not named either\r\n");
+        common::git(repo, &["commit", "--quiet", "-am", "second"]);
+    });
+    let name = "dir with space/[ab].txt";
+    let first = Oid::from_hex(s.git(&["rev-parse", "HEAD~1"]).trim().to_owned());
+    let restore = |from: &Oid| LocalWrite::RestoreFile {
+        path: RepoPath::new(name),
+        from: from.clone(),
+    };
+    s.put(name, "staged\r\n");
+    s.git(&["add", "-A"]);
+    // Which only a raw copy brings back.
+    s.put(name, "not\nstaged\r\n");
+
+    let job = s.done(restore(&first));
+    assert_eq!(s.read(name), "one\r\n");
+    // Seen red: without `--literal-pathspecs`, which `git_on` adds, the name is a pattern.
+    assert_eq!(s.read("dir with space/a.txt"), "not named either\r\n");
+    assert_eq!(s.git(&["show", &format!(":{name}")]), "staged\n");
+
+    let undo = job.restore_discarded().expect("a copy was kept");
+    assert_eq!(s.send(undo).state, JobState::Done(Ok(())));
+    // Seen red: with `keep` instead of `keep_around`, the undo refuses, because the restored file
+    // isn't as the index has it.
+    assert_eq!(s.read(name), "not\nstaged\r\n");
+}
+
+#[test]
+fn a_restore_the_commit_or_the_disk_has_no_place_for_changes_nothing() {
+    let mut s = Sandbox::with(|repo| {
+        put(repo, "file", "1\n");
+        put(repo, "gone", "1\n");
+        common::git(repo, &["add", "-A"]);
+        common::git(repo, &["commit", "--quiet", "-m", "first"]);
+        std::fs::remove_file(repo.join("gone")).unwrap();
+        put(repo, "gone/keep", "mine\n");
+    });
+    let head = Oid::from_hex(s.git(&["rev-parse", "HEAD"]).trim().to_owned());
+    let restore = |path: &str| LocalWrite::RestoreFile {
+        path: RepoPath::new(path),
+        from: head.clone(),
+    };
+    s.put("later", "not in the commit\n");
+    let JobState::Done(Err(error)) = s.send(Intent::Write(restore("later"))).state.clone() else {
+        panic!("git has no such file to restore");
+    };
+    assert!(error.contains("did not match any file"), "{error}");
+    assert_eq!(s.read("later"), "not in the commit\n");
+
+    let JobState::Done(Err(error)) = s.send(Intent::Write(restore("gone"))).state.clone() else {
+        panic!("a directory is in its place");
+    };
+    assert_eq!(error, "gone wasn't restored: gone/ is in its place\n");
+    assert_eq!(s.read("gone/keep"), "mine\n");
 }

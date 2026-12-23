@@ -2,6 +2,8 @@
 //! select and copy, and the ways on that the failure offers. It stays until the user dismisses
 //! it or takes one.
 
+use std::path::PathBuf;
+
 use cairn_repo::{
     AuthFailureKind, Intent, JobKind, JobSnapshot, JobState, LocalWrite, PushRejection, PushRequest,
 };
@@ -16,7 +18,7 @@ use gpui_component::link::Link;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Icon, Sizable};
 
-use super::{AskForToken, DeleteAnyway, JobsView, links, title};
+use super::{AskForToken, DeleteAnyway, JobsView, links, readable, title};
 use crate::actions::DismissFailure;
 use crate::icons::IconName;
 use crate::repo_model::RepoModel;
@@ -37,6 +39,18 @@ enum Does {
     AddToken(String),
     /// Asks, and deletes the branch though it isn't merged.
     DeleteAnyway(String),
+    /// Shows this file in the system's file manager.
+    Reveal(PathBuf),
+}
+
+/// The lock that git found in its way, such as `.git/index.lock`. Another git holds it, or left
+/// it behind when it was killed, and only the user can tell which.
+fn lock_in_the_way(error: &str) -> Option<PathBuf> {
+    error.lines().find_map(|line| {
+        let (_, rest) = line.split_once("Unable to create '")?;
+        let (path, _) = rest.split_once("': File exists")?;
+        path.ends_with(".lock").then(|| PathBuf::from(path))
+    })
 }
 
 /// What a failed Job offers besides dismissing it, the likeliest first. `Operations` follows up
@@ -47,6 +61,14 @@ fn offers(jobs: &JobsView, job: &JobSnapshot, repo: &RepoModel) -> Vec<Offer> {
     let mut offer = |id, label, does| offers.push(Offer { id, label, does });
     if let Some(intent) = job.stash_and_switch() {
         offer("stash-and-switch", "Stash and switch", Does::Send(intent));
+    }
+    if let Some(intent) = job.autostash() {
+        let label = match &job.kind {
+            JobKind::Write(LocalWrite::Rebase { .. }) => "Stash, rebase and restore",
+            JobKind::Write(LocalWrite::Merge { .. }) => "Stash, merge and restore",
+            _ => "Stash, pull and restore",
+        };
+        offer("autostash", label, Does::Send(intent));
     }
     if let Some(name) = job.unmerged_branch() {
         let does = Does::DeleteAnyway(name.to_owned());
@@ -66,6 +88,11 @@ fn offers(jobs: &JobsView, job: &JobSnapshot, repo: &RepoModel) -> Vec<Offer> {
             (failure.url, failure.kind)
     {
         offer("add-token", "Add a token…", Does::AddToken(url));
+    }
+    if let JobState::Done(Err(error)) = &job.state
+        && let Some(lock) = lock_in_the_way(error)
+    {
+        offer("show-lock", "Show the lock file", Does::Reveal(lock));
     }
     offers
 }
@@ -112,6 +139,9 @@ impl FailurePanel {
             },
             JobKind::Write(LocalWrite::Reset { .. }) => {
                 "The reset replaced files git didn't track".to_owned()
+            }
+            JobKind::Write(LocalWrite::RestoreFile { path, from }) => {
+                format!("Restored {path} from {}", from.short(7))
             }
             JobKind::Push(_) => "Pushed. The remote says:".to_owned(),
             _ => "Discarded a part of a file".to_owned(),
@@ -200,7 +230,7 @@ impl Render for FailurePanel {
         let JobState::Done(Err(error)) = &job.state else {
             return div();
         };
-        let error = SharedString::from(error.trim_end().to_owned());
+        let error = SharedString::from(readable(error));
         let width = (window.viewport_size().width - px(48.)).min(px(720.));
         let offers = offers(self.jobs.read(cx), &job, self.jobs.read(cx).repo.read(cx))
             .into_iter()
@@ -222,6 +252,7 @@ impl Render for FailurePanel {
                             jobs.update(cx, |_, cx| cx.emit(DeleteAnyway(name)));
                         }
                         Does::AddToken(url) => jobs.update(cx, |_, cx| cx.emit(AskForToken(url))),
+                        Does::Reveal(path) => cx.reveal_path(&path),
                     }
                 }))
             });
@@ -242,7 +273,14 @@ impl Render for FailurePanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(format!("{} failed", title(&job.kind))),
+                    .child(if job.stopped_in_conflicts() {
+                        format!(
+                            "{} stopped, because files are in conflict",
+                            title(&job.kind)
+                        )
+                    } else {
+                        format!("{} failed", title(&job.kind))
+                    }),
             )
             .children(offers)
             .child(
@@ -294,5 +332,24 @@ impl Render for FailurePanel {
                     .child(head)
                     .child(words),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_is_the_file_git_names() {
+        let error = "fatal: Unable to create 'C:/my repo/.git/index.lock': File exists.\n\nAnother \
+                     git process seems to be running in this repository, e.g.\n";
+        assert_eq!(
+            lock_in_the_way(error),
+            Some(PathBuf::from("C:/my repo/.git/index.lock"))
+        );
+        assert_eq!(
+            lock_in_the_way("fatal: Unable to create 'x': File exists"),
+            None
+        );
     }
 }

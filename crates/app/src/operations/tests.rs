@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use cairn_repo::{Intent, JobKind, JobState, LocalWrite, Oid, RepoPath, ResetMode};
 use gpui::{KeyUpEvent, Keystroke, TestAppContext};
 
+use crate::jobs::Banner;
+use crate::selection::Selected;
 use crate::testing::{App, git, hermetic, open, repo_with_commit};
 
 /// A repository on `main`, which `origin` has too, and a second clone to move `origin` with.
@@ -367,11 +369,23 @@ fn a_tag_with_a_message_is_annotated_and_pushed_once_it_exists(cx: &mut TestAppC
     app.write_text("v1.0");
     app.click("dialog:field:message");
     app.write_text("First release");
+    app.press("enter enter");
+    app.write_text("Totals, and dates.");
     app.click("dialog:toggle:push");
-    app.click("dialog:submit");
+    app.click("dialog:field:message");
+    // Enter only starts a line here.
+    app.press(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
     // Seen red: the push sent beside the tag, before there was one, was refused by git.
     app.until("origin has it", |_| has(&f.origin, "refs/tags/v1.0"));
     assert_eq!(git(&f.origin, &["cat-file", "-t", "v1.0"]).trim(), "tag");
+    assert_eq!(
+        git(&f.origin, &["tag", "-l", "--format=%(contents)", "v1.0"]).trim(),
+        "First release\n\nTotals, and dates."
+    );
 }
 
 #[gpui::test]
@@ -482,6 +496,103 @@ fn a_pull_that_cant_fast_forward_offers_to_merge(cx: &mut TestAppContext) {
         git(&f.repo, &["rev-list", "--merges", "--count", "HEAD"]).trim(),
         "1"
     );
+}
+
+#[gpui::test]
+fn a_push_rejected_for_new_commits_offers_the_pull_that_can_take_them_in(cx: &mut TestAppContext) {
+    let f = fixture();
+    let theirs = f.others_push("main");
+    f.commit("mine");
+    let mut app = f.open(cx);
+    app.operate(|operations, window, cx| operations.push(window, cx));
+    app.until("a pull is offered", |app| {
+        app.draw();
+        app.shown("offer:Pull and rebase")
+    });
+    // The offer says what happened, so no panel says it again.
+    assert!(!app.shown("job:failed"));
+    app.click("offer:Pull and rebase");
+    // Seen red: a pull as the settings say, which only fast-forwards, takes nothing in.
+    app.until("mine is on top of theirs", |_| {
+        rev(&f.repo, "HEAD~1") == theirs
+    });
+    app.until_jobs_end();
+    app.operate(|operations, window, cx| operations.push(window, cx));
+    app.until("origin has mine", |_| {
+        rev(&f.origin, "main") == rev(&f.repo, "main")
+    });
+}
+
+#[gpui::test]
+fn a_merge_that_stops_in_conflicts_goes_to_them_and_shows_no_failure(cx: &mut TestAppContext) {
+    let f = fixture();
+    git(&f.repo, &["switch", "--quiet", "-c", "topic"]);
+    std::fs::write(f.repo.join("file.txt"), "theirs\n").unwrap();
+    git(&f.repo, &["commit", "--quiet", "-am", "theirs"]);
+    git(&f.repo, &["switch", "--quiet", "main"]);
+    std::fs::write(f.repo.join("file.txt"), "mine\n").unwrap();
+    git(&f.repo, &["commit", "--quiet", "-am", "mine"]);
+    let mut app = f.open(cx);
+    let commit = Selected::Commit(Oid::from_hex(rev(&f.repo, "topic")));
+    app.workspace.update(app.cx, |workspace, cx| {
+        workspace
+            .selection
+            .update(cx, |selection, cx| selection.select(commit, cx));
+    });
+    app.operate(|operations, _, _| {
+        operations.write(LocalWrite::Merge {
+            what: "topic".to_owned(),
+            mode: cairn_repo::MergeMode::Default,
+        });
+    });
+    app.until("the conflict is there to resolve", |app| {
+        app.draw();
+        app.shown("in-progress") && app.shown("status:U:file.txt")
+    });
+    app.until_jobs_end();
+    assert!(matches!(app.banner(), Some(Banner::Conflicts { .. })));
+    assert!(!app.shown("job:failed"));
+    // git's words are a click away.
+    app.click("job:failed-line");
+    assert!(app.shown("job:failed"));
+}
+
+#[gpui::test]
+fn a_rebase_refused_for_local_changes_goes_through_with_them_put_back(cx: &mut TestAppContext) {
+    let f = fixture();
+    f.branch_with_work("topic");
+    std::fs::write(f.repo.join("file.txt"), "changed\n").unwrap();
+    let mut app = f.open(cx);
+    app.operate(|operations, _, _| {
+        operations.write(LocalWrite::Rebase {
+            onto: "topic".to_owned(),
+        });
+    });
+    app.until("stashing is offered", |app| {
+        app.draw();
+        app.shown("job:autostash")
+    });
+    app.click("job:autostash");
+    app.until("main has the work", |_| {
+        rev(&f.repo, "main") == rev(&f.repo, "topic")
+    });
+    app.until_jobs_end();
+    let file = std::fs::read_to_string(f.repo.join("file.txt")).unwrap();
+    assert_eq!(file, "changed\n");
+}
+
+#[gpui::test]
+fn enter_gives_the_answers_from_a_checkbox_too(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = f.open(cx);
+    app.operate(|operations, window, cx| operations.create_branch(None, window, cx));
+    app.write_text("side");
+    // Space switches the box off: the branch is made, and not switched to.
+    app.press("tab space enter");
+    app.until("the branch is there", |_| has(&f.repo, "refs/heads/side"));
+    app.until_jobs_end();
+    // Seen red: Enter switched the box back on, and gave nothing.
+    assert_eq!(head(&f.repo), "main");
 }
 
 #[gpui::test]

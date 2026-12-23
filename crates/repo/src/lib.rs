@@ -72,8 +72,8 @@ pub use snapshot::{
     BlameSnapshot, ChangesSnapshot, CommitSnapshot, CommitsSnapshot, ComparisonSnapshot, Count,
     Counts, CountsSnapshot, DiffAnswer, DiffSnapshot, FileHistorySnapshot, Generation,
     GraphSnapshot, HeadMovesSnapshot, History, JobId, JobKind, JobSnapshot, JobState, RefsSnapshot,
-    SearchResults, SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot, SubmodulesSnapshot,
-    UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
+    SearchResults, SearchSnapshot, Sides, SlotSnapshot, Snapshot, StateSnapshot,
+    SubmodulesSnapshot, UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
 };
 pub use submodules::{Checkout, Submodule};
 pub use tokens::{Tokens, TokensSnapshot};

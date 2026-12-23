@@ -26,7 +26,7 @@ pub enum DiffBody {
         old_size: Option<u64>,
         new_size: Option<u64>,
     },
-    /// Too long to show. `lines` is how many the diff has.
+    /// Too long to show. `lines` is how many the diff has, or 0 when nobody counted them.
     TooLarge {
         lines: usize,
     },

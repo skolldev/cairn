@@ -17,6 +17,7 @@ fn request(source: DiffSource, path: &str) -> DiffRequest {
         from: None,
         context: 3,
         ignore_whitespace: false,
+        unlimited: false,
     }
 }
 
@@ -240,4 +241,93 @@ fn a_merge_is_compared_with_its_first_parent() {
         printed[printed.find("@@").unwrap()..],
         hunks(&repo, &["diff", "HEAD^1", "HEAD"])
     );
+}
+
+/// The newest answer to `request`, whole.
+fn whole_answer(harness: &Harness, request: &DiffRequest) -> cairn_repo::DiffAnswer {
+    harness
+        .service
+        .send(Intent::ShowDiff(Some(request.clone())));
+    let mut seen = Seen::default();
+    let find = |seen: &Seen| {
+        seen.all.iter().rev().find_map(|s| match s {
+            Snapshot::Diff(diff) => {
+                let answer = diff.result.as_ref().expect("the diff is read");
+                (answer.request == *request).then(|| answer.clone())
+            }
+            _ => None,
+        })
+    };
+    seen.until(harness, |seen| find(seen).is_some());
+    find(&seen).unwrap()
+}
+
+#[test]
+fn a_diff_too_large_to_show_is_shown_when_asked_for_all_the_same() {
+    let (_dir, repo) = repo();
+    let long: String = (0..100_001).map(|n| format!("{n}\n")).collect();
+    std::fs::write(repo.join("new.txt"), &long).unwrap();
+    std::fs::write(repo.join("code.rs"), &long).unwrap();
+    let harness = Harness::start();
+    open(&harness, &repo);
+    for (source, path) in [
+        (DiffSource::Untracked, "new.txt"),
+        (DiffSource::Unstaged, "code.rs"),
+    ] {
+        let mut request = request(source, path);
+        let short = show(&harness, &request).expect("it differs");
+        assert!(
+            matches!(short.body, DiffBody::TooLarge { lines } if lines >= 100_001),
+            "{path}"
+        );
+        request.unlimited = true;
+        let all = show(&harness, &request).expect("it differs");
+        let DiffBody::Text(text) = &all.body else {
+            panic!("{path} isn't shown");
+        };
+        let added = text.hunks[0].lines.iter();
+        let added = added.filter(|line| line.kind == LineKind::Added).count();
+        assert_eq!(added, 100_001, "{path}");
+    }
+}
+
+#[test]
+fn a_changed_picture_comes_with_both_its_sides_and_another_binary_file_with_none() {
+    let (_dir, repo) = repo();
+    // Only its name says that it is a picture: whether it can be decoded is for `app` to find out.
+    std::fs::write(repo.join("Logo.PNG"), b"old\0").unwrap();
+    std::fs::write(repo.join("data.bin"), b"old\0").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "binaries"]);
+    let head = String::from_utf8(git_read(&repo, &["rev-parse", "HEAD"])).unwrap();
+    std::fs::write(repo.join("Logo.PNG"), b"new\0").unwrap();
+    std::fs::write(repo.join("data.bin"), b"new\0").unwrap();
+    std::fs::write(repo.join("new.gif"), b"gif\0").unwrap();
+    let harness = Harness::start();
+    open(&harness, &repo);
+    let sides = |source, path| {
+        let picture = whole_answer(&harness, &request(source, path)).picture;
+        picture.map(|sides| {
+            let text = |side: Option<Arc<[u8]>>| {
+                side.map(|content| String::from_utf8(content.to_vec()).unwrap())
+            };
+            (text(sides.old), text(sides.new))
+        })
+    };
+    let some = |text: &str| Some(text.to_owned());
+    let commit = DiffSource::Commit(Oid::from_hex(head.trim()));
+    assert_eq!(
+        sides(DiffSource::Unstaged, "Logo.PNG"),
+        Some((some("old\0"), some("new\0")))
+    );
+    assert_eq!(
+        sides(commit, "Logo.PNG"),
+        Some((None, some("old\0"))),
+        "the commit that added it"
+    );
+    assert_eq!(
+        sides(DiffSource::Untracked, "new.gif"),
+        Some((None, some("gif\0")))
+    );
+    assert_eq!(sides(DiffSource::Unstaged, "data.bin"), None);
 }
