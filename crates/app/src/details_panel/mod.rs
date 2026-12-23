@@ -1,5 +1,6 @@
 //! The selected commit: its message, who made it and when, its parents and the files it changed.
 
+mod message;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +30,9 @@ use crate::when;
 /// How long the last commit stays while the next is read. Most are read sooner, and an empty
 /// panel in between would only flicker.
 const KEEP_LAST: Duration = Duration::from_millis(250);
+
+/// How many files a long message leaves in view.
+const FILES_SHOWN: usize = 8;
 
 /// How many digits of a parent's id to show.
 const SHORT: usize = 10;
@@ -398,18 +402,17 @@ impl DetailsPanel {
 
     fn commit(&self, details: &CommitDetails, cx: &App) -> AnyElement {
         let palette = cx.palette();
-        let body = body(&details.message);
+        let body = message::reflow(message::body(&details.message));
+        // Each part takes what it needs. Where both can't have that, a long message gives way to
+        // a few files, and a long list of files to the message.
+        let rows = file_list::ROW_HEIGHT * details.files.len().min(FILES_SHOWN) as f32;
         v_flex()
             .size_full()
             .child(
                 div()
-                    // Named after the commit, so that the next one starts at its top.
-                    .id(SharedString::from(format!(
-                        "details:{}",
-                        details.summary.id
-                    )))
-                    .flex_none()
-                    .max_h(relative(0.55))
+                    .h_auto()
+                    .flex_shrink_1()
+                    .max_h(relative(0.8))
                     .child(
                         // The body is last: it can be of any length, and the rest stays in view.
                         v_flex()
@@ -435,34 +438,34 @@ impl DetailsPanel {
                                     div()
                                         .id("body")
                                         .debug_selector(|| "details:body".to_owned())
-                                        .child(Label::new(body.to_owned()).selectable(true)),
+                                        .child(Label::new(body).selectable(true)),
                                 )
                             }),
                     )
-                    .overflow_y_scrollbar(),
+                    .overflow_y_scrollbar()
+                    // Named after the commit, so that the next one starts at its top.
+                    .id(SharedString::from(format!(
+                        "details:{}",
+                        details.summary.id
+                    ))),
             )
             .child(
                 div()
+                    .flex_none()
                     .border_t_1()
                     .border_color(palette.border)
                     .child(self.totals(details, cx)),
             )
-            .child(div().flex_1().min_h_0().child(self.files.clone()))
+            .child(
+                div()
+                    .debug_selector(|| "details:files".to_owned())
+                    .flex_grow_1()
+                    .flex_shrink_0()
+                    .flex_basis(rows)
+                    .child(self.files.clone()),
+            )
             .into_any_element()
     }
-}
-
-/// The message without its subject: what follows the first blank line.
-fn body(message: &str) -> &str {
-    let message = message.trim_start_matches(['\n', '\r']);
-    let mut at = 0;
-    for line in message.split_inclusive('\n') {
-        at += line.len();
-        if line.trim().is_empty() {
-            return message[at..].trim_matches(['\n', '\r']).trim_end();
-        }
-    }
-    ""
 }
 
 /// The first letters of the first and the last name.
