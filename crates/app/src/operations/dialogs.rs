@@ -305,6 +305,9 @@ struct FormView {
     answers: Answers,
     /// The user has changed something, so that problems are worth pointing out.
     touched: bool,
+    /// The answers have been given. The button is on screen until the next frame, and a second
+    /// click of it would do everything twice.
+    submitted: bool,
     submit: Submit,
     cancel_focus: FocusHandle,
     submit_focus: FocusHandle,
@@ -364,6 +367,7 @@ impl FormView {
             inputs,
             answers,
             touched: false,
+            submitted: false,
             submit,
             cancel_focus: cx.focus_handle(),
             submit_focus: cx.focus_handle(),
@@ -403,6 +407,9 @@ impl FormView {
         if self.verdict(cx).problem.is_some() {
             self.touched = true;
             cx.notify();
+            return;
+        }
+        if std::mem::replace(&mut self.submitted, true) {
             return;
         }
         let (submit, answers) = (self.submit.clone(), self.answers.clone());
