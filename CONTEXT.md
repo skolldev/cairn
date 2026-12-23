@@ -103,6 +103,16 @@ _Avoid_: Cancel
 Git's own exit from an in-progress merge, rebase, cherry-pick or revert. It is a Local write Job, not a way of stopping one.
 _Avoid_: Cancel
 
+**Conflict**:
+One place in a file that both sides changed differently, which git marks for the user to settle. A file with one or more is a **conflicted file**. Some have none to mark, as when one side deleted the file.
+_Avoid_: Clash, collision
+
+**Side**:
+One of the two versions a conflict is between. The user knows it by its branch or commit. git's own words, ours and theirs, are for code: a rebase turns them round.
+
+**Resolution**:
+What the user puts in a Conflict's place: lines of one Side or both, the lines from before, or text of their own.
+
 **Budget**:
 The performance one interaction must reach for a phase gate to pass. A Budget is set from measurements, and a Budget with no measurement behind it is unproven and gates nothing until a phase measures it.
 _Avoid_: Target

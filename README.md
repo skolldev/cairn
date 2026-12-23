@@ -12,12 +12,12 @@ Cairn is young: its layout still changes, and there may be no release yet.
 - **Commit graph:** every branch's history in lanes, with the working tree as the top row.
 - **Staging:** by file, hunk or single line, beside the commit message.
 - **Diffs:** unified or side by side, with syntax highlighting. They match what `git diff` shows. A changed picture is shown as it was and as it is.
-- **Everyday git:** commit, branch, merge, rebase, cherry-pick, stash and tag. While a merge or rebase is stopped on a conflict, Cairn opens your `git mergetool`, continues or aborts.
+- **Everyday git:** commit, branch, merge, rebase, cherry-pick, stash and tag. A merge or rebase that stops on a conflict is resolved right there, with both sides above and the result below, or in your `git mergetool`.
 - **Remotes:** fetch, pull and push, with the credential helper and SSH keys git already uses, or a token for GitHub and Azure DevOps.
 
 What you change in a terminal shows up in Cairn by itself, so the two work side by side.
 
-It has no pull requests, no conflict editor of its own, no interactive rebase and no submodule management.
+It has no pull requests, no interactive rebase and no submodule management.
 
 ## Speed is the goal
 

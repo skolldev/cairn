@@ -7,7 +7,9 @@ use std::sync::Arc;
 use cairn_diff::Selection;
 
 use crate::credentials::without_credentials;
-use crate::{ChangeKind, DiffRequest, FileChange, FileDiff, Oid, RefName, RepoPath, UndoStep};
+use crate::{
+    ChangeKind, ConflictSeen, DiffRequest, FileChange, FileDiff, Oid, RefName, RepoPath, UndoStep,
+};
 
 /// One change to the local repository. Paths are never empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +139,10 @@ pub enum LocalWrite {
         paths: Vec<RepoPath>,
         side: Side,
     },
+    /// Write a conflicted file as the user has resolved it so far, and stage it once that is all.
+    ResolveConflict(Arc<ResolveConflict>),
+    /// Take back a [`ResolveConflict`](Self::ResolveConflict) that staged the file.
+    ReopenConflict(Arc<ReopenConflict>),
     /// `git mergetool` on this file, with the tool the user's git config names. The Job runs
     /// until the user closes the tool, and other Local write Jobs wait for it.
     OpenMergetool(RepoPath),
@@ -290,6 +296,52 @@ pub enum IgnoreFile {
     Nearest,
     /// `.git/info/exclude`, for this clone alone.
     Exclude,
+}
+
+/// The text of a conflicted file, from [`Conflict`](crate::Conflict).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResolveConflict {
+    pub path: RepoPath,
+    /// What the user was looking at. The Job fails and changes nothing if the file or the
+    /// conflict is no longer that.
+    pub saw: ConflictSeen,
+    /// The whole file, with the line endings and in the encoding it has on disk.
+    pub content: Arc<[u8]>,
+    /// Whether the file can be run, where the two sides don't agree.
+    pub executable: Option<bool>,
+    /// Stage it as resolved, whatever is in it: the caller confirms markers that are left.
+    /// Otherwise it is only written, and stays in conflict.
+    pub stage: bool,
+}
+
+/// A conflict to put back as it was. The Job fails and changes nothing if the file is no longer
+/// as it was resolved, or a commit was made since.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReopenConflict {
+    pub path: RepoPath,
+    pub saw: ConflictSeen,
+    /// What the file was resolved to.
+    pub content: Arc<[u8]>,
+    /// HEAD when it was.
+    pub head: Option<Oid>,
+}
+
+// Without the content, which is the user's, and long.
+impl std::fmt::Debug for ResolveConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolveConflict")
+            .field("path", &self.path)
+            .field("stage", &self.stage)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for ReopenConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReopenConflict")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What [`LocalWrite::ApplyPart`] does with the part.

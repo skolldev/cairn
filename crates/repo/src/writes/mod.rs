@@ -2,6 +2,7 @@
 
 pub(crate) mod branches;
 mod commit;
+mod conflict;
 mod discard;
 mod ignore;
 mod index;
@@ -156,6 +157,8 @@ impl LocalWrite {
             LocalWrite::MarkResolved(_)
             | LocalWrite::Ignore { .. }
             | LocalWrite::TakeSide { .. }
+            | LocalWrite::ResolveConflict(_)
+            | LocalWrite::ReopenConflict(_)
             | LocalWrite::OpenMergetool(_) => Refresh::Status,
             // Some change any file, and so can a commit's hooks.
             _ => Refresh::RefsAndStatus,
@@ -206,6 +209,8 @@ impl LocalWrite {
             }
             LocalWrite::MarkResolved(paths) => integrate::mark_resolved(write, paths),
             LocalWrite::TakeSide { paths, side } => integrate::take_side(write, paths, *side),
+            LocalWrite::ResolveConflict(request) => conflict::resolve(write, request),
+            LocalWrite::ReopenConflict(request) => conflict::reopen(write, request),
             LocalWrite::OpenMergetool(path) => integrate::mergetool(write, path),
             LocalWrite::StashPush {
                 message,

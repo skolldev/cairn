@@ -111,6 +111,9 @@ pub enum Intent {
     /// Read which files differ between two commits. [`Snapshot::Comparison`] answers. `None`
     /// ends it.
     ShowComparison(Option<Comparison>),
+    /// Read this conflicted file, to resolve it. [`Snapshot::Conflict`] answers now, and again when
+    /// the file or the index changes. `None` ends that.
+    ShowConflict(Option<RepoPath>),
     /// Search every commit the graph shows, in the graph's order. [`Snapshot::Search`] answers
     /// with the hits so far, until it is done. `None` ends the search.
     Search(Option<SearchQuery>),

@@ -264,6 +264,15 @@ impl RepoModel {
         })
     }
 
+    /// Whether this file waits for its conflict to be resolved.
+    pub fn is_conflicted(&self, path: &RepoPath) -> bool {
+        let unstaged = self.unstaged.as_ref().and_then(|s| s.result.as_ref().ok());
+        unstaged.is_some_and(|files| {
+            let mut own = files.iter().filter(|file| file.path == *path);
+            own.any(|file| file.kind == ChangeKind::Unmerged)
+        })
+    }
+
     /// Files whose conflicts wait to be resolved.
     pub fn conflicts(&self) -> usize {
         self.changes().map_or(0, |changes| changes.conflicted)

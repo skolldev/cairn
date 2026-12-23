@@ -15,6 +15,7 @@ use gpui::{Context, Entity, Task, Window};
 use crate::blame_view::BlameView;
 use crate::commit_panel::CommitPanel;
 use crate::compare_view::CompareView;
+use crate::conflict_view::ConflictView;
 use crate::details_panel::DetailsPanel;
 use crate::diff_view::DiffView;
 use crate::file_history::HistoryView;
@@ -49,6 +50,7 @@ pub struct Views {
     pub history: Entity<HistoryView>,
     pub blame: Entity<BlameView>,
     pub compare: Entity<CompareView>,
+    pub conflict: Entity<ConflictView>,
 }
 
 pub struct Bridge {
@@ -67,6 +69,7 @@ pub struct Bridge {
     /// These publish a generation more than once too.
     graph_shown: Option<Generation>,
     diff_shown: Option<Generation>,
+    conflict_shown: Option<Generation>,
     search_shown: Option<Generation>,
     history_shown: Option<Generation>,
     blame_shown: Option<Generation>,
@@ -109,6 +112,7 @@ impl Bridge {
             commit_shown: None,
             graph_shown: None,
             diff_shown: None,
+            conflict_shown: None,
             search_shown: None,
             history_shown: None,
             blame_shown: None,
@@ -208,6 +212,9 @@ impl Bridge {
                         .diff
                         .update(cx, |view, cx| view.record_job(&job, cx));
                     self.views
+                        .conflict
+                        .update(cx, |view, cx| view.record_job(&job, cx));
+                    self.views
                         .jobs
                         .update(cx, |view, cx| view.record_job(job.clone(), cx));
                     told |= self.views.operations.job_changed(&job, window, cx);
@@ -289,6 +296,13 @@ impl Bridge {
                         *shown = Some(tokens);
                         cx.notify();
                     });
+                }
+                Snapshot::Conflict(conflict) => {
+                    if not_older(&mut self.conflict_shown, conflict.generation) {
+                        self.views
+                            .conflict
+                            .update(cx, |view, cx| view.set_conflict(conflict, window, cx));
+                    }
                 }
                 Snapshot::UntrackedIn(_) | Snapshot::HeadMoves(_) | Snapshot::Submodules(_) => {}
                 Snapshot::Search(search) => {
