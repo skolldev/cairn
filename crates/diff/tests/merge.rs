@@ -59,17 +59,17 @@ fn check(merge: &Merge) {
 }
 
 const WORDS: [&str; 7] = [
-    "let a = 1;",
     "}",
     "",
-    "return;",
     "}",
+    "return;",
+    "let a = 1;",
     "fn b() {",
     "    c();",
 ];
 
 /// Lines with many that are alike, which is where finding a conflict's place goes wrong.
-fn version(random: &mut Random, base: &[String]) -> Vec<String> {
+fn version(random: &mut Random, base: &[String], words: &[&str]) -> Vec<String> {
     let mut lines = Vec::new();
     for line in base {
         match random.below(14) {
@@ -77,7 +77,7 @@ fn version(random: &mut Random, base: &[String]) -> Vec<String> {
             1 => lines.push(format!("{line} // {}", random.below(3))),
             2 => {
                 lines.push(line.clone());
-                lines.push((*random.pick(&WORDS)).to_owned());
+                lines.push((*random.pick(words)).to_owned());
             }
             _ => lines.push(line.clone()),
         }
@@ -103,16 +103,21 @@ fn a_side_taken_everywhere_is_what_git_makes_of_it() {
         // the merge.
         let mut versions = [Vec::new(), Vec::new(), Vec::new()];
         for part in 0..30 {
+            // Of some parts nearly every line is the same.
+            let (words, own) = match part % 2 {
+                0 => (&WORDS[..3], 9),
+                _ => (&WORDS[..], 3),
+            };
             let lines: Vec<String> = (0..random.below(40))
-                .map(|n| match random.one_in(3) {
+                .map(|n| match random.one_in(own) {
                     true => format!("line {n}"),
-                    false => (*random.pick(&WORDS)).to_owned(),
+                    false => (*random.pick(words)).to_owned(),
                 })
                 .collect();
             let changed = [
                 lines.clone(),
-                version(&mut random, &lines),
-                version(&mut random, &lines),
+                version(&mut random, &lines, words),
+                version(&mut random, &lines, words),
             ];
             for (version, lines) in versions.iter_mut().zip(changed) {
                 version.extend((0..5).map(|n| format!("// part {part} {n}")));

@@ -441,11 +441,6 @@ impl ConflictView {
                     cx.notify();
                     return;
                 }
-                if draft.is_changed() {
-                    ready.outside = Some(conflict);
-                    cx.notify();
-                    return;
-                }
             }
         }
         self.prepare(conflict, merge, fresh, false, window, cx);
