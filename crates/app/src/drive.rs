@@ -3,7 +3,7 @@
 //! them and takes the pictures. Positions are in logical pixels from the window's top left,
 //! below its title bar.
 //!
-//! `click X Y [COUNT]`, `right X Y`, `move X Y`, `drag X1 Y1 X2 Y2`, `scroll X Y LINES`,
+//! `click X Y [COUNT]`, `ctrl X Y` (a click with Ctrl, or with Cmd on macOS), `right X Y`, `move X Y`, `drag X1 Y1 X2 Y2`, `scroll X Y LINES`,
 //! `key KEYSTROKE`, `type TEXT`, `size W H`, `quit`. `flick X Y PIXELS FRAMES` scrolls by that much
 //! in each frame, and prints what the frames cost to build and paint: see `frame_overlay`.
 
@@ -51,6 +51,19 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
             for click_count in 1..=count {
                 click(MouseButton::Left, at(0), at(0), click_count, window, cx);
             }
+        }
+        "ctrl" => {
+            move_to(at(0), None, window, cx);
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: at(0),
+                    modifiers: gpui::Modifiers::secondary_key(cx),
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
         }
         "right" => click(MouseButton::Right, at(0), at(0), 1, window, cx),
         "drag" => click(MouseButton::Left, at(0), at(2), 1, window, cx),

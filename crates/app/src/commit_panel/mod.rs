@@ -702,7 +702,7 @@ fn file_menu(
         List::Staged => menu.item(act(format!("Unstage{several}"))).item(stash),
     };
     file_list::path_menu(
-        menu.separator(),
+        operations.file_items(menu.separator(), selected, None),
         operations.repo().read(cx).workdir(),
         selected,
     )

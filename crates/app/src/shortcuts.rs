@@ -6,6 +6,7 @@ use gpui_component::kbd::Kbd;
 
 use crate::actions::{COMMANDS, Command, Section};
 use crate::theme::ActivePalette;
+use crate::{blame_view, diff_view};
 
 /// `keys` as the platform writes them, such as `Ctrl+Shift+P` or `⇧⌘P`.
 pub fn written(keys: &str, cx: &App) -> Option<SharedString> {
@@ -28,19 +29,32 @@ pub fn keys_of(command: &Command, cx: &App) -> Option<impl IntoElement + use<>> 
 /// Every command and its keys, by section.
 pub fn list(cx: &App) -> impl IntoElement + use<> {
     let palette = cx.palette().clone();
-    let sections = Section::ALL.into_iter().map(|section| {
-        let rows = COMMANDS
-            .iter()
-            .filter(|command| command.section == section && !command.keys.is_empty())
-            .map(|command| {
-                let keys = command.keys.iter().filter_map(|keys| written(keys, cx));
+    type Listed = (&'static str, &'static [&'static str]);
+    let everywhere = Section::ALL.into_iter().map(|section| {
+        let commands = COMMANDS.iter().filter(|c| c.section == section);
+        let listed: Vec<Listed> = commands.map(|c| (c.title, c.keys)).collect();
+        (section.title(), listed)
+    });
+    // Those that work only while their view has the keyboard.
+    let diff = diff_view::keys::COMMANDS.iter().map(|c| (c.title, c.keys));
+    let blame = blame_view::keys::COMMANDS.iter().map(|c| (c.title, c.keys));
+    let sections = everywhere.chain([
+        ("In an open diff", diff.collect()),
+        ("In a file's blame", blame.collect()),
+    ]);
+    let sections = sections.map(|(section, commands)| {
+        let rows = commands
+            .into_iter()
+            .filter(|(_, keys)| !keys.is_empty())
+            .map(|(title, keys)| {
+                let keys = keys.iter().filter_map(|keys| written(keys, cx));
                 div()
-                    .debug_selector(|| format!("shortcut:{}", command.title))
+                    .debug_selector(move || format!("shortcut:{title}"))
                     .flex()
                     .items_center()
                     .justify_between()
                     .h(px(26.))
-                    .child(command.title)
+                    .child(title)
                     .child(div().flex().gap_1().children(keys.map(|keys| {
                         div()
                             .px(px(6.))
@@ -61,7 +75,7 @@ pub fn list(cx: &App) -> impl IntoElement + use<> {
                     .border_b_1()
                     .border_color(palette.border)
                     .text_color(palette.muted)
-                    .child(section.title()),
+                    .child(section),
             )
             .children(rows)
     });

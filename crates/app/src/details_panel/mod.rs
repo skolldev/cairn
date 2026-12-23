@@ -56,8 +56,10 @@ impl DetailsPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let files = cx.new(|cx| {
-            let operations = operations.clone();
+            let (operations, selection) = (operations.clone(), selection.clone());
             FileList::new("commit-files", cx).menu(move |menu, files, _, cx| {
+                let at = shown_commit(&selection, cx);
+                let menu = operations.file_items(menu, files, at.as_ref());
                 file_list::path_menu(menu, operations.repo().read(cx).workdir(), files)
             })
         });
@@ -105,7 +107,7 @@ impl DetailsPanel {
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
         let wanted = match self.selection.read(cx).selected() {
             Selected::Commit(id) => Some(id.clone()),
-            Selected::WorkingTree => None,
+            Selected::WorkingTree | Selected::Comparison(_) => None,
         };
         if wanted.is_some() && wanted != self.wanted {
             self.wanted = wanted;
@@ -449,6 +451,14 @@ impl DetailsPanel {
             )
             .child(div().flex_1().min_h_0().child(self.files.clone()))
             .into_any_element()
+    }
+}
+
+/// The commit whose files are listed.
+fn shown_commit(selection: &Entity<Selection>, cx: &App) -> Option<Oid> {
+    match selection.read(cx).selected() {
+        Selected::Commit(id) => Some(id.clone()),
+        _ => None,
     }
 }
 

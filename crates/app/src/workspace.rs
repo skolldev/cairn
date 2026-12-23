@@ -10,17 +10,21 @@ use std::time::Duration;
 
 use cairn_repo::{GraphOptions, Intent, JobKind, RefName, RepoService, repository_around};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement,
-    Render, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, IntoElement, MouseButton,
+    NavigationDirection, ParentElement, Render, Styled, Subscription, WeakEntity, Window, div,
+    prelude::*, px,
 };
 use gpui_component::{h_resizable, resizable_panel, v_resizable};
 
 use crate::actions::{self, Needs};
 use crate::banner;
+use crate::blame_view::BlameView;
 use crate::bridge::{self, Bridge};
 use crate::commit_panel::CommitPanel;
+use crate::compare_view::CompareView;
 use crate::details_panel::DetailsPanel;
 use crate::diff_view::DiffView;
+use crate::file_history::HistoryView;
 use crate::graph_view::GraphView;
 use crate::jobs::failure::FailurePanel;
 use crate::jobs::log::LogPanel;
@@ -30,7 +34,7 @@ use crate::quit::{self, QuitView, TabId};
 use crate::recent::{RecentView, repo_name};
 use crate::refs_view::{RefsView, ShowCounts, SwitchTo, SwitchToRemote};
 use crate::repo_model::RepoModel;
-use crate::selection::{Selected, Selection};
+use crate::selection::{End, Page, Selected, Selection};
 use crate::settings::Settings;
 use crate::settings_view::accounts::{self, ShownTokens};
 use crate::tabs::Tabs;
@@ -74,6 +78,9 @@ pub struct Workspace {
     pub commit_panel: Entity<CommitPanel>,
     pub details: Entity<DetailsPanel>,
     pub diff: Entity<DiffView>,
+    pub history: Entity<HistoryView>,
+    pub blame: Entity<BlameView>,
+    pub compare: Entity<CompareView>,
     pub quit: Entity<QuitView>,
     pub jobs: Entity<JobsView>,
     /// The accounts with a token, once the Accounts page has asked.
@@ -123,14 +130,23 @@ impl Workspace {
         let (quit, recent) = (host.quit.clone(), host.recent.clone());
         quit.update(cx, |quit, _| quit.add(host.tab, service.clone()));
         let repo = cx.new(|_| RepoModel::default());
-        let operations = Operations::new(service.clone(), repo.clone());
         let selection = cx.new(|_| Selection::new(service.clone()));
+        let operations = Operations::new(service.clone(), repo.clone(), selection.clone());
         let refs = cx.new(|cx| RefsView::new(operations.clone(), selection.clone(), window, cx));
         let graph = cx.new(|cx| GraphView::new(operations.clone(), selection.clone(), window, cx));
         let commit_panel =
             cx.new(|cx| CommitPanel::new(operations.clone(), selection.clone(), window, cx));
         let details = cx.new(|cx| DetailsPanel::new(operations.clone(), selection.clone(), cx));
         let diff = cx.new(|cx| DiffView::new(operations.clone(), selection.clone(), window, cx));
+        let history = cx.new(|cx| {
+            let (operations, selection) = (operations.clone(), selection.clone());
+            HistoryView::new(operations, selection, diff.clone(), window, cx)
+        });
+        let blame = cx.new(|cx| BlameView::new(operations.clone(), selection.clone(), window, cx));
+        let compare = cx.new(|cx| {
+            let (operations, selection) = (operations.clone(), selection.clone());
+            CompareView::new(operations, selection, graph.clone(), cx)
+        });
         let jobs = cx.new(|cx| JobsView::new(repo.clone(), cx));
         let tokens = cx.new(|_| None);
         let failure = cx.new(|cx| FailurePanel::new(jobs.clone(), cx));
@@ -217,6 +233,9 @@ impl Workspace {
                     graph: graph.clone(),
                     details: details.clone(),
                     diff: diff.clone(),
+                    history: history.clone(),
+                    blame: blame.clone(),
+                    compare: compare.clone(),
                 },
                 window,
                 cx,
@@ -246,6 +265,9 @@ impl Workspace {
             commit_panel,
             details,
             diff,
+            history,
+            blame,
+            compare,
             quit,
             jobs,
             tokens,
@@ -290,6 +312,8 @@ impl Workspace {
         self.selection
             .update(cx, |selection, cx| selection.opening(cx));
         self.graph.update(cx, |graph, cx| graph.opening(cx));
+        self.history.update(cx, |history, _| history.opening());
+        self.blame.update(cx, |blame, cx| blame.opening(cx));
         self.service.send(Intent::Open(path));
         cx.notify();
     }
@@ -431,6 +455,20 @@ impl Workspace {
         let repo = self.repo.read(cx);
         match needs {
             Needs::Nothing | Needs::Repository => None,
+            Needs::File => {
+                let file = self.selection.read(cx).open_path();
+                file.is_none().then_some("Open a file first")
+            }
+            Needs::Back => {
+                (!self.selection.read(cx).can_go_back()).then_some("There is nowhere to go back to")
+            }
+            Needs::Forward => (!self.selection.read(cx).can_go_forward())
+                .then_some("There is nowhere to go forward to"),
+            Needs::Commit => match self.selection.read(cx).selected() {
+                Selected::Commit(id) if repo.head() != Some(id) => None,
+                Selected::Commit(_) => Some("HEAD is on it"),
+                _ => Some("Select a commit first"),
+            },
             Needs::Branch if repo.refs().is_none() => Some("Still reading the repository"),
             Needs::Branch if repo.branch().is_none() => {
                 Some("HEAD is detached: switch to a branch first")
@@ -493,15 +531,107 @@ impl Workspace {
         }
     }
 
+    /// What to call a command here: one about the open file names it.
+    pub fn title_of(&self, command: &'static actions::Command, cx: &App) -> gpui::SharedString {
+        let action = command.action();
+        let what = if action.partial_eq(&actions::FileHistory) {
+            "History of"
+        } else if action.partial_eq(&actions::BlameFile) {
+            "Blame"
+        } else {
+            return command.title.into();
+        };
+        match self.selection.read(cx).open_path() {
+            Some(path) => {
+                let path = path.to_string();
+                let name = path.rsplit('/').next().unwrap_or(&path);
+                format!("{what} {name}").into()
+            }
+            None => command.title.into(),
+        }
+    }
+
+    /// Opens the history of the file that is open: up to the commit it is shown at, or up to HEAD.
+    fn file_history(&mut self, cx: &mut Context<Self>) {
+        let selection = self.selection.read(cx);
+        if selection.history().is_some() {
+            return;
+        }
+        if let Some((path, at)) = selection.open_version() {
+            self.operations.file_history(path, at, cx);
+        }
+    }
+
+    /// Opens the blame of the file that is open, at the line the keyboard is on.
+    fn blame_file(&mut self, cx: &mut Context<Self>) {
+        let selection = self.selection.read(cx);
+        let gone = selection.file().is_some() && !self.diff.read(cx).can_be_blamed();
+        if selection.blame().is_some() || gone {
+            return;
+        }
+        if let Some((path, at)) = selection.open_version() {
+            let line = self.diff.read(cx).line_in_file();
+            self.operations.blame(path, at, line, cx);
+        }
+    }
+
+    fn compare_with_head(&mut self, cx: &mut Context<Self>) {
+        if let Selected::Commit(id) = self.selection.read(cx).selected().clone()
+            && let Some(compare) = self.operations.against_head(End::commit(id), cx)
+        {
+            self.operations.compare(compare, cx);
+        }
+    }
+
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        self.selection
+            .update(cx, |selection, cx| selection.go_back(cx));
+    }
+
+    fn go_forward(&mut self, cx: &mut Context<Self>) {
+        self.selection
+            .update(cx, |selection, cx| selection.go_forward(cx));
+    }
+
     /// Gives the keyboard to the graph when nothing else has it, and takes it back while an open
     /// diff is in the graph's place: keys sent to an element that isn't drawn reach nothing.
     fn settle_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let graph = self.graph.focus_handle(cx);
-        let shows_graph = self.has_repo() && self.selection.read(cx).file().is_none();
+        let shows_graph = self.has_repo() && self.selection.read(cx).shows_graph();
         if shows_graph && self.focus.is_focused(window) {
             window.focus(&graph, cx);
         } else if !shows_graph && graph.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
+        }
+        self.leave_hidden_page(window, cx);
+    }
+
+    /// Takes the keyboard out of a page that isn't drawn any more, to what is in its place.
+    fn leave_hidden_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_repo() {
+            return;
+        }
+        let selection = self.selection.read(cx);
+        let (page, diff) = (selection.page(), selection.file().is_some());
+        let shown = match page {
+            Some(Page::History(_)) => self.history.focus_handle(cx),
+            Some(Page::Blame(_)) => self.blame.focus_handle(cx),
+            None if diff => self.diff.focus_handle(cx),
+            None => self.graph.focus_handle(cx),
+        };
+        let hidden = [
+            (
+                self.history.focus_handle(cx),
+                matches!(page, Some(Page::History(_))),
+            ),
+            (
+                self.blame.focus_handle(cx),
+                matches!(page, Some(Page::Blame(_))),
+            ),
+            (self.diff.focus_handle(cx), diff),
+        ];
+        if (hidden.iter()).any(|(focus, drawn)| !drawn && focus.contains_focused(window, cx)) {
+            window.focus(&shown, cx);
         }
     }
 
@@ -512,7 +642,7 @@ impl Workspace {
         command: impl FnOnce(&mut GraphView, &mut Context<GraphView>),
     ) {
         self.selection
-            .update(cx, |selection, cx| selection.close_file(cx));
+            .update(cx, |selection, cx| selection.show_graph(cx));
         self.graph.update(cx, command);
     }
 
@@ -521,7 +651,12 @@ impl Workspace {
         let settings = Settings::get(cx);
         let (sidebar, details) = (settings.sidebar_width, settings.details_width);
         let selection = self.selection.read(cx);
-        let middle: AnyElement = if selection.file().is_some() {
+        let middle: AnyElement = if let Some(page) = selection.page() {
+            match page {
+                Page::History(_) => self.history.clone().into_any_element(),
+                Page::Blame(_) => self.blame.clone().into_any_element(),
+            }
+        } else if selection.file().is_some() {
             self.diff.clone().into_any_element()
         } else {
             self.graph.clone().into_any_element()
@@ -529,6 +664,7 @@ impl Workspace {
         let right: AnyElement = match selection.selected() {
             Selected::WorkingTree => self.commit_panel.clone().into_any_element(),
             Selected::Commit(_) => self.details.clone().into_any_element(),
+            Selected::Comparison(_) => self.compare.clone().into_any_element(),
         };
         let panels = h_resizable("panels")
             .on_resize(|state, _, cx| {
@@ -671,6 +807,21 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &actions::SelectPrevious, _, cx| {
                 this.in_graph(cx, |graph, cx| graph.move_selection(-1, cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::GoBack, _, cx| this.go_back(cx)))
+            .on_action(cx.listener(|this, _: &actions::GoForward, _, cx| this.go_forward(cx)))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, _, cx| this.go_back(cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, _, cx| this.go_forward(cx)),
+            )
+            .on_action(cx.listener(|this, _: &actions::FileHistory, _, cx| this.file_history(cx)))
+            .on_action(cx.listener(|this, _: &actions::BlameFile, _, cx| this.blame_file(cx)))
+            .on_action(cx.listener(|this, _: &actions::CompareWithHead, _, cx| {
+                this.compare_with_head(cx);
             }))
             // Escape takes away what is on top first.
             .on_action(cx.listener(|this, _: &actions::CloseFile, _, cx| {

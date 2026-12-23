@@ -41,7 +41,13 @@ struct DragLanes;
 struct DragPan;
 
 /// Builds its content once it knows how much room there is, and gives it all of that.
-struct Fill<F>(Option<F>);
+pub struct Fill<F>(Option<F>);
+
+impl<F> Fill<F> {
+    pub fn new(build: F) -> Self {
+        Self(Some(build))
+    }
+}
 
 impl<F> Element for Fill<F>
 where
@@ -180,11 +186,11 @@ impl GraphView {
                     cx.notify();
                 }),
             )
-            .child(Fill(Some(
+            .child(Fill::new(
                 move |bounds, window: &mut Window, cx: &mut App| {
                     view.update(cx, |view, cx| view.frame(bounds, window, cx))
                 },
-            )))
+            ))
             .into_any_element()
     }
 
@@ -240,6 +246,10 @@ impl GraphView {
             return;
         };
         self.search_moved_on();
+        if event.modifiers.secondary(cx) {
+            self.compare_with_row(row, cx);
+            return;
+        }
         self.select_row(row, cx);
         if event.click_count == 2 {
             self.switch_to_selected(window, cx);
@@ -314,11 +324,12 @@ impl GraphView {
 
         let hovered = self.pointer.and_then(|at| self.row_under(at.y));
         let selected = self.selected_row();
+        let compared = self.compared_row();
         let focused = self.focus.is_focused(window) || self.search.is_some() || self.menu.is_some();
         let tint = {
             let palette = palette.clone();
             move |row: usize| {
-                if Some(row) == selected {
+                if Some(row) == selected || Some(row) == compared {
                     let strength = if focused { 1. } else { 0.55 };
                     Some(palette.row_selected.opacity(strength))
                 } else if Some(row) == hovered {

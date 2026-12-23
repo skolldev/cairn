@@ -15,6 +15,7 @@ gpui_kit_assets::icon_assets!(
         Archive,
         ArchiveRestore,
         ArrowDownToLine,
+        ArrowLeftRight,
         ArrowUpFromLine,
         ArrowUpToLine,
         CircleDot,
@@ -25,6 +26,8 @@ gpui_kit_assets::icon_assets!(
         CloudOff,
         Columns2,
         Command,
+        FileClock,
+        FileDiff,
         FileDigit,
         FileSymlink,
         FoldVertical,
@@ -39,6 +42,7 @@ gpui_kit_assets::icon_assets!(
         KeyRound,
         Keyboard,
         ListFilter,
+        Locate,
         Pencil,
         Pilcrow,
         Server,
@@ -50,6 +54,7 @@ gpui_kit_assets::icon_assets!(
         Trash,
         UnfoldVertical,
         Unlink,
+        UserSearch,
         X
     ]
 );
