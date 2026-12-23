@@ -135,8 +135,8 @@ struct Ready {
     spans: Spans,
     /// The file as someone else has changed it meanwhile, where the user has too.
     outside: Option<Arc<Conflict>>,
-    /// The write that is on its way, and the text it was made of.
-    saving: Option<(Arc<ResolveConflict>, u64)>,
+    /// The writes that are on their way, oldest first, each with the revision it was made of.
+    saving: Vec<(Arc<ResolveConflict>, u64)>,
     colouring: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -168,6 +168,34 @@ impl Open {
 }
 
 impl Ready {
+    /// Whether the text has something in it that isn't on disk, nor on its way there.
+    fn unsaved(&self) -> bool {
+        let newest = self.saving.last().map(|(_, revision)| *revision);
+        newest.unwrap_or(self.draft.saved) != self.draft.revision
+    }
+
+    /// The file is about to be staged as it is.
+    fn staging(&self) -> bool {
+        self.saving.iter().any(|(saving, _)| saving.stage)
+    }
+
+    /// Sends the text on its way to disk. Jobs run in order, so it goes over the write before.
+    fn write(&mut self, stage: bool, operations: &Operations, cx: &App) {
+        let mut saw = self.draft.saw.clone();
+        if let Some((before, _)) = self.saving.last() {
+            saw.worktree = Some(before.content.clone());
+        }
+        let request = Arc::new(ResolveConflict {
+            path: self.draft.conflict.path.clone(),
+            saw,
+            content: self.draft.content(cx),
+            executable: self.draft.executable,
+            stage,
+        });
+        self.saving.push((request.clone(), self.draft.revision));
+        operations.write(LocalWrite::ResolveConflict(request));
+    }
+
     fn spans(&self, pick: Pick) -> &[Span] {
         let version = match pick.source {
             Source::Ours => 0,
@@ -290,7 +318,7 @@ impl ConflictView {
         }
         // Another merge, or the next step of a rebase: its conflicts are others.
         if during != self.during {
-            self.kept.retain(|_, ready| ready.saving.is_some());
+            self.kept.retain(|_, ready| !ready.saving.is_empty());
             (self.settled, self.finished) = (0, false);
             self.undo = None;
         }
@@ -300,7 +328,7 @@ impl ConflictView {
         let repo = self.operations.repo().read(cx);
         if repo.changes().is_some() {
             self.kept
-                .retain(|path, ready| ready.saving.is_some() || repo.is_conflicted(path));
+                .retain(|path, ready| !ready.saving.is_empty() || repo.is_conflicted(path));
         }
         let back = |path: &mut RepoPath| self.operations.repo().read(cx).is_conflicted(path);
         if let Some(path) = self.reopening.take_if(back) {
@@ -409,7 +437,7 @@ impl ConflictView {
         let Some(conflict) = conflict else {
             // What was done here is as good as over, and the next file is on its way.
             let own = match &open.body {
-                Body::Text(ready) => ready.saving.is_some(),
+                Body::Text(ready) => !ready.saving.is_empty(),
                 Body::Special(special) => special.chosen,
                 _ => false,
             };
@@ -434,8 +462,8 @@ impl ConflictView {
                 draft.fresh = fresh.clone().or(draft.fresh.take());
                 let on_disk = &conflict.seen.worktree;
                 let known = draft.saw.worktree == *on_disk
-                    || (ready.saving.as_ref())
-                        .is_some_and(|(saving, _)| Some(&saving.content) == on_disk.as_ref());
+                    || (ready.saving.iter())
+                        .any(|(saving, _)| Some(&saving.content) == on_disk.as_ref());
                 if known {
                     cx.notify();
                     return;
@@ -454,15 +482,17 @@ impl ConflictView {
                 }
             }
         }
-        self.prepare(conflict, merge, fresh, window, cx);
+        self.prepare(conflict, merge, fresh, false, window, cx);
     }
 
-    /// Makes what the view shows of a conflict, off the UI thread.
+    /// Makes what the view shows of a conflict, off the UI thread. What the user has done since
+    /// is given up only when they `agreed` to that.
     fn prepare(
         &mut self,
         conflict: Arc<Conflict>,
         merge: Arc<Merge>,
         fresh: Option<Arc<[u8]>>,
+        agreed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -478,6 +508,14 @@ impl ConflictView {
             let start = start.await;
             let _ = this.update_in(cx, |view, window, cx| {
                 if view.open.as_ref().is_none_or(|open| open.path != path) {
+                    return;
+                }
+                if let Some(ready) = view.draft_mut()
+                    && ready.draft.is_changed()
+                    && !agreed
+                {
+                    ready.outside = Some(conflict);
+                    cx.notify();
                     return;
                 }
                 match start {
@@ -526,7 +564,7 @@ impl ConflictView {
             current,
             spans: Arc::default(),
             outside: None,
-            saving: None,
+            saving: Vec::new(),
             colouring: None,
             _subscriptions: subscriptions,
         };
@@ -650,12 +688,11 @@ impl ConflictView {
         let Some(ready) = self.ready_mut(&request.path) else {
             return;
         };
-        let Some((_, revision)) = ready
-            .saving
-            .take_if(|(saving, _)| Arc::ptr_eq(saving, request) || **saving == **request)
-        else {
+        let is = |saving: &Arc<ResolveConflict>| Arc::ptr_eq(saving, request);
+        let Some(at) = ready.saving.iter().position(|(saving, _)| is(saving)) else {
             return;
         };
+        let (_, revision) = ready.saving.remove(at);
         if well {
             ready.draft.saw.worktree = Some(request.content.clone());
             ready.draft.saved = revision;
@@ -874,7 +911,7 @@ impl ConflictView {
         self.set_lines(index, &[pick], !has, window, cx);
     }
 
-    /// Goes back to git's own merge of the file. The user can undo it like any other edit.
+    /// Goes back to git's own merge of the file, which it was before anyone touched it.
     fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ready) = self.draft_mut() else {
             return;
@@ -882,14 +919,6 @@ impl ConflictView {
         let Some(fresh) = ready.draft.fresh.clone() else {
             return;
         };
-        let same = ready.draft.merge.file.content() == &fresh;
-        if same {
-            // The conflicts are those already shown.
-            let all = (0..ready.draft.states.len()).map(|index| (index, Resolution::Open));
-            let all: Vec<_> = all.collect();
-            self.resolve(all, window, cx);
-            return;
-        }
         let mut conflict = (*ready.draft.conflict).clone();
         conflict.seen = ready.draft.saw.clone();
         let old = ready.draft.merge.clone();
@@ -946,31 +975,27 @@ impl ConflictView {
     // Saving.
 
     fn write(&mut self, stage: bool, cx: &mut Context<Self>) {
-        let Some(ready) = self.draft_mut() else {
-            return;
-        };
-        if ready.saving.is_some() {
-            return;
+        let operations = self.operations.clone();
+        if let Some(ready) = self.draft_mut() {
+            ready.write(stage, &operations, cx);
+            cx.notify();
         }
-        let request = Arc::new(ResolveConflict {
-            path: ready.draft.conflict.path.clone(),
-            saw: ready.draft.saw.clone(),
-            content: ready.draft.content(cx),
-            executable: ready.draft.executable,
-            stage,
-        });
-        ready.saving = Some((request.clone(), ready.draft.revision));
-        self.operations.write(LocalWrite::ResolveConflict(request));
-        cx.notify();
     }
 
-    /// Writes what is resolved so far to disk, if there is anything new. The file stays in
+    /// Writes what is resolved so far to disk, if there is anything new. The files stay in
     /// conflict. One changed by someone else is left for the user to decide about.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        let new = |ready: &Ready| ready.draft.is_changed() && ready.outside.is_none();
-        if self.draft().is_some_and(new) {
-            self.write(false, cx);
+        let operations = self.operations.clone();
+        let open = self.open.as_mut().and_then(|open| match &mut open.body {
+            Body::Text(ready) => Some(ready),
+            _ => None,
+        });
+        for ready in self.kept.values_mut().chain(open) {
+            if ready.unsaved() && ready.outside.is_none() {
+                ready.write(false, &operations, cx);
+            }
         }
+        cx.notify();
     }
 
     /// Stages the file as resolved, and asks first when markers would go in with it.
@@ -978,7 +1003,7 @@ impl ConflictView {
         let Some(ready) = self.draft() else {
             return;
         };
-        if ready.outside.is_some() || ready.saving.is_some() {
+        if ready.outside.is_some() || ready.staging() {
             return;
         }
         let open = ready.draft.open();
@@ -1038,7 +1063,7 @@ impl ConflictView {
         }
         if let ConflictKind::Text { merge, fresh } = &outside.kind {
             let (merge, fresh) = (merge.clone(), fresh.clone());
-            self.prepare(outside, merge, fresh, window, cx);
+            self.prepare(outside, merge, fresh, true, window, cx);
         }
     }
 

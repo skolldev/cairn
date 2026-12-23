@@ -243,9 +243,7 @@ impl ConflictView {
         let path = self.open.as_ref().map(|open| open.path.clone());
         let resolve = self.draft().map(|ready| {
             let done = ready.draft.open() == 0;
-            let staging =
-                |(saving, _): &(std::sync::Arc<cairn_repo::ResolveConflict>, u64)| saving.stage;
-            let busy = ready.saving.as_ref().is_some_and(staging);
+            let busy = ready.staging();
             Button::new("conflict-resolve")
                 .debug_selector(|| "conflict-resolve".to_owned())
                 .small()

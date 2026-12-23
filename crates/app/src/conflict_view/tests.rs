@@ -159,7 +159,7 @@ impl App<'_> {
             app.draw();
             app.conflict(|view| {
                 view.draft()
-                    .is_none_or(|ready| ready.saving.is_none() && !ready.draft.is_changed())
+                    .is_none_or(|ready| ready.saving.is_empty() && !ready.draft.is_changed())
             })
         });
     }
@@ -189,6 +189,7 @@ fn a_merge_is_resolved_and_committed_from_the_keyboard(cx: &mut TestAppContext) 
     assert!(app.shown("conflict-count:2/2"));
     let expected = "one\n2\n3\n4\n5\nsix\nseis\nsiete\n";
     assert_eq!(app.result(), expected);
+    // Seen red: the keys bound to the view alone, where the window's Commit takes this one.
     app.hit_keys(RESOLVE);
     app.until_ready("b.txt");
     assert_eq!(on_disk(&repo, "a.txt"), expected);
@@ -298,6 +299,7 @@ fn the_result_can_be_edited_and_every_step_undone(cx: &mut TestAppContext) {
         assert!(steps > 0, "redo never came back");
     }
 
+    // Seen red: the caret's conflict taken for the current one while the sides have the focus.
     // What the text is decides, so a side typed by hand is that side taken.
     app.hit_keys("n 2");
     let taken = app.ready(|ready| ready.draft.states[1].resolution.clone());
@@ -316,6 +318,7 @@ fn markers_that_are_left_are_asked_about(cx: &mut TestAppContext) {
     app.hit_keys("enter 1");
     app.hit_keys(RESOLVE);
     let asked = |app: &mut App| app.cx.update(gpui_component::WindowExt::has_active_dialog);
+    // Seen red: `mark_resolved` without counting what is open.
     assert!(asked(&mut app));
     assert_eq!(git(&repo, &["ls-files", "-u", "a.txt"]).lines().count(), 3);
     app.hit_keys("escape");
@@ -340,6 +343,7 @@ fn a_file_left_halfway_is_as_it_was(cx: &mut TestAppContext) {
     assert_eq!(git(&repo, &["ls-files", "-u", "a.txt"]).lines().count(), 3);
 
     app.open_conflict("a.txt");
+    // Seen red below: the draft dropped on leaving, whose undo is gone then.
     assert_eq!((app.result(), app.left()), (half, 1));
     app.hit_keys("enter u");
     assert_eq!(app.left(), 2);
@@ -356,6 +360,7 @@ fn closing_the_window_saves_what_is_resolved(cx: &mut TestAppContext) {
     let half = app.result();
     assert_ne!(on_disk(&repo, "a.txt"), half);
     app.cx.simulate_close();
+    // Seen red: a Quit without `save_first`.
     app.until("it has quit", |app| app.exited.get());
     assert_eq!(on_disk(&repo, "a.txt"), half);
 }
@@ -399,6 +404,7 @@ fn a_change_on_disk_is_the_users_to_settle(cx: &mut TestAppContext) {
         app.draw();
         app.shown("conflict-outside")
     });
+    // Seen red: the file from disk taken though the draft had changes.
     assert_eq!(app.result(), own);
     app.hit_keys("secondary-s");
     assert_eq!(on_disk(&repo, "a.txt"), second, "nothing is saved over it");
@@ -406,6 +412,15 @@ fn a_change_on_disk_is_the_users_to_settle(cx: &mut TestAppContext) {
     app.hit_keys("secondary-s");
     app.until_written();
     assert_eq!(on_disk(&repo, "a.txt"), own);
+
+    app.hit_keys("u");
+    std::fs::write(repo.join("a.txt"), &second).unwrap();
+    app.until("the view asks again", |app| {
+        app.draw();
+        app.shown("conflict-outside")
+    });
+    app.click("outside-load");
+    app.until("the file from disk is shown", |app| app.result() == second);
     assert_eq!(app.failures(), [""; 0]);
 }
 
@@ -435,4 +450,82 @@ fn a_file_one_side_deleted_is_kept_or_deleted_with_one_key(cx: &mut TestAppConte
     assert!(!repo.join("b.txt").exists());
     assert_eq!(git(&repo, &["status", "--porcelain"]), "D  b.txt\n");
     assert_eq!(app.failures(), [""; 0]);
+}
+
+#[gpui::test]
+fn starting_over_brings_back_gits_own_merge(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = two_files(dir.path());
+    let start = on_disk(&repo, "a.txt");
+    // Half resolved in an editor before Cairn saw it, with a change of the user's own.
+    let edited = start
+        .replace("<<<<<<< HEAD\none\n=======\nuno\n>>>>>>> topic\n", "both\n")
+        .replace("3\n", "three\n");
+    std::fs::write(repo.join("a.txt"), &edited).unwrap();
+    let mut app = open(cx, Some(&repo));
+    app.open_conflict("a.txt");
+    assert_eq!((app.left(), app.result()), (1, edited.clone()));
+    app.hit_keys("enter 1");
+    assert_eq!(app.left(), 0);
+    let conflict = app
+        .workspace
+        .read_with(app.cx, |workspace, _| workspace.conflict.clone());
+    // As the dialog's button does.
+    conflict.update_in(app.cx, |view, window, cx| view.start_over(window, cx));
+    app.until("git's merge is back", |app| app.result() == start);
+    assert_eq!(app.left(), 2);
+    app.draw();
+    app.hit_keys("secondary-s");
+    app.until_written();
+    assert_eq!(on_disk(&repo, "a.txt"), start);
+}
+
+/// Each step of a rebase has conflicts of its own, in the same file too.
+#[gpui::test]
+fn the_next_step_of_a_rebase_starts_afresh(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = merging(
+        dir.path(),
+        &[("a.txt", "1\n2\n3\n4\n5\n6\n")],
+        &[("a.txt", "one\n2\n3\n4\n5\nsix\n")],
+        &[("a.txt", "uno\n2\n3\n4\n5\n6\n")],
+    );
+    git(&repo, &["merge", "--abort"]);
+    git(&repo, &["switch", "--quiet", "topic"]);
+    write(&repo, &[("a.txt", "uno\n2\n3\n4\n5\nseis\n")]);
+    git(&repo, &["commit", "--quiet", "-m", "Second on topic"]);
+    let rebase = Invocation::new(JobClass::LocalWrite, &repo).args(["rebase", "main"]);
+    let stopped = Git::shared().unwrap().run(&rebase).unwrap();
+    assert!(!stopped.status.success(), "it didn't conflict");
+
+    let mut app = open(cx, Some(&repo));
+    app.open_conflict("a.txt");
+    let continues = |app: &mut App| {
+        app.until("the step is resolved", |app| {
+            app.draw();
+            app.shown("conflicts-continue")
+        });
+        app.click("conflicts-continue");
+    };
+    app.hit_keys("enter 2");
+    app.hit_keys(RESOLVE);
+    continues(&mut app);
+
+    app.open_conflict("a.txt");
+    app.until("the second step's conflict is shown", |app| {
+        app.result().contains("seis")
+    });
+    assert!(!app.shown("conflict-undo"));
+    assert_eq!(app.left(), 1);
+    app.draw();
+    app.hit_keys("enter 2");
+    assert_eq!(app.result(), "uno\n2\n3\n4\n5\nseis\n");
+    app.hit_keys(RESOLVE);
+    continues(&mut app);
+    app.until("the rebase is over", |app| {
+        app.draw();
+        !app.shown("in-progress")
+    });
+    let log = git(&repo, &["log", "--format=%s", "-3"]);
+    assert_eq!(log, "Second on topic\nOn topic\nOn main\n");
 }

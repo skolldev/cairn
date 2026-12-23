@@ -126,6 +126,7 @@ fn a_side_taken_everywhere_is_what_git_makes_of_it() {
 
         for style in [&[][..], &["--diff3"], &["--zdiff3"]] {
             let merge = merge(versions, &git(&repo, versions, style));
+            // Seen red: `anchors` taking the first place it guesses, without comparing the lines.
             check(&merge);
             conflicts += merge.conflicts();
             let same = |sources: &[Source], how: &str| {
@@ -206,6 +207,7 @@ fn single_lines_are_picked_in_the_order_of_the_file() {
 
     let written = Resolution::Text(b"mine".to_vec());
     let more = merge.toggle(0, &written, dos);
+    // Seen red: `end_line` leaving the last line as it is.
     assert_eq!(*merge.text(0, &more), *b"mine\ndos\n");
     assert_eq!(merge.recognise(0, b"mine\ndos\n"), more);
 }
@@ -244,6 +246,7 @@ fn markers_a_file_has_of_its_own_are_no_conflict() {
     let merge = merge(versions, &git(&repo, versions, &[]));
     check(&merge);
     assert_eq!(merge.conflicts(), 1);
+    // Seen red: `blocks` taking the first row of `=` for the separator.
     // Which of the two rows of `=` between the markers is git's shows by what fits the sides.
     assert_eq!(resolved(&merge, &[Source::Ours]), ours);
     assert_eq!(resolved(&merge, &[Source::Theirs]), theirs);

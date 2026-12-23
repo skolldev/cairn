@@ -245,6 +245,7 @@ fn line_endings_stay_as_they_are() {
             lines.join("\r\n"),
             "autocrlf={autocrlf}"
         );
+        // Seen red: the sides read with `cat-file blob`, without `--filters`.
         let index = sandbox.git(&["show", &format!(":{FILE}")]);
         assert_eq!(index, lines.join(stored), "autocrlf={autocrlf}");
         assert_eq!(porcelain(&sandbox), "M  \"a dir/file.txt\"\n");
@@ -260,6 +261,7 @@ fn a_file_someone_else_changed_is_left_alone() {
 
     let edited = sandbox.read(FILE) + "from an editor\n";
     sandbox.put(FILE, &edited);
+    // Seen red: `replace` without its look at what is on disk.
     let error = sandbox.fails(resolution(&found, whole.clone(), true));
     assert!(error.contains("has changed since"), "{error}");
     assert_eq!(sandbox.read(FILE), edited);
@@ -291,6 +293,7 @@ fn another_conflict_in_the_same_file_is_left_alone() {
         "set",
     ]);
     assert_eq!(sandbox.read(FILE), before);
+    // Seen red: `resolve` without comparing the stages.
     let error = sandbox.fails(resolution(&found, "x\n", true));
     assert!(error.contains("has changed since"), "{error}");
     assert_eq!(sandbox.read(FILE), before);
@@ -318,6 +321,7 @@ fn a_resolution_can_be_taken_back_until_the_merge_goes_on() {
 
     sandbox.done(resolution(&found, &content[..], true));
     sandbox.done(LocalWrite::Continue { message: None });
+    // Seen red: `reopen` without its look at HEAD.
     let error = sandbox.fails(reopen);
     assert!(error.contains("has gone on"), "{error}");
     assert_eq!(porcelain(&sandbox), "");
@@ -358,6 +362,7 @@ fn a_file_with_its_own_marker_size_and_diff3_shows_the_base() {
     assert!(sandbox.read(FILE).contains("\n|||||||||||| "));
     let found = conflict(&sandbox.repo, FILE).unwrap();
     let merge = text(&found).0;
+    // Seen red: the default size whatever `conflict-marker-size` says.
     assert_eq!((merge.conflicts(), merge.marker_size()), (2, 12));
     assert_eq!(merge.base.slice(merge.base_of(1)), b"10\n");
     sandbox.done(resolution(&found, taken(&found, &[Source::Base]), true));
@@ -560,6 +565,7 @@ fn the_merged_file_can_be_run_when_one_side_made_it_so() {
     let found = conflict(&sandbox.repo, "run").unwrap();
     assert_eq!(found.executable, Some(true));
     sandbox.done(resolution(&found, "both\n", true));
+    // Seen red on Windows: without `update-index --chmod`.
     assert_eq!(staged(&sandbox, "run"), "100755");
 
     let found = conflict(&sandbox.repo, "added").unwrap();
@@ -599,6 +605,7 @@ fn the_conflict_shown_follows_the_file() {
     let first = conflict(&sandbox.repo, FILE).unwrap();
     let half = text(&first).0.resolve(&[Resolution::Text(b"x\n".to_vec())]);
     sandbox.put(FILE, std::str::from_utf8(&half).unwrap());
+    // Seen red: `refresh_conflict` leaving out a change to the worktree alone.
     shows(&mut sandbox, &has(1));
     sandbox.write(LocalWrite::MarkResolved(vec![RepoPath::new(FILE)]));
     let last = sandbox.seen.iter().rev().find_map(|s| match s {
