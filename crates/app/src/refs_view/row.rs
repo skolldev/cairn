@@ -8,7 +8,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::rows::{Row, Section};
 use super::{ROW_HEIGHT, RefsView};
@@ -438,6 +438,10 @@ pub(super) fn icon(name: IconName, color: gpui::Hsla) -> impl IntoElement {
 /// A tooltip of a name, and under it what else there is to say.
 pub(super) fn described(lines: Vec<String>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |window, cx| {
+        // A double-click can have opened a dialog by now, which this would cover.
+        if window.has_active_dialog(cx) {
+            return cx.new(|_| gpui::Empty).into();
+        }
         let lines = lines.clone();
         Tooltip::element(move |_, cx| {
             let muted = cx.palette().muted;

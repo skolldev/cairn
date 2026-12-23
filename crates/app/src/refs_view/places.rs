@@ -61,10 +61,20 @@ impl RefsView {
             locked.clone(),
         ];
         let selector = format!("sidebar:locked:{}", worktree.path.display());
+        // Its name is what tells it from the others, so what it has gives way first.
+        let mut has = div();
+        has.style().flex_shrink = Some(10_000.);
         element
             .when(worktree.is_current, |row| row.text_color(palette.accent))
             .child(icon(kind, color))
-            .child(label_of(repo_name(&worktree.path)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(repo_name(&worktree.path)),
+            )
+            .child(div().flex_1())
             .children(locked.map(|_| {
                 div()
                     .debug_selector(|| selector)
@@ -72,9 +82,7 @@ impl RefsView {
                     .child(icon(IconName::Lock, palette.muted))
             }))
             .child(
-                div()
-                    .flex_none()
-                    .max_w(gpui::relative(0.5))
+                has.min_w_0()
                     .truncate()
                     .pr_1()
                     .text_size(px(11.))

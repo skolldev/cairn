@@ -209,7 +209,7 @@ impl Operations {
             return;
         }
         let main = repo.worktrees().iter().find(|worktree| worktree.is_main);
-        let main = main.map_or(here, |main| main.path.components().collect());
+        let main = main.map_or(here, |main| main.path.clone());
         let from = repo.head_name();
         let make = {
             let repo = self.repo.clone();

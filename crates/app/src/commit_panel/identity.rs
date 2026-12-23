@@ -142,7 +142,7 @@ impl Render for IdentityForm {
                 div()
                     .text_xs()
                     .text_color(palette.muted)
-                    .child("git doesn't know you yet. Your name and email go on every commit."),
+                    .child("git puts this on every commit you make."),
             )
             .child(field("Name", "identity:name", &self.name))
             .child(field("Email", "identity:email", &self.email))
@@ -150,36 +150,42 @@ impl Render for IdentityForm {
                 problem.map(|problem| div().text_xs().text_color(palette.danger).child(problem)),
             )
             .child(
-                RadioGroup::vertical("identity-scope")
-                    .selected_index(Some(usize::from(!self.everywhere)))
-                    .on_click(cx.listener(|form, chosen: &usize, _, cx| {
-                        form.everywhere = *chosen == 0;
-                        cx.notify();
-                    }))
-                    .children(
-                        ["For all repositories", "For this repository only"]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(ix, label)| {
-                                Radio::new(("identity-scope", ix)).small().child(
-                                    div()
-                                        .debug_selector(move || format!("identity:scope:{ix}"))
-                                        .child(label),
-                                )
-                            }),
+                // On one line, since a small window has little room above the message.
+                h_flex()
+                    .items_end()
+                    .justify_between()
+                    .child(
+                        RadioGroup::vertical("identity-scope")
+                            .selected_index(Some(usize::from(!self.everywhere)))
+                            .on_click(cx.listener(|form, chosen: &usize, _, cx| {
+                                form.everywhere = *chosen == 0;
+                                cx.notify();
+                            }))
+                            .children(
+                                ["For all repositories", "For this repository only"]
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(ix, label)| {
+                                        Radio::new(("identity-scope", ix)).small().child(
+                                            div()
+                                                .debug_selector(move || {
+                                                    format!("identity:scope:{ix}")
+                                                })
+                                                .child(label),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        Button::new("save-identity")
+                            .debug_selector(|| "identity:save".to_owned())
+                            .small()
+                            .primary()
+                            .label("Save")
+                            .loading(self.saving)
+                            .disabled(name.is_empty() || email.is_empty() || problem.is_some())
+                            .on_click(cx.listener(|form, _, _, cx| form.save(cx))),
                     ),
-            )
-            .child(
-                h_flex().justify_end().child(
-                    Button::new("save-identity")
-                        .debug_selector(|| "identity:save".to_owned())
-                        .small()
-                        .primary()
-                        .label("Save")
-                        .loading(self.saving)
-                        .disabled(name.is_empty() || email.is_empty() || problem.is_some())
-                        .on_click(cx.listener(|form, _, _, cx| form.save(cx))),
-                ),
             )
     }
 }

@@ -22,7 +22,7 @@ mod worktrees;
 mod worktrees_tests;
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -72,8 +72,7 @@ impl Operations {
 
     /// Opens the repository in this folder in the tab that has it, or in a new one.
     pub fn open_in_tab(&self, path: &Path, window: &mut Window, cx: &mut App) {
-        // git writes slashes on Windows too, and the rest of the window doesn't.
-        let path: PathBuf = path.components().collect();
+        let path = path.to_owned();
         let tabs = self.tabs.clone();
         // Deferred, because the tabs look at the workspace this is called from.
         window.defer(cx, move |window, cx| {

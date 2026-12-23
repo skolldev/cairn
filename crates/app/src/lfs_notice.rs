@@ -5,14 +5,15 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use cairn_repo::Lfs;
-use gpui::{App, Global, ParentElement as _, Styled as _, Window, prelude::*};
-use gpui_component::button::Button;
+use gpui::{App, ClipboardItem, Global, ParentElement as _, Styled as _, Window, prelude::*};
+use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::Notification;
 use gpui_component::{Sizable as _, WindowExt as _, h_flex};
 
 use crate::app_data;
 
 const SITE: &str = "https://git-lfs.com";
+const SET_UP: &str = "git lfs install";
 
 /// The repositories it was said of. `file` keeps them, a path a line.
 #[derive(Default)]
@@ -43,6 +44,7 @@ pub fn tell(lfs: Lfs, workdir: PathBuf, window: &mut Window, cx: &mut App) {
             "Its large files show as small text files until you run git lfs install.",
         ),
     };
+    let installed = lfs == Lfs::NotSetUp;
     let told = cx.default_global::<Told>();
     if !told.repositories.insert(workdir.clone()) {
         return;
@@ -67,30 +69,52 @@ pub fn tell(lfs: Lfs, workdir: PathBuf, window: &mut Window, cx: &mut App) {
             if before.await {
                 return;
             }
-            let _ = cx.update(|window, cx| show(title, message, window, cx));
+            let _ = cx.update(|window, cx| show(title, message, installed, window, cx));
         })
         .detach();
 }
 
 struct LfsNotice;
 
-fn show(title: &'static str, message: &'static str, window: &mut Window, cx: &mut App) {
+fn show(
+    title: &'static str,
+    message: &'static str,
+    installed: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let note = Notification::warning(message)
         .title(title)
         .id::<LfsNotice>()
         .autohide(false)
-        .content(|_, _, _| {
+        .content(move |_, _, _| {
+            let way_on = if installed {
+                Button::new("copy-lfs-install")
+                    .label(format!("Copy “{SET_UP}”"))
+                    .on_click(|_, window, cx| {
+                        window.remove_notification::<LfsNotice>(cx);
+                        cx.write_to_clipboard(ClipboardItem::new_string(SET_UP.to_owned()));
+                    })
+            } else {
+                Button::new("get-lfs")
+                    .label("Open git-lfs.com")
+                    .on_click(|_, window, cx| {
+                        window.remove_notification::<LfsNotice>(cx);
+                        cx.open_url(SITE);
+                    })
+            };
             h_flex()
+                .debug_selector(|| "lfs".to_owned())
                 .pt_2()
+                .gap_2()
+                .child(way_on.small())
                 .child(
-                    Button::new("get-lfs")
-                        .debug_selector(|| "lfs:get".to_owned())
+                    Button::new("dismiss-lfs")
+                        .debug_selector(|| "lfs:dismiss".to_owned())
+                        .ghost()
                         .small()
-                        .label("Open git-lfs.com")
-                        .on_click(|_, window, cx| {
-                            window.remove_notification::<LfsNotice>(cx);
-                            cx.open_url(SITE);
-                        }),
+                        .label("Dismiss")
+                        .on_click(|_, window, cx| window.remove_notification::<LfsNotice>(cx)),
                 )
                 .into_any_element()
         });
