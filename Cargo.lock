@@ -806,7 +806,6 @@ dependencies = [
  "criterion",
  "libc",
  "notify 8.2.1",
- "redb",
  "tempfile",
  "tracing",
  "tracing-subscriber",
@@ -6434,15 +6433,6 @@ name = "reborrow"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
-
-[[package]]
-name = "redb"
-version = "4.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b317ef681e18f6091efbfab532eaf924a135c492d9d0299d0fbfae07e92a39b"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "redox_syscall"
