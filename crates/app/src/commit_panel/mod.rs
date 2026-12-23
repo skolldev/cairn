@@ -1,54 +1,197 @@
-//! The working tree's panel: Staged, Unstaged and untracked files, and the commit message.
+//! The working tree's panel: the files in conflict, Unstaged with the untracked files among them,
+//! Staged, and the box that commits.
 
+mod commit_box;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cairn_repo::{ChangeKind, ChangesSnapshot, FileChange, UntrackedSnapshot};
+use cairn_repo::{
+    ChangeKind, ChangesSnapshot, CommitSnapshot, DiffRequest, DiffSource, InProgress, JobKind,
+    JobSnapshot, JobState, LocalWrite, RepoPath, Side, UntrackedSnapshot,
+};
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window,
-    div, prelude::*, px, rgb,
+    AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
+    Subscription, Window, div, prelude::*, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::label::Label;
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::{
+    Disableable, IconName, Sizable, h_flex, resizable_panel, v_flex, v_resizable,
 };
 
+use crate::actions;
+use crate::file_list::{self, FileItem, FileList, FileListEvent};
 use crate::operations::Operations;
-use crate::selection::Selection;
+use crate::repo_model::RepoModel;
+use crate::selection::{Selected, Selection};
+use crate::theme::ActivePalette;
+use commit_box::{CommitBox, Counts};
 
-const DIM: u32 = 0x7d8590;
-const ERROR: u32 = 0xff7a90;
+/// The panel's lists, from the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum List {
+    Conflicts,
+    Unstaged,
+    Staged,
+}
 
 pub struct CommitPanel {
-    _operations: Operations,
-    _selection: Entity<Selection>,
+    operations: Operations,
+    selection: Entity<Selection>,
     staged: Option<Arc<ChangesSnapshot>>,
     unstaged: Option<Arc<ChangesSnapshot>>,
     untracked: Option<Arc<UntrackedSnapshot>>,
+    conflicts_list: Entity<FileList>,
+    unstaged_list: Entity<FileList>,
+    staged_list: Entity<FileList>,
+    commit_box: Entity<CommitBox>,
+    /// The repository shown, while it isn't being replaced by another.
+    workdir: Option<PathBuf>,
+    /// The files a Job is moving between the lists, and whether it has ended: the next read
+    /// after that says where they went.
+    moving: HashMap<RepoPath, bool>,
+    /// The list the open file was last in.
+    open_in: Option<List>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl CommitPanel {
     pub fn new(
         operations: Operations,
         selection: Entity<Selection>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&selection, |_, _, cx| cx.notify()).detach();
+        let menu = |list: List| {
+            let operations = operations.clone();
+            move |menu: PopupMenu, files: &[FileItem], _: &mut Window, cx: &mut App| {
+                file_menu(menu, list, files, &operations, cx)
+            }
+        };
+        let conflicts_list = cx.new(|cx| {
+            let operations = operations.clone();
+            FileList::new("conflicts", cx)
+                .menu(menu(List::Conflicts))
+                .below(px(50.), move |file, _, cx| {
+                    resolve_buttons(file, &operations, cx)
+                })
+        });
+        let unstaged_list = cx.new(|cx| {
+            FileList::new("unstaged", cx)
+                .button(IconName::Plus, "Stage (Space)")
+                .menu(menu(List::Unstaged))
+                .takes_drops()
+        });
+        let staged_list = cx.new(|cx| {
+            FileList::new("staged", cx)
+                .button(IconName::Minus, "Unstage (Space)")
+                .menu(menu(List::Staged))
+                .takes_drops()
+        });
+        let subscriptions = vec![
+            cx.subscribe(&conflicts_list, |this, _, event, cx| {
+                this.on_list(List::Conflicts, event, cx);
+            }),
+            cx.subscribe(&unstaged_list, |this, _, event, cx| {
+                this.on_list(List::Unstaged, event, cx);
+            }),
+            cx.subscribe(&staged_list, |this, _, event, cx| {
+                this.on_list(List::Staged, event, cx);
+            }),
+            cx.observe(&selection, |this, selection, cx| {
+                if *selection.read(cx).selected() == Selected::WorkingTree {
+                    this.commit_box.read(cx).shown_again();
+                }
+                this.mark_open(cx);
+            }),
+            cx.observe(operations.repo(), |this, repo, cx| {
+                this.repo_changed(&repo, cx);
+            }),
+        ];
         Self {
-            _operations: operations,
-            _selection: selection,
+            commit_box: cx.new(|cx| CommitBox::new(operations.clone(), window, cx)),
+            operations,
+            selection,
             staged: None,
             unstaged: None,
             untracked: None,
+            conflicts_list,
+            unstaged_list,
+            staged_list,
+            workdir: None,
+            moving: HashMap::new(),
+            open_in: None,
+            _subscriptions: subscriptions,
         }
     }
 
-    pub fn set_staged(&mut self, snapshot: Arc<ChangesSnapshot>) {
+    pub fn set_staged(&mut self, snapshot: Arc<ChangesSnapshot>, cx: &mut Context<Self>) {
         self.staged = Some(snapshot);
+        self.lists_read(cx);
     }
 
-    pub fn set_unstaged(&mut self, snapshot: Arc<ChangesSnapshot>) {
+    pub fn set_unstaged(&mut self, snapshot: Arc<ChangesSnapshot>, cx: &mut Context<Self>) {
         self.unstaged = Some(snapshot);
+        self.lists_read(cx);
     }
 
-    pub fn set_untracked(&mut self, snapshot: Arc<UntrackedSnapshot>) {
+    pub fn set_untracked(&mut self, snapshot: Arc<UntrackedSnapshot>, cx: &mut Context<Self>) {
         self.untracked = Some(snapshot);
+        self.lists_read(cx);
+    }
+
+    /// The commit an amend asked for, when it is that one.
+    pub fn set_commit(&mut self, commit: &CommitSnapshot, cx: &mut Context<Self>) {
+        self.commit_box
+            .update(cx, |commit_box, cx| commit_box.commit_read(commit, cx));
+    }
+
+    pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) {
+        self.commit_box
+            .update(cx, |commit_box, cx| commit_box.record_job(job, cx));
+        if let (JobKind::Write(write), JobState::Done(result)) = (&job.kind, &job.state)
+            && self.workdir.as_ref() == Some(&job.workdir)
+        {
+            self.moved(write, result.is_ok(), cx);
+        }
+    }
+
+    /// Commits what is staged with the message in the box, or says there why it can't.
+    pub fn commit(&mut self, cx: &mut Context<Self>) {
+        self.commit_box
+            .update(cx, |commit_box, cx| commit_box.commit(cx));
+    }
+
+    pub fn focus_message(&self, window: &mut Window, cx: &mut App) {
+        self.commit_box
+            .clone()
+            .update(cx, |commit_box, cx| commit_box.focus(window, cx));
+    }
+
+    /// Stages everything but the files in conflict, which staging would mark as resolved.
+    pub fn stage_all(&mut self, cx: &mut Context<Self>) {
+        let paths = self.paths(List::Unstaged, cx);
+        if paths.is_empty() {
+            return;
+        }
+        let write = if self.conflicts_list.read(cx).items().is_empty() {
+            LocalWrite::StageAll
+        } else {
+            LocalWrite::Stage(paths.clone())
+        };
+        self.move_files(List::Unstaged, paths, write, cx);
+    }
+
+    pub fn unstage_all(&mut self, cx: &mut Context<Self>) {
+        let paths = self.paths(List::Staged, cx);
+        if !paths.is_empty() {
+            self.move_files(List::Staged, paths, LocalWrite::UnstageAll, cx);
+        }
     }
 
     /// Tells the Budget harness what this view shows.
@@ -70,85 +213,695 @@ impl CommitPanel {
             }
         }
     }
-}
 
-impl Render for CommitPanel {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("status")
-            .size_full()
-            .overflow_y_scroll()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(section("Staged", self.staged.as_ref().map(|s| changes(s))))
-            .child(section(
-                "Unstaged",
-                self.unstaged.as_ref().map(|s| changes(s)),
-            ))
-            .child(section(
-                "Untracked",
-                self.untracked.as_ref().map(|s| untracked(s)),
-            ))
+    fn list(&self, list: List) -> &Entity<FileList> {
+        match list {
+            List::Conflicts => &self.conflicts_list,
+            List::Unstaged => &self.unstaged_list,
+            List::Staged => &self.staged_list,
+        }
+    }
+
+    fn paths(&self, list: List, cx: &App) -> Vec<RepoPath> {
+        let items = self.list(list).read(cx).items();
+        items.iter().map(|item| item.path.clone()).collect()
+    }
+
+    /// Another repository's files must not stay on screen while it opens.
+    fn repo_changed(&mut self, repo: &Entity<RepoModel>, cx: &mut Context<Self>) {
+        let workdir = repo.read(cx).workdir().map(Path::to_owned);
+        if workdir.is_none() && self.workdir.is_some() {
+            self.staged = None;
+            self.unstaged = None;
+            self.untracked = None;
+            self.moving.clear();
+            self.open_in = None;
+            self.fill_lists(cx);
+        }
+        self.workdir = workdir;
+        cx.notify();
+    }
+
+    /// A list was read: shows it, and lets go of the files whose Jobs had ended before.
+    fn lists_read(&mut self, cx: &mut Context<Self>) {
+        self.moving.retain(|_, ended| !*ended);
+        self.fill_lists(cx);
+        let moving = &self.moving;
+        for list in [&self.unstaged_list, &self.staged_list, &self.conflicts_list] {
+            list.update(cx, |list, cx| {
+                list.stay(|path| !moving.contains_key(path), cx);
+            });
+        }
+        self.follow_open_file(cx);
+        cx.notify();
+    }
+
+    fn fill_lists(&mut self, cx: &mut Context<Self>) {
+        let changes = |snapshot: &Option<Arc<ChangesSnapshot>>| {
+            let changes = snapshot.as_ref().and_then(|s| s.result.as_ref().ok());
+            changes.map(Vec::as_slice).unwrap_or_default().to_vec()
+        };
+        let (conflicts, unstaged): (Vec<_>, Vec<_>) = changes(&self.unstaged)
+            .into_iter()
+            .partition(|change| change.kind == ChangeKind::Unmerged);
+        let untracked = self.untracked.as_ref().and_then(|s| s.result.as_ref().ok());
+        let mut unstaged: Vec<FileItem> = unstaged.iter().map(FileItem::from).collect();
+        unstaged.extend(
+            untracked
+                .into_iter()
+                .flatten()
+                .cloned()
+                .map(FileItem::untracked),
+        );
+        unstaged.sort_by(|a, b| a.path.cmp(&b.path));
+        let staged: Vec<FileItem> = changes(&self.staged)
+            .iter()
+            // A path in conflict is in both lists, and only the section on top can settle it.
+            .filter(|change| change.kind != ChangeKind::Unmerged)
+            .map(FileItem::from)
+            .collect();
+        let conflicts: Vec<FileItem> = conflicts.iter().map(FileItem::from).collect();
+        let counts = Counts {
+            staged: staged.len(),
+            unstaged: unstaged.len(),
+            conflicts: conflicts.len(),
+            known: self.staged.is_some() && self.unstaged.is_some() && self.untracked.is_some(),
+        };
+        for (list, items) in [
+            (List::Conflicts, conflicts),
+            (List::Unstaged, unstaged),
+            (List::Staged, staged),
+        ] {
+            self.list(list)
+                .clone()
+                .update(cx, |list, cx| list.set_items(items, cx));
+        }
+        self.commit_box
+            .update(cx, |commit_box, cx| commit_box.set_counts(counts, cx));
+    }
+
+    /// The list the open file belongs to, while the working tree is what is selected.
+    fn open_file(&self, cx: &App) -> Option<(Option<List>, DiffRequest)> {
+        let selection = self.selection.read(cx);
+        let file = selection.file()?;
+        let has = |list: List| self.list(list).read(cx).contains(&file.path);
+        let lists: &[List] = match &file.source {
+            DiffSource::Staged => &[List::Staged],
+            DiffSource::Unstaged | DiffSource::Untracked => &[List::Conflicts, List::Unstaged],
+            _ => return None,
+        };
+        let list = lists.iter().copied().find(|list| has(*list));
+        Some((list, file.clone()))
+    }
+
+    /// Marks the row whose diff is open.
+    fn mark_open(&mut self, cx: &mut Context<Self>) {
+        let open = self.open_file(cx);
+        if let Some((Some(list), _)) = &open {
+            self.open_in = Some(*list);
+        }
+        for list in [List::Conflicts, List::Unstaged, List::Staged] {
+            let path = match &open {
+                Some((Some(at), file)) if *at == list => Some(file.path.clone()),
+                _ => None,
+            };
+            self.list(list)
+                .clone()
+                .update(cx, |list, cx| list.set_open(path, cx));
+        }
+        cx.notify();
+    }
+
+    /// Goes on to the next file when the open one has left its list, as after its last change
+    /// was staged, and closes it when none is left.
+    fn follow_open_file(&mut self, cx: &mut Context<Self>) {
+        let Some((list, file)) = self.open_file(cx) else {
+            return;
+        };
+        match list {
+            Some(list) => {
+                // Git may have started or stopped tracking it.
+                let source = self
+                    .list(list)
+                    .read(cx)
+                    .item(&file.path)
+                    .map(|item| source(list, item));
+                if let Some(source) = source
+                    && source != file.source
+                {
+                    let selection = self.selection.clone();
+                    selection.update(cx, |selection, cx| {
+                        selection.open_file(source, file.path, file.from, cx);
+                    });
+                }
+                self.mark_open(cx);
+            }
+            None if self.answered(&file.source) => self.open_current(cx),
+            None => {}
+        }
+    }
+
+    /// Whether the lists that could hold a file from `source` were read without an error.
+    fn answered(&self, source: &DiffSource) -> bool {
+        let read = |list: &Option<Arc<ChangesSnapshot>>| {
+            list.as_ref().is_some_and(|list| list.result.is_ok())
+        };
+        match source {
+            DiffSource::Staged => read(&self.staged),
+            _ => {
+                read(&self.unstaged)
+                    && self
+                        .untracked
+                        .as_ref()
+                        .is_some_and(|list| list.result.is_ok())
+            }
+        }
+    }
+
+    /// Opens the file under the cursor of the list the last one was in, or none.
+    fn open_current(&mut self, cx: &mut Context<Self>) {
+        let next = self.open_in.and_then(|list| {
+            let item = self.list(list).read(cx).current()?.clone();
+            Some((list, item))
+        });
+        match next {
+            Some((list, item)) => self.show(list, &item, cx),
+            None => self
+                .selection
+                .update(cx, |selection, cx| selection.close_file(cx)),
+        }
+    }
+
+    fn show(&mut self, list: List, item: &FileItem, cx: &mut Context<Self>) {
+        self.open_in = Some(list);
+        self.selection.update(cx, |selection, cx| {
+            if item.is_directory() {
+                // There is no diff of a directory, and the last file's would be the wrong one.
+                selection.close_file(cx);
+            } else {
+                selection.open_file(source(list, item), item.path.clone(), item.from.clone(), cx);
+            }
+        });
+    }
+
+    fn on_list(&mut self, list: List, event: &FileListEvent, cx: &mut Context<Self>) {
+        match event {
+            FileListEvent::Show(item) => {
+                self.clear_others(list, cx);
+                self.show(list, item, cx);
+            }
+            FileListEvent::Selected => self.clear_others(list, cx),
+            FileListEvent::Act(paths) => self.act(list, paths.clone(), cx),
+            FileListEvent::Dropped(paths) => match list {
+                List::Staged => self.act(List::Unstaged, paths.clone(), cx),
+                List::Unstaged => self.act(List::Staged, paths.clone(), cx),
+                List::Conflicts => {}
+            },
+        }
+    }
+
+    /// Only one list has a selection, so that it is clear what a key acts on.
+    fn clear_others(&mut self, but: List, cx: &mut Context<Self>) {
+        for list in [List::Conflicts, List::Unstaged, List::Staged] {
+            if list != but {
+                self.list(list)
+                    .clone()
+                    .update(cx, |list, cx| list.clear_selection(cx));
+            }
+        }
+    }
+
+    /// Moves files out of `list` into the other one.
+    fn act(&mut self, list: List, paths: Vec<RepoPath>, cx: &mut Context<Self>) {
+        let write = match list {
+            List::Unstaged => LocalWrite::Stage(paths.clone()),
+            List::Staged => LocalWrite::Unstage(paths.clone()),
+            // Resolving a conflict is never a stray key press.
+            List::Conflicts => return,
+        };
+        self.move_files(list, paths, write, cx);
+    }
+
+    /// Sends `write`, and goes on to the next file at once: the lists follow when git is done,
+    /// but the keyboard doesn't wait for it.
+    fn move_files(
+        &mut self,
+        list: List,
+        paths: Vec<RepoPath>,
+        write: LocalWrite,
+        cx: &mut Context<Self>,
+    ) {
+        self.moving
+            .extend(paths.iter().cloned().map(|path| (path, false)));
+        let open = self.open_file(cx).map(|(_, file)| file);
+        let leaves = open
+            .as_ref()
+            .filter(|file| self.open_in == Some(list) && paths.contains(&file.path));
+        let next = self.list(list).clone().update(cx, |from, cx| {
+            // A row's button can move the open file while the cursor is on another.
+            if let Some(file) = leaves
+                && from
+                    .current()
+                    .is_none_or(|item| !paths.contains(&item.path))
+            {
+                from.select(&file.path, cx);
+            }
+            from.leave(&paths, cx)
+        });
+        if next && open.is_some() {
+            self.open_in = Some(list);
+            self.open_current(cx);
+        }
+        self.operations.write(write);
+        cx.notify();
+    }
+
+    /// The Job that made `write` has ended.
+    fn moved(&mut self, write: &LocalWrite, well: bool, cx: &mut Context<Self>) {
+        let touched = |path: &RepoPath| match write {
+            LocalWrite::Stage(paths) | LocalWrite::Unstage(paths) => paths.contains(path),
+            LocalWrite::StageAll | LocalWrite::UnstageAll => true,
+            _ => false,
+        };
+        if well {
+            for (path, ended) in &mut self.moving {
+                *ended |= touched(path);
+            }
+            return;
+        }
+        self.moving.retain(|path, _| !touched(path));
+        for list in [&self.unstaged_list, &self.staged_list] {
+            list.update(cx, |list, cx| list.stay(touched, cx));
+        }
     }
 }
 
-fn untracked(snapshot: &UntrackedSnapshot) -> Result<Vec<AnyElement>, String> {
-    snapshot
-        .result
-        .as_ref()
-        .map(|paths| paths.iter().map(|p| row('?', p.to_string())).collect())
-        .map_err(Clone::clone)
+/// The two sides a file of `list` is compared between.
+fn source(list: List, item: &FileItem) -> DiffSource {
+    match list {
+        List::Staged => DiffSource::Staged,
+        _ if item.is_untracked() => DiffSource::Untracked,
+        _ => DiffSource::Unstaged,
+    }
 }
 
-fn changes(snapshot: &ChangesSnapshot) -> Result<Vec<AnyElement>, String> {
-    snapshot
-        .result
-        .as_ref()
-        .map(|list| list.iter().map(change_row).collect())
-        .map_err(Clone::clone)
-}
-
-fn change_row(change: &FileChange) -> AnyElement {
-    let path = match &change.kind {
-        ChangeKind::Renamed { from, .. } => format!("{from} -> {}", change.path),
-        _ => change.path.to_string(),
+/// Under a file in conflict: the ways to settle it.
+fn resolve_buttons(file: &FileItem, operations: &Operations, cx: &mut App) -> AnyElement {
+    let (ours, theirs) = sides(operations.repo().read(cx));
+    let button = |name: &'static str, label: &'static str, tooltip: String, write: LocalWrite| {
+        let operations = operations.clone();
+        let path = file.path.to_string();
+        Button::new(SharedString::from(format!("{name}:{path}")))
+            .debug_selector(move || format!("{name}:{path}"))
+            .xsmall()
+            .label(label)
+            .tooltip(tooltip)
+            .tab_stop(false)
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                operations.write(write.clone());
+            })
     };
-    row(change.kind.letter(), path)
-}
-
-/// A titled list. `None` while the Slot hasn't answered yet.
-fn section(title: &'static str, rows: Option<Result<Vec<AnyElement>, String>>) -> impl IntoElement {
-    let (heading, body): (String, Vec<AnyElement>) = match rows {
-        None => (format!("{title} (reading…)"), Vec::new()),
-        Some(Ok(rows)) => (format!("{title} ({})", rows.len()), rows),
-        Some(Err(error)) => (
-            title.to_owned(),
-            vec![div().text_color(rgb(ERROR)).child(error).into_any_element()],
-        ),
+    let paths = vec![file.path.clone()];
+    let take = |side| LocalWrite::TakeSide {
+        paths: paths.clone(),
+        side,
     };
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .text_color(rgb(DIM))
-                .child(SharedString::from(heading)),
-        )
-        .children(body)
-}
-
-fn row(letter: char, path: String) -> AnyElement {
-    div()
-        .debug_selector(|| format!("status:{letter}:{path}"))
-        .flex()
-        .gap(px(8.))
-        .child(
-            div()
-                .text_color(rgb(DIM))
-                .child(SharedString::from(letter.to_string())),
-        )
-        .child(div().child(path))
+    h_flex()
+        .pl(px(28.))
+        .pr_1()
+        .gap_1()
+        .overflow_hidden()
+        .child(button(
+            "take-ours",
+            "Take ours",
+            format!("Replaces the file with {ours}"),
+            take(Side::Ours),
+        ))
+        .child(button(
+            "take-theirs",
+            "Take theirs",
+            format!("Replaces the file with {theirs}"),
+            take(Side::Theirs),
+        ))
+        .child(button(
+            "mergetool",
+            "Mergetool",
+            "Opens the file in your git mergetool".to_owned(),
+            LocalWrite::OpenMergetool(file.path.clone()),
+        ))
+        .child(button(
+            "resolved",
+            "Mark resolved",
+            "Stages the file as it is now".to_owned(),
+            LocalWrite::MarkResolved(paths.clone()),
+        ))
         .into_any_element()
+}
+
+/// What git means by ours and theirs. A rebase turns them round, because it replays the user's
+/// own commits onto the other branch.
+fn sides(repo: &RepoModel) -> (String, String) {
+    let here = match repo.branch() {
+        Some(branch) => format!("the version on {branch}"),
+        None => "the version at HEAD".to_owned(),
+    };
+    match repo.state().and_then(|state| state.in_progress.as_ref()) {
+        Some(InProgress::Rebase { .. }) => (
+            "the version from the branch you are rebasing onto".to_owned(),
+            "the version from your commit".to_owned(),
+        ),
+        Some(InProgress::Merge) => (here, "the version being merged in".to_owned()),
+        Some(InProgress::CherryPick { .. }) => {
+            (here, "the version from the commit being picked".to_owned())
+        }
+        Some(InProgress::Revert { .. }) => (
+            here,
+            "the version from before the commit being reverted".to_owned(),
+        ),
+        _ => (here, "the incoming version".to_owned()),
+    }
+}
+
+fn file_menu(
+    menu: PopupMenu,
+    list: List,
+    selected: &[FileItem],
+    operations: &Operations,
+    cx: &App,
+) -> PopupMenu {
+    let paths: Vec<RepoPath> = selected.iter().map(|item| item.path.clone()).collect();
+    let several = match selected.len() {
+        1 => String::new(),
+        n => format!(" {n} files"),
+    };
+    let write = |label: String, write: LocalWrite| {
+        let operations = operations.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, _| operations.write(write.clone()))
+    };
+    let stash = write(
+        format!("Stash{several}"),
+        LocalWrite::StashPush {
+            message: None,
+            untracked: selected.iter().any(FileItem::is_untracked),
+            paths: paths.clone(),
+        },
+    );
+    let menu = match list {
+        List::Conflicts => {
+            let take = |side| LocalWrite::TakeSide {
+                paths: paths.clone(),
+                side,
+            };
+            let menu = menu
+                .item(write("Take ours".to_owned(), take(Side::Ours)))
+                .item(write("Take theirs".to_owned(), take(Side::Theirs)));
+            let menu = match paths.as_slice() {
+                [path] => menu.item(write(
+                    "Open mergetool".to_owned(),
+                    LocalWrite::OpenMergetool(path.clone()),
+                )),
+                _ => menu,
+            };
+            menu.item(write(
+                "Mark resolved".to_owned(),
+                LocalWrite::MarkResolved(paths.clone()),
+            ))
+        }
+        List::Unstaged => menu
+            .item(write(
+                format!("Stage{several}"),
+                LocalWrite::Stage(paths.clone()),
+            ))
+            .item(stash)
+            .separator()
+            .item(
+                PopupMenuItem::new(format!("Discard{several}…"))
+                    .danger()
+                    .on_click({
+                        let operations = operations.clone();
+                        let paths = paths.clone();
+                        move |_, window, cx| operations.discard(paths.clone(), window, cx)
+                    }),
+            ),
+        List::Staged => menu
+            .item(write(
+                format!("Unstage{several}"),
+                LocalWrite::Unstage(paths.clone()),
+            ))
+            .item(stash),
+    };
+    file_list::path_menu(
+        menu.separator(),
+        operations.repo().read(cx).workdir(),
+        selected,
+    )
+}
+
+/// A list's heading, with what can be done to all of it.
+fn heading(title: &'static str, count: Option<usize>, cx: &App) -> gpui::Div {
+    let palette = cx.palette();
+    h_flex()
+        .flex_none()
+        .h(px(28.))
+        .pl(px(10.))
+        .pr_1()
+        .gap(px(6.))
+        .text_xs()
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+        .children(count.map(|count| {
+            div()
+                .debug_selector(move || format!("count:{title}:{count}"))
+                .text_color(palette.muted)
+                .child(count.to_string())
+        }))
+        .child(div().flex_1())
+}
+
+/// What couldn't be read, in git's words.
+fn unread(what: &'static str, error: &str, cx: &App) -> AnyElement {
+    let palette = cx.palette();
+    v_flex()
+        .debug_selector(move || format!("unread:{what}"))
+        .flex_none()
+        .px(px(10.))
+        .py_1()
+        .gap_1()
+        .child(
+            div()
+                .text_color(palette.danger)
+                .child(format!("Couldn't read the {what} files")),
+        )
+        .child(
+            Label::new(SharedString::from(error.trim().to_owned()))
+                .selectable(true)
+                .text_xs(),
+        )
+        .into_any_element()
+}
+
+/// A line where a list has nothing to show.
+fn quiet(text: &'static str, cx: &App) -> AnyElement {
+    div()
+        .px(px(10.))
+        .py_1()
+        .text_color(cx.palette().muted)
+        .child(text)
+        .into_any_element()
+}
+
+impl CommitPanel {
+    fn unstaged_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let count = self.unstaged_list.read(cx).items().len();
+        let error = |error: Option<&String>, what| error.map(|error| unread(what, error, cx));
+        let errors = [
+            error(
+                self.unstaged.as_ref().and_then(|s| s.result.as_ref().err()),
+                "unstaged",
+            ),
+            error(
+                self.untracked
+                    .as_ref()
+                    .and_then(|s| s.result.as_ref().err()),
+                "untracked",
+            ),
+        ];
+        let read = self.unstaged.is_some() && self.untracked.is_some();
+        let failed = errors.iter().any(Option::is_some);
+        v_flex()
+            .size_full()
+            .child(
+                heading("Unstaged", read.then_some(count), cx)
+                    .child(file_list::tree_button("tree", cx))
+                    .child(
+                        Button::new("stage-all")
+                            .debug_selector(|| "stage-all".to_owned())
+                            .ghost()
+                            .xsmall()
+                            .label("Stage all")
+                            .disabled(count == 0)
+                            .tooltip_with_action("Stage every file", &actions::StageAll, None)
+                            .on_click(cx.listener(|this, _, _, cx| this.stage_all(cx))),
+                    ),
+            )
+            .children(errors.into_iter().flatten())
+            .child(if count > 0 {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.unstaged_list.clone())
+                    .into_any_element()
+            } else if !read {
+                quiet("Reading…", cx)
+            } else if failed {
+                div().into_any_element()
+            } else {
+                // Still there, so that files can be dropped on it and it keeps the focus.
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(self.unstaged_list.clone())
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .child(quiet("Everything is staged", cx)),
+                    )
+                    .into_any_element()
+            })
+    }
+
+    fn staged_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let count = self.staged_list.read(cx).items().len();
+        let error = self.staged.as_ref().and_then(|s| s.result.as_ref().err());
+        let failed = error.is_some();
+        let read = self.staged.is_some();
+        v_flex()
+            .size_full()
+            .child(
+                heading("Staged", read.then_some(count), cx).child(
+                    Button::new("unstage-all")
+                        .debug_selector(|| "unstage-all".to_owned())
+                        .ghost()
+                        .xsmall()
+                        .label("Unstage all")
+                        .disabled(count == 0)
+                        .tooltip_with_action("Unstage every file", &actions::UnstageAll, None)
+                        .on_click(cx.listener(|this, _, _, cx| this.unstage_all(cx))),
+                ),
+            )
+            .children(error.map(|error| unread("staged", error, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(self.staged_list.clone())
+                    .when(count == 0 && !failed, |list| {
+                        list.child(div().absolute().top_0().child(quiet(
+                            if read {
+                                "Nothing is staged"
+                            } else {
+                                "Reading…"
+                            },
+                            cx,
+                        )))
+                    }),
+            )
+    }
+
+    fn conflicts_section(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let list = self.conflicts_list.read(cx);
+        let count = list.items().len();
+        let rows = list.row_height() * count as f32;
+        (count > 0).then(|| {
+            v_flex()
+                .debug_selector(|| "conflicts-section".to_owned())
+                .flex_none()
+                .max_h(gpui::relative(0.45))
+                .border_b_1()
+                .border_color(cx.palette().border)
+                .child(heading("Conflicts", Some(count), cx).text_color(cx.palette().conflicted))
+                .child(
+                    div()
+                        .h(rows)
+                        .min_h_0()
+                        .flex_shrink_1()
+                        .child(self.conflicts_list.clone()),
+                )
+        })
+    }
+
+    /// Nothing differs from HEAD, as far as the lists that were read say.
+    fn is_clean(&self, cx: &App) -> bool {
+        let read = |list: &Option<Arc<ChangesSnapshot>>| {
+            list.as_ref()
+                .is_some_and(|list| list.result.as_ref().is_ok_and(Vec::is_empty))
+        };
+        read(&self.staged)
+            && read(&self.unstaged)
+            && self
+                .untracked
+                .as_ref()
+                .is_some_and(|list| list.result.as_ref().is_ok_and(Vec::is_empty))
+            && self.conflicts_list.read(cx).items().is_empty()
+    }
+}
+
+impl Render for CommitPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = cx.palette().clone();
+        let lists = if self.is_clean(cx) {
+            v_flex()
+                .debug_selector(|| "status:clean".to_owned())
+                .flex_1()
+                .min_h_0()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .child("Nothing to commit")
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child("The files are as in the last commit."),
+                )
+                .into_any_element()
+        } else {
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .children(self.conflicts_section(cx))
+                .child(
+                    div().flex_1().min_h_0().child(
+                        v_resizable("file-lists")
+                            .child(
+                                resizable_panel()
+                                    .size_range(px(80.)..gpui::Pixels::MAX)
+                                    .child(self.unstaged_section(cx)),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size_range(px(80.)..gpui::Pixels::MAX)
+                                    .child(self.staged_section(cx)),
+                            ),
+                    ),
+                )
+                .into_any_element()
+        };
+        v_flex()
+            .id("status")
+            .debug_selector(|| "commit-panel".to_owned())
+            .size_full()
+            .bg(palette.panel)
+            .child(lists)
+            .child(
+                div()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(palette.border)
+                    .child(self.commit_box.clone()),
+            )
+    }
 }

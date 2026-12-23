@@ -1,0 +1,779 @@
+//! The commit message and the button that commits, with one draft for each repository opened.
+//!
+//! A message is the user's work, so nothing here throws one away: it stays until git has made
+//! the commit, comes back with its repository, and an amend gives it back when it is switched off.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use cairn_repo::{
+    CommitRequest, CommitSnapshot, Head, InProgress, Intent, JobId, JobKind, JobSnapshot, JobState,
+    LocalWrite, Oid,
+};
+use gpui::{
+    Anchor, App, Context, Entity, Focusable as _, IntoElement, ParentElement, Render, SharedString,
+    Styled, Subscription, Window, div, prelude::*, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
+use gpui_component::input::{IndentInline, InputEvent, OutdentInline, Textarea, TextareaState};
+use gpui_component::label::Label;
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{ActiveTheme as _, Disableable, IconName, Sizable, h_flex, v_flex};
+
+use crate::actions;
+use crate::file_list::files;
+use crate::operations::Operations;
+use crate::theme::ActivePalette;
+
+/// The longest subject that `git log --oneline` and web hosts show whole.
+const SUBJECT_LIMIT: usize = 72;
+
+/// How many files each list of the panel holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub staged: usize,
+    /// Untracked files among them.
+    pub unstaged: usize,
+    pub conflicts: usize,
+    /// The lists have been read.
+    pub known: bool,
+}
+
+/// What is kept for one repository.
+#[derive(Default)]
+struct Draft {
+    /// The message, while another repository is open. The text field holds the open one's.
+    text: String,
+    amend: Option<Amend>,
+    sign_off: bool,
+    no_verify: bool,
+    /// The message git prepared that was last put in the field.
+    prepared: Option<String>,
+    failure: Option<Failure>,
+    sent: Option<Sent>,
+}
+
+/// HEAD's commit is being replaced.
+struct Amend {
+    of: Oid,
+    /// What the field held before.
+    before: String,
+    /// HEAD's message, once it was read and put in the field.
+    message: Option<String>,
+    /// It has been asked for.
+    reading: bool,
+}
+
+struct Failure {
+    title: &'static str,
+    /// What git and its hooks wrote.
+    said: String,
+}
+
+/// A commit on its way.
+struct Sent {
+    request: CommitRequest,
+    /// Everything is being staged first.
+    staging: bool,
+    /// The Jobs before this one belong to something else.
+    after: Option<JobId>,
+    job: Option<JobId>,
+    /// The last line git or a hook wrote.
+    output: Option<String>,
+}
+
+impl Sent {
+    fn kind(&self) -> JobKind {
+        JobKind::Write(if self.staging {
+            LocalWrite::StageAll
+        } else {
+            LocalWrite::Commit(self.request.clone())
+        })
+    }
+}
+
+/// What the button does if pressed now.
+struct Offer {
+    label: String,
+    /// Why it can't be pressed.
+    blocked: Option<String>,
+    /// Nothing is staged, so it stages everything first.
+    stage_all: bool,
+}
+
+pub struct CommitBox {
+    operations: Operations,
+    field: Entity<TextareaState>,
+    /// Text to put in the field at the next draw, which has the window that takes.
+    pending: Option<(String, Undo)>,
+    /// The repository `draft` is for.
+    workdir: Option<PathBuf>,
+    draft: Draft,
+    drafts: HashMap<PathBuf, Draft>,
+    counts: Counts,
+    /// Why the shortcut did nothing.
+    hint: Option<String>,
+    /// The newest Job seen.
+    last_job: Option<JobId>,
+    _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Undo {
+    /// The user can undo the change.
+    Keep,
+    /// The text belongs to another commit, so there is nothing to go back to.
+    Forget,
+}
+
+impl CommitBox {
+    pub fn new(operations: Operations, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(3, 10)
+                .placeholder("Commit message")
+        });
+        let subscriptions = vec![
+            cx.subscribe(&field, |this, _, event, cx| {
+                if let InputEvent::Change = event {
+                    this.hint = None;
+                    cx.notify();
+                }
+            }),
+            cx.observe(operations.repo(), |this, _, cx| this.repo_changed(cx)),
+        ];
+        Self {
+            operations,
+            field,
+            pending: None,
+            workdir: None,
+            draft: Draft::default(),
+            drafts: HashMap::new(),
+            counts: Counts::default(),
+            hint: None,
+            last_job: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.field.focus_handle(cx).focus(window, cx);
+    }
+
+    /// The message as it stands.
+    pub fn message(&self, cx: &App) -> String {
+        match &self.pending {
+            Some((text, _)) => text.clone(),
+            None => self.field.read(cx).value().to_string(),
+        }
+    }
+
+    fn set_message(&mut self, text: String, undo: Undo, cx: &mut Context<Self>) {
+        self.pending = Some((text, undo));
+        cx.notify();
+    }
+
+    pub fn set_counts(&mut self, counts: Counts, cx: &mut Context<Self>) {
+        if self.counts != counts {
+            self.counts = counts;
+            self.hint = None;
+            cx.notify();
+        }
+    }
+
+    fn head(&self, cx: &App) -> Option<Oid> {
+        match &self.operations.repo().read(cx).refs()?.head {
+            Head::Branch { target, .. } => target.clone(),
+            Head::Detached { target } => Some(target.clone()),
+        }
+    }
+
+    fn repo_changed(&mut self, cx: &mut Context<Self>) {
+        let workdir = self
+            .operations
+            .repo()
+            .read(cx)
+            .workdir()
+            .map(Path::to_owned);
+        // Between two repositories there is none, and the last one's draft stays in view.
+        if workdir.is_some() && workdir != self.workdir {
+            self.change_repo(workdir, cx);
+        }
+        self.follow_head(cx);
+        self.follow_prepared_message(cx);
+        cx.notify();
+    }
+
+    fn change_repo(&mut self, workdir: Option<PathBuf>, cx: &mut Context<Self>) {
+        let text = self.message(cx);
+        let next = workdir.as_ref().and_then(|dir| self.drafts.remove(dir));
+        // Typed before the first repository was read, it belongs to that one.
+        let next = match (&self.workdir, next) {
+            (None, None) => Draft {
+                text: text.clone(),
+                ..Draft::default()
+            },
+            (_, next) => next.unwrap_or_default(),
+        };
+        let mut last = std::mem::replace(&mut self.draft, next);
+        if let Some(dir) = std::mem::replace(&mut self.workdir, workdir) {
+            last.text = text;
+            self.drafts.insert(dir, last);
+        }
+        let text = std::mem::take(&mut self.draft.text);
+        self.hint = None;
+        self.set_message(text, Undo::Forget, cx);
+    }
+
+    /// An amend is of one commit. When HEAD moves on, it would replace another.
+    fn follow_head(&mut self, cx: &mut Context<Self>) {
+        let Some(head) = self.head(cx) else { return };
+        // git moves HEAD before the Job that amends it has ended.
+        if self.draft.sent.is_some()
+            || self
+                .draft
+                .amend
+                .as_ref()
+                .is_none_or(|amend| amend.of == head)
+        {
+            return;
+        }
+        let amend = self.draft.amend.take();
+        if let Some(Amend {
+            before,
+            message: Some(message),
+            ..
+        }) = amend
+            && message == self.message(cx)
+        {
+            self.set_message(before, Undo::Keep, cx);
+        }
+    }
+
+    /// Puts the message git prepared for a merge in an empty field, and takes it out again,
+    /// unless the user changed it, when the merge is over.
+    fn follow_prepared_message(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.operations.repo().read(cx).state() else {
+            return;
+        };
+        let prepared = state.prepared_message.clone();
+        if prepared == self.draft.prepared {
+            return;
+        }
+        let text = self.message(cx);
+        match prepared {
+            Some(message) if text.trim().is_empty() => {
+                self.set_message(message.trim_end().to_owned(), Undo::Keep, cx);
+            }
+            None if self.draft.prepared.as_deref().map(str::trim_end) == Some(text.as_str()) => {
+                self.set_message(String::new(), Undo::Keep, cx);
+            }
+            _ => {}
+        }
+        self.draft.prepared = self
+            .operations
+            .repo()
+            .read(cx)
+            .state()
+            .and_then(|state| state.prepared_message.clone());
+    }
+
+    fn set_amend(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.hint = None;
+        if !on {
+            if let Some(amend) = self.draft.amend.take()
+                && amend.before != self.message(cx)
+            {
+                self.set_message(amend.before, Undo::Keep, cx);
+            }
+        } else if let Some(head) = self.head(cx) {
+            let before = self.message(cx);
+            let read = before.trim().is_empty();
+            self.draft.amend = Some(Amend {
+                of: head.clone(),
+                before,
+                message: None,
+                reading: read,
+            });
+            if read {
+                self.operations.send(Intent::ShowCommit(head));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Asks again for HEAD's message, if the user selected another commit before it came.
+    pub fn shown_again(&self) {
+        if let Some(amend) = &self.draft.amend
+            && amend.reading
+        {
+            self.operations.send(Intent::ShowCommit(amend.of.clone()));
+        }
+    }
+
+    /// A commit was read: HEAD's, when an amend asked for its message.
+    pub fn commit_read(&mut self, commit: &CommitSnapshot, cx: &mut Context<Self>) {
+        let text = self.message(cx);
+        let Some(amend) = self.draft.amend.as_mut().filter(|amend| amend.reading) else {
+            return;
+        };
+        match &commit.result {
+            Ok(details) if details.summary.id == amend.of => {
+                amend.reading = false;
+                if text.trim().is_empty() {
+                    let message = details.message.trim_end().to_owned();
+                    amend.message = Some(message.clone());
+                    self.set_message(message, Undo::Keep, cx);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                amend.reading = false;
+                self.draft.failure = Some(Failure {
+                    title: "Couldn't read the last commit's message",
+                    said: error.clone(),
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// Follows the Job this box started, in whichever repository it runs.
+    pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) {
+        self.last_job = self.last_job.max(Some(job.id));
+        let open = self.workdir.as_ref() == Some(&job.workdir);
+        let draft = if open {
+            &mut self.draft
+        } else if let Some(draft) = self.drafts.get_mut(&job.workdir) {
+            draft
+        } else {
+            return;
+        };
+        let Some(sent) = &mut draft.sent else { return };
+        if sent.job != Some(job.id)
+            && (sent.job.is_some() || sent.after >= Some(job.id) || sent.kind() != job.kind)
+        {
+            return;
+        }
+        sent.job = Some(job.id);
+        let result = match &job.state {
+            JobState::Queued | JobState::Running => {
+                sent.output = job.progress.clone();
+                cx.notify();
+                return;
+            }
+            JobState::Done(result) => Some(result),
+            JobState::Stopped => None,
+        };
+        let Some(sent) = draft.sent.take() else {
+            return;
+        };
+        match result {
+            None => {}
+            // An Intent goes to the open repository, so the commit isn't made in another.
+            Some(Ok(())) if sent.staging => {
+                if open {
+                    self.send(sent.request, false);
+                }
+            }
+            Some(Ok(())) => {
+                draft.amend = None;
+                draft.failure = None;
+                // Skipping the hooks is for one commit, not for every one after it.
+                draft.no_verify = false;
+                // What the user typed while git worked isn't in the commit.
+                if !open {
+                    if draft.text == sent.request.message {
+                        draft.text.clear();
+                    }
+                } else if self.message(cx) == sent.request.message {
+                    self.set_message(String::new(), Undo::Forget, cx);
+                }
+            }
+            Some(Err(error)) => {
+                draft.failure = Some(Failure {
+                    title: if sent.staging {
+                        "Couldn't stage everything, so nothing was committed"
+                    } else {
+                        "Nothing was committed"
+                    },
+                    said: error.trim_end().to_owned(),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn send(&mut self, request: CommitRequest, staging: bool) {
+        let sent = Sent {
+            request,
+            staging,
+            after: self.last_job,
+            job: None,
+            output: None,
+        };
+        if let JobKind::Write(write) = sent.kind() {
+            self.operations.write(write);
+        }
+        self.draft.sent = Some(sent);
+    }
+
+    fn offer(&self, cx: &App) -> Offer {
+        let repo = self.operations.repo().read(cx);
+        let Counts {
+            staged,
+            unstaged,
+            conflicts,
+            known,
+        } = self.counts;
+        let to = repo
+            .branch()
+            .map(|branch| format!(" to {branch}"))
+            .unwrap_or_default();
+        let in_progress = repo.state().and_then(|state| state.in_progress.as_ref());
+        let amend = self.draft.amend.is_some();
+        let merging = matches!(in_progress, Some(InProgress::Merge));
+        let stage_all = !amend && !merging && staged == 0 && unstaged > 0 && conflicts == 0;
+        let label = match in_progress {
+            _ if amend => "Amend last commit".to_owned(),
+            _ if stage_all => "Stage all and commit".to_owned(),
+            Some(InProgress::Merge) => "Commit merge".to_owned(),
+            Some(InProgress::CherryPick { .. }) => "Commit cherry-pick".to_owned(),
+            Some(InProgress::Revert { .. }) => "Commit revert".to_owned(),
+            _ if staged > 0 => format!("Commit {}{to}", files(staged)),
+            _ => format!("Commit{to}"),
+        };
+        let blocked = if self.workdir.is_none() || !known {
+            Some("Still reading the working tree".to_owned())
+        } else if conflicts > 0 {
+            Some(format!(
+                "Resolve the conflicts in {} first",
+                files(conflicts)
+            ))
+        } else if staged == 0 && unstaged == 0 && !amend && !merging {
+            Some("There is nothing to commit".to_owned())
+        } else if self.message(cx).trim().is_empty() {
+            Some("Write a commit message first".to_owned())
+        } else {
+            None
+        };
+        Offer {
+            label,
+            blocked,
+            stage_all,
+        }
+    }
+
+    /// The shortcut: commits what is staged. Staging everything takes the button, which says so.
+    pub fn commit(&mut self, cx: &mut Context<Self>) {
+        let offer = self.offer(cx);
+        if offer.blocked.is_none() && offer.stage_all {
+            self.hint = Some(format!(
+                "Nothing is staged. The button stages {} and commits.",
+                files(self.counts.unstaged)
+            ));
+            cx.notify();
+        } else {
+            self.press(cx);
+        }
+    }
+
+    fn press(&mut self, cx: &mut Context<Self>) {
+        if self.draft.sent.is_some() {
+            return;
+        }
+        let offer = self.offer(cx);
+        self.hint = offer.blocked;
+        if self.hint.is_none() {
+            let request = CommitRequest {
+                message: self.message(cx),
+                amend: self.draft.amend.is_some(),
+                no_verify: self.draft.no_verify,
+                sign_off: self.draft.sign_off,
+            };
+            self.draft.failure = None;
+            self.send(request, offer.stage_all);
+        }
+        cx.notify();
+    }
+
+    /// What git or a hook said when it refused, until the next try or until it is dismissed.
+    fn failure(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let failure = self.draft.failure.as_ref()?;
+        let palette = cx.palette().clone();
+        let said = SharedString::from(failure.said.clone());
+        Some(
+            v_flex()
+                .debug_selector(|| "commit:failure".to_owned())
+                .rounded_sm()
+                .border_1()
+                .border_color(palette.danger.opacity(0.5))
+                .child(
+                    h_flex()
+                        .pl_2()
+                        .pr_1()
+                        .py_1()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(palette.danger)
+                                .child(failure.title),
+                        )
+                        .child(
+                            Button::new("copy-failure")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Copy)
+                                .tooltip("Copy the message")
+                                .on_click({
+                                    let said = said.to_string();
+                                    move |_, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                            said.clone(),
+                                        ));
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new("dismiss-failure")
+                                .debug_selector(|| "commit:failure:dismiss".to_owned())
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .tooltip("Dismiss")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.draft.failure = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("commit-failure")
+                        .max_h(px(180.))
+                        .px_2()
+                        .pb_2()
+                        .child(
+                            Label::new(said)
+                                .selectable(true)
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_xs(),
+                        )
+                        .overflow_y_scrollbar(),
+                ),
+        )
+    }
+
+    /// The line under the field: the amend switch, what else is set, and the subject's length.
+    fn switches(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let palette = cx.palette().clone();
+        let repo = self.operations.repo().read(cx);
+        let unamendable = if self.head(cx).is_none() {
+            Some("There is no commit to amend yet")
+        } else {
+            // git refuses in both.
+            match repo.state().and_then(|state| state.in_progress.as_ref()) {
+                Some(InProgress::Merge) => Some("git can't amend in the middle of a merge"),
+                Some(InProgress::CherryPick { .. }) => {
+                    Some("git can't amend in the middle of a cherry-pick")
+                }
+                _ => None,
+            }
+        };
+        let subject = self
+            .message(cx)
+            .lines()
+            .next()
+            .map_or(0, |subject| subject.trim_end().chars().count());
+        let long = subject > SUBJECT_LIMIT;
+        let set = [
+            (self.draft.sign_off, "Signed off"),
+            (self.draft.no_verify, "Skips hooks"),
+        ];
+        h_flex()
+            .gap_2()
+            .text_xs()
+            .text_color(palette.muted)
+            .child(
+                div().debug_selector(|| "commit:amend".to_owned()).child(
+                    Checkbox::new("amend")
+                        .small()
+                        .label("Amend last commit")
+                        .checked(self.draft.amend.is_some())
+                        .disabled(unamendable.is_some() || self.draft.sent.is_some())
+                        .tooltip(unamendable.unwrap_or(
+                            "Replace the last commit with one that also has what is staged",
+                        ))
+                        .on_change(cx.listener(|this, on, _, cx| this.set_amend(*on, cx))),
+                ),
+            )
+            .child(div().flex_1())
+            .children(set.into_iter().filter(|(on, _)| *on).map(|(_, label)| {
+                div()
+                    .px_1()
+                    .rounded_sm()
+                    .bg(palette.button)
+                    .whitespace_nowrap()
+                    .child(label)
+            }))
+            .when(subject > 0, |line| {
+                line.child(
+                    div()
+                        .id("subject-length")
+                        .debug_selector(move || {
+                            format!("commit:subject:{}", if long { "long" } else { "fits" })
+                        })
+                        .when(long, |count| count.text_color(palette.warning))
+                        .tooltip(|window, cx| {
+                            gpui_component::tooltip::Tooltip::new(
+                                "The subject's length. Many tools cut it off after 72 characters.",
+                            )
+                            .build(window, cx)
+                        })
+                        .child(format!("{subject}/{SUBJECT_LIMIT}")),
+                )
+            })
+    }
+
+    fn options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        let (sign_off, no_verify) = (self.draft.sign_off, self.draft.no_verify);
+        Button::new("commit-options")
+            .debug_selector(|| "commit:options".to_owned())
+            .icon(IconName::Ellipsis)
+            .tooltip("Commit options")
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
+                let option = |label: &'static str, on: bool, change: fn(&mut Draft)| {
+                    let this = this.clone();
+                    PopupMenuItem::new(label)
+                        .checked(on)
+                        .on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                change(&mut this.draft);
+                                cx.notify();
+                            });
+                        })
+                };
+                menu.item(option("Add Signed-off-by", sign_off, |draft| {
+                    draft.sign_off = !draft.sign_off;
+                }))
+                .item(option("Skip hooks for this commit", no_verify, |draft| {
+                    draft.no_verify = !draft.no_verify;
+                }))
+            })
+    }
+}
+
+impl Render for CommitBox {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((text, undo)) = self.pending.take() {
+            self.field.update(cx, |field, cx| match undo {
+                Undo::Keep => field.replace_all(text, window, cx),
+                Undo::Forget => field.set_value(text, window, cx),
+            });
+        }
+        let palette = cx.palette().clone();
+        let offer = self.offer(cx);
+        let sent = self.draft.sent.as_ref();
+        let field = self.field.clone();
+        let label = match sent {
+            Some(sent) if sent.staging => "Staging everything…".to_owned(),
+            Some(sent) if sent.request.amend => "Amending…".to_owned(),
+            Some(_) => "Committing…".to_owned(),
+            None => offer.label,
+        };
+        let output = sent.map(|sent| {
+            sent.output
+                .clone()
+                .unwrap_or_else(|| "Waiting for git…".to_owned())
+        });
+        let line = |text: String| {
+            div()
+                .w_full()
+                .text_xs()
+                .text_color(palette.muted)
+                .child(text)
+        };
+        v_flex()
+            .key_context("CommitBox")
+            .on_action(cx.listener(|this, _: &actions::Commit, _, cx| this.commit(cx)))
+            // Tab goes on to the next control. A message has little use for one.
+            .capture_action(|_: &IndentInline, window, cx| {
+                window.focus_next(cx);
+                cx.stop_propagation();
+            })
+            .capture_action(|_: &OutdentInline, window, cx| {
+                window.focus_prev(cx);
+                cx.stop_propagation();
+            })
+            .p_3()
+            .gap_2()
+            .children(self.failure(cx))
+            .child(
+                div().debug_selector(|| "commit:message".to_owned()).child(
+                    Textarea::new(&self.field)
+                        .small()
+                        .on_paste(move |clipboard, window, cx| {
+                            // The field keeps a `\r` as a character of its own.
+                            let Some(text) = clipboard.text().filter(|text| text.contains('\r'))
+                            else {
+                                return false;
+                            };
+                            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                            field.update(cx, |field, cx| field.replace(text, window, cx));
+                            true
+                        }),
+                ),
+            )
+            .child(self.switches(cx))
+            .children(self.hint.clone().map(|hint| {
+                line(hint)
+                    .debug_selector(|| "commit:hint".to_owned())
+                    .text_color(palette.warning)
+            }))
+            .children(output.map(|output| {
+                line(output)
+                    .debug_selector(|| "commit:output".to_owned())
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+            }))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child({
+                        let selector = format!("commit:button:{label}");
+                        let blocked = offer.blocked.is_some();
+                        let button = Button::new("commit")
+                            .debug_selector(move || selector)
+                            .flex_1()
+                            .min_w_0()
+                            .label(label)
+                            .loading(sent.is_some())
+                            .disabled(blocked && sent.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| this.press(cx)));
+                        let button = if offer.stage_all {
+                            button.outline()
+                        } else {
+                            button.primary()
+                        };
+                        match offer.blocked {
+                            Some(reason) => button.tooltip(reason),
+                            None if offer.stage_all => button.tooltip(format!(
+                                "Stages {} and commits all of it",
+                                files(self.counts.unstaged)
+                            )),
+                            None => button.tooltip_with_action(
+                                "Commit what is staged",
+                                &actions::Commit,
+                                None,
+                            ),
+                        }
+                    })
+                    .child(self.options(cx)),
+            )
+    }
+}
