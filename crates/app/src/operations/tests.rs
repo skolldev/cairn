@@ -578,3 +578,46 @@ fn a_discard_asks_first_and_can_be_undone(cx: &mut TestAppContext) {
     app.click("offer:Undo discard");
     app.until("the change is back", |_| text() == "changed\n");
 }
+
+#[gpui::test]
+fn commits_are_picked_oldest_first_whatever_order_they_were_chosen_in(cx: &mut TestAppContext) {
+    let f = fixture();
+    git(&f.repo, &["switch", "--quiet", "-c", "topic"]);
+    for text in ["two\n", "three\n"] {
+        std::fs::write(f.repo.join("file.txt"), text).unwrap();
+        git(&f.repo, &["commit", "--quiet", "-am", text.trim()]);
+    }
+    let (newer, older) = (rev(&f.repo, "topic"), rev(&f.repo, "topic~1"));
+    git(&f.repo, &["switch", "--quiet", "main"]);
+    f.commit("moved on");
+    let mut app = f.open(cx);
+    let picked = vec![Oid::from_hex(newer), Oid::from_hex(older)];
+    app.operate(|operations, window, cx| operations.cherry_pick(picked, window, cx));
+    app.click("dialog:submit");
+    app.until_jobs_end();
+    // Seen red: picked as given, the newer one conflicts with what the older one hadn't written.
+    let subjects = git(&f.repo, &["log", "-3", "--format=%s"]);
+    assert_eq!(
+        subjects.lines().collect::<Vec<_>>(),
+        ["three", "two", "moved on"]
+    );
+}
+
+#[gpui::test]
+fn a_branch_merges_though_a_tag_has_its_name(cx: &mut TestAppContext) {
+    let f = fixture();
+    git(&f.repo, &["tag", "same"]);
+    f.branch_with_work("same");
+    let mut app = f.open(cx);
+    app.click("sidebar:refs/heads/same");
+    app.keys("shift-f10");
+    // Switch, Push, Set upstream, Merge.
+    app.keys("down down down down enter");
+    app.draw();
+    app.click("dialog:submit");
+    app.until_jobs_end();
+    // Seen red: by its short name, git merged the tag, which main has already.
+    app.until("main has the work", |_| {
+        rev(&f.repo, "main") == rev(&f.repo, "refs/heads/same")
+    });
+}

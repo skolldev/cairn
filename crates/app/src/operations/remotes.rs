@@ -4,7 +4,7 @@ use cairn_repo::{LocalWrite, RefEntry};
 use gpui::{App, Window};
 
 use super::dialogs::{Answers, Form, Verdict};
-use super::{Operations, command, count, names};
+use super::{Operations, command, count, names, web};
 
 impl Operations {
     /// Asks for a name and a URL, and adds a remote. Nothing is fetched from it yet.
@@ -85,8 +85,9 @@ impl Operations {
     }
 
     pub fn edit_remote_url(&self, name: &str, window: &mut Window, cx: &mut App) {
-        let now = self.repo.read(cx).remote_url(name).unwrap_or_default();
-        let now = now.to_owned();
+        let raw = self.repo.read(cx).remote_url(name).unwrap_or_default();
+        let now = web::public_url(raw);
+        let signs_in = now != raw;
         let make = {
             let name = name.to_owned();
             move |answers: &Answers| LocalWrite::SetRemoteUrl {
@@ -98,10 +99,17 @@ impl Operations {
             let (make, now) = (make.clone(), now.clone());
             move |answers: &Answers, _: &App| {
                 let url = answers.text("url");
-                Verdict::ready("Change URL")
+                let mut verdict = Verdict::ready("Change URL")
                     .missing(url.is_empty() || url == now)
                     .problem("url", url_problem(url))
-                    .command(command::write(&make(answers)))
+                    .command(command::write(&make(answers)));
+                if signs_in {
+                    verdict = verdict.warn(
+                        "It has a user name in it, which can be a token and isn't shown here. \
+                         A new URL replaces that too.",
+                    );
+                }
+                verdict
             }
         };
         let this = self.clone();

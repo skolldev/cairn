@@ -121,6 +121,7 @@ impl Operations {
 
     /// Asks first, and applies these commits to HEAD, oldest first.
     pub fn cherry_pick(&self, commits: Vec<Oid>, window: &mut Window, cx: &mut App) {
+        let commits = self.oldest_first(commits, cx);
         let onto = self.repo.read(cx).head_name();
         let title = format!("Cherry-pick {} onto {onto}", named(&commits));
         let about = if commits.len() == 1 {
@@ -134,6 +135,8 @@ impl Operations {
 
     /// Asks first, and undoes these commits with new ones, newest first.
     pub fn revert(&self, commits: Vec<Oid>, window: &mut Window, cx: &mut App) {
+        let mut commits = self.oldest_first(commits, cx);
+        commits.reverse();
         let on = self.repo.read(cx).head_name();
         let title = format!("Revert {} on {on}", named(&commits));
         let about = if commits.len() == 1 {
@@ -143,6 +146,15 @@ impl Operations {
         };
         let write = LocalWrite::Revert(commits);
         self.ask_commit(title, about, "Revert", write, window, cx);
+    }
+
+    /// These commits in the order they were made, which is the graph's from the bottom up. git
+    /// takes them as they come, and one that builds on another has to come after it.
+    fn oldest_first(&self, mut commits: Vec<Oid>, cx: &App) -> Vec<Oid> {
+        if let Some(history) = self.repo.read(cx).history() {
+            commits.sort_by_key(|id| std::cmp::Reverse(history.layout.row_of(id)));
+        }
+        commits
     }
 
     fn ask_commit(

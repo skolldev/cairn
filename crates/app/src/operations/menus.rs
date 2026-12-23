@@ -5,7 +5,7 @@ use gpui::{Action, App, ClipboardItem, ParentElement as _, Styled as _, Window, 
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{Icon, Sizable as _, h_flex};
 
-use super::web::Web;
+use super::web::{Web, public_url};
 use super::{Operations, command, count};
 use crate::actions;
 use crate::icons::IconName;
@@ -263,9 +263,10 @@ impl Operations {
         let menu = if current {
             menu.separator()
         } else {
-            self.onto_head(menu.separator(), &name, cx).separator()
+            self.onto_head(menu.separator(), &entry.name, cx)
+                .separator()
         };
-        let menu = self.made_from(menu, entry, &name);
+        let menu = self.made_from(menu, entry);
         let menu = item(IconName::Pencil, "Rename…")
             .key(refs_view::Rename)
             .run(menu, {
@@ -297,8 +298,8 @@ impl Operations {
                 let full = full.clone();
                 self.does(move |this, window, cx| this.check_out(&full, window, cx))
             });
-        let menu = self.onto_head(menu.separator(), &short, cx).separator();
-        let menu = self.made_from(menu, entry, &short);
+        let menu = self.onto_head(menu.separator(), &full, cx).separator();
+        let menu = self.made_from(menu, entry);
         let label = match &there {
             Some((remote, _)) => format!("Delete on {remote}…"),
             None => "Delete…".to_owned(),
@@ -340,8 +341,8 @@ impl Operations {
                 self.does(move |this, _, _| this.push_tag(&remote, &name)),
             );
         }
-        let menu = self.onto_head(menu.separator(), &name, cx).separator();
-        let at = format!("tags/{name}");
+        let menu = self.onto_head(menu.separator(), &full, cx).separator();
+        let at = full.as_str().to_owned();
         let menu = item(
             IconName::GitBranchPlus,
             format!("Create branch from {name}…"),
@@ -367,11 +368,12 @@ impl Operations {
     }
 
     /// Merge and Rebase, which both act on the branch the user is on.
-    fn onto_head(&self, menu: PopupMenu, what: &str, cx: &App) -> PopupMenu {
+    fn onto_head(&self, menu: PopupMenu, what: &RefName, cx: &App) -> PopupMenu {
         let head = self.repo.read(cx).head_name();
         let busy = self.busy(cx);
-        let merged = what.to_owned();
-        let onto = what.to_owned();
+        // By its full name, since a tag can have the same short one.
+        let merged = what.as_str().to_owned();
+        let onto = merged.clone();
         let menu = item(IconName::GitMerge, format!("Merge into {head}…"))
             .unless(busy.clone())
             .run(
@@ -389,8 +391,8 @@ impl Operations {
         )
     }
 
-    fn made_from(&self, menu: PopupMenu, entry: &RefEntry, name: &str) -> PopupMenu {
-        let at = name.to_owned();
+    fn made_from(&self, menu: PopupMenu, entry: &RefEntry) -> PopupMenu {
+        let at = entry.name.as_str().to_owned();
         let commit = entry.target.clone();
         let menu = item(IconName::GitBranchPlus, "Create branch from it…").run(
             menu,
@@ -550,7 +552,7 @@ impl Operations {
             menu = open(menu, format!("Open on {}", web.site()), web.repository());
         }
         if let Some(url) = url {
-            menu = copy(menu, "Copy URL", url);
+            menu = copy(menu, "Copy URL", public_url(&url));
         }
         menu
     }
@@ -734,7 +736,7 @@ impl Operations {
         )
         .unless(busy.clone())
         .run(menu, {
-            let from = from.clone();
+            let from = dragged.as_str().to_owned();
             let run: Run = std::rc::Rc::new(move |this, _, _| this.fast_forward(&from));
             then(to.clone(), on_target, run)
         });
@@ -744,7 +746,7 @@ impl Operations {
         )
         .unless(busy.clone())
         .run(menu, {
-            let from = from.clone();
+            let from = dragged.as_str().to_owned();
             let run: Run = std::rc::Rc::new(move |this, window, cx| this.merge(&from, window, cx));
             then(to.clone(), on_target, run)
         });
@@ -759,8 +761,9 @@ impl Operations {
             .unless((!dragged.is_local_branch()).then_some("It is on a remote"))
             .unless(busy)
             .run(menu, {
+                let onto = onto.as_str().to_owned();
                 let run: Run =
-                    std::rc::Rc::new(move |this, window, cx| this.rebase(&to, window, cx));
+                    std::rc::Rc::new(move |this, window, cx| this.rebase(&onto, window, cx));
                 then(from, on_dragged, run)
             })
     }

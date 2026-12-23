@@ -76,18 +76,19 @@ impl Operations {
                     then(self, window, cx);
                 }
             }
-            Some(Err(error)) => self.refused(&job.kind, error, window, cx),
+            Some(Err(error)) => self.refused(job, error, window, cx),
             None => {}
         }
     }
 
-    fn refused(&self, kind: &JobKind, error: &str, window: &mut Window, cx: &mut App) {
-        match kind {
-            JobKind::Write(LocalWrite::DeleteBranch { name, force: false })
-                if error.contains("not fully merged") && !window.has_active_dialog(cx) =>
-            {
-                self.force_delete_branch(name, window, cx);
+    fn refused(&self, job: &JobSnapshot, error: &str, window: &mut Window, cx: &mut App) {
+        if let Some(branch) = job.unmerged_branch() {
+            if !window.has_active_dialog(cx) {
+                self.force_delete_branch(branch, window, cx);
             }
+            return;
+        }
+        match &job.kind {
             JobKind::Push(push) if rejected(error) => self.push_rejected(push, window, cx),
             JobKind::Write(LocalWrite::IntegrateUpstream(PullMode::FastForwardOnly))
                 if diverged(error) =>

@@ -3,6 +3,8 @@
 
 use cairn_repo::{LocalWrite, MergeMode, PushRequest, ResetMode, StashRef};
 
+use super::{shown, web};
+
 /// `None` for a write no dialog asks about.
 pub fn write(write: &LocalWrite) -> Option<String> {
     let words: Vec<String> = match write {
@@ -18,7 +20,7 @@ pub fn write(write: &LocalWrite) -> Option<String> {
                 if !at.bytes().all(|b| b.is_ascii_hexdigit()) {
                     words.insert(1, "--no-track".to_owned());
                 }
-                words.push(at.clone());
+                words.push(shown(at).to_owned());
             }
             words
         }
@@ -55,10 +57,10 @@ pub fn write(write: &LocalWrite) -> Option<String> {
                 }
                 .map(str::to_owned),
             );
-            words.push(what.clone());
+            words.push(shown(what).to_owned());
             words
         }
-        LocalWrite::Rebase { onto } => words(["rebase", onto]),
+        LocalWrite::Rebase { onto } => words(["rebase", shown(onto)]),
         LocalWrite::CherryPick(commits) => commits_after("cherry-pick", commits),
         LocalWrite::Revert(commits) => commits_after("revert", commits),
         LocalWrite::Reset { to, mode } => words([
@@ -83,6 +85,12 @@ pub fn write(write: &LocalWrite) -> Option<String> {
             words
         }
         LocalWrite::StashDrop(stash) => words(["stash", "drop", &stash_name(stash)]),
+        // Nor for a URL with a sign-in in it, which is no one's to read off the screen.
+        LocalWrite::AddRemote { url, .. } | LocalWrite::SetRemoteUrl { url, .. }
+            if web::public_url(url) != *url =>
+        {
+            return None;
+        }
         LocalWrite::AddRemote { name, url } => words(["remote", "add", name, url]),
         LocalWrite::RenameRemote { from, to } => words(["remote", "rename", from, to]),
         LocalWrite::SetRemoteUrl { name, url } => words(["remote", "set-url", name, url]),
@@ -140,7 +148,10 @@ fn words<const N: usize>(words: [&str; N]) -> Vec<String> {
 }
 
 fn commits_after(command: &str, commits: &[cairn_repo::Oid]) -> Vec<String> {
-    std::iter::once(command.to_owned())
+    // For a merge commit: its changes are those from its first parent. It is nothing to others.
+    [command, "-m", "1"]
+        .map(str::to_owned)
+        .into_iter()
         .chain(commits.iter().map(|id| id.short(10).to_owned()))
         .collect()
 }

@@ -88,8 +88,15 @@ fn count(n: usize, thing: &str) -> String {
     }
 }
 
-/// A full commit id shortened, and anything else as it is.
+/// What a commit-ish is called: a ref by its short name, a full commit id shortened, and
+/// anything else as it is.
 fn shown(name: &str) -> &str {
+    if let Some(short) = ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+    {
+        return short;
+    }
     let id = name.len() >= 40 && name.bytes().all(|b| b.is_ascii_hexdigit());
     if id { &name[..7] } else { name }
 }

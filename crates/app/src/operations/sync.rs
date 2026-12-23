@@ -4,7 +4,7 @@ use cairn_repo::{Head, Intent, JobKind, LocalWrite, PullMode, PushRequest};
 use gpui::{App, SharedString, Window};
 
 use super::dialogs::{Answers, Form, Verdict};
-use super::{Operations, command, count, names};
+use super::{Operations, command, count, names, web};
 use crate::settings::Settings;
 
 impl Operations {
@@ -82,7 +82,7 @@ impl Operations {
         let options: Vec<(SharedString, SharedString)> = remotes
             .iter()
             .map(|name| {
-                let url = repo.remote_url(name).unwrap_or_default().to_owned();
+                let url = web::public_url(repo.remote_url(name).unwrap_or_default());
                 (name.clone().into(), url.into())
             })
             .collect();

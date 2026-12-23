@@ -163,6 +163,25 @@ fn azure(url: &Url, parts: &[&str]) -> Option<Web> {
     })
 }
 
+/// A remote's URL without who signs in to it: over https the user name alone can be a token.
+/// An ssh one keeps its user, which is `git` for everybody, but no password.
+pub fn public_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let Some((who, host)) = authority.rsplit_once('@') else {
+        return url.to_owned();
+    };
+    let user = who.split(':').next().unwrap_or_default();
+    if scheme.to_lowercase().ends_with("ssh") && !user.is_empty() {
+        format!("{scheme}://{user}@{host}{path}")
+    } else {
+        format!("{scheme}://{host}{path}")
+    }
+}
+
 struct Url {
     http: bool,
     /// Lowercase, without a user.
@@ -339,6 +358,28 @@ mod tests {
         ] {
             let web = Web::of(url).unwrap_or_else(|| panic!("{url} finds nothing"));
             assert_eq!(web.repository(), page, "from {url}");
+        }
+    }
+
+    #[test]
+    fn a_url_is_shown_without_its_sign_in() {
+        for (url, shown) in [
+            ("https://github.com/a/b.git", "https://github.com/a/b.git"),
+            (
+                "https://ghp_secret@github.com/a/b",
+                "https://github.com/a/b",
+            ),
+            (
+                "https://me:secret@host.example:8443/a",
+                "https://host.example:8443/a",
+            ),
+            ("HTTPS://a@b:secret@host/a@b", "HTTPS://host/a@b"),
+            ("https://secret@host?x", "https://host?x"),
+            ("ssh://git:secret@host/a", "ssh://git@host/a"),
+            ("git@github.com:a/b.git", "git@github.com:a/b.git"),
+            ("C:/repos/a@b", "C:/repos/a@b"),
+        ] {
+            assert_eq!(public_url(url), shown);
         }
     }
 

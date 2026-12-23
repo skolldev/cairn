@@ -19,7 +19,11 @@ impl Operations {
     pub fn create_branch(&self, at: Option<String>, window: &mut Window, cx: &mut App) {
         let repo = self.repo.read(cx);
         let remote = at.as_ref().and_then(|at| {
-            let name = RefName::new(format!("refs/remotes/{at}"));
+            let name = RefName::new(if at.starts_with("refs/") {
+                at.clone()
+            } else {
+                format!("refs/remotes/{at}")
+            });
             repo.find(&name)?;
             repo.on_remote(&name)
         });
