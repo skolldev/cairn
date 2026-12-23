@@ -91,6 +91,7 @@ These are all of them. The app lists them too, under Settings, and the command p
 | Stash changes… | `Ctrl+Shift+S` | `Cmd+Shift+S` |
 | **Branch** | | |
 | Create branch… | `Ctrl+B` | `Cmd+B` |
+| Interactive rebase… | `Ctrl+Shift+I` | `Cmd+Shift+I` |
 | **Remote** | | |
 | Fetch | `Ctrl+Shift+F` | `Cmd+Shift+F` |
 | Pull | `Ctrl+Shift+L` | `Cmd+Shift+L` |
@@ -121,6 +122,30 @@ These are all of them. The app lists them too, under Settings, and the command p
 | Ignore whitespace changes | `W` | `W` |
 | Wrap long lines | `Z` `Alt+Z` | `Z` `Option+Z` |
 | Open in editor | `E` | `E` |
+| **In an interactive rebase** | | |
+| Pick: keep as it is | `P` | `P` |
+| Reword | `R` | `R` |
+| Edit: stop at it | `E` | `E` |
+| Squash into the one below | `S` | `S` |
+| Fixup: squash, without its message | `F` | `F` |
+| Drop | `D` `Delete` `Backspace` | `D` `Delete` `Backspace` |
+| Next action | `Space` | `Space` |
+| Write the message | `Enter` `F2` | `Enter` `F2` |
+| Move up | `Alt+Up` | `Option+Up` |
+| Move down | `Alt+Down` | `Option+Down` |
+| Previous commit | `Up` `K` | `Up` `K` |
+| Next commit | `Down` `J` | `Down` `J` |
+| Select up | `Shift+Up` `Shift+K` | `Shift+Up` `Shift+K` |
+| Select down | `Shift+Down` `Shift+J` | `Shift+Down` `Shift+J` |
+| Select all | `Ctrl+A` | `Cmd+A` |
+| Page up | `Page Up` | `Page Up` |
+| Page down | `Page Down` | `Page Down` |
+| First | `Home` | `Home` |
+| Last | `End` | `End` |
+| Undo | `Ctrl+Z` | `Cmd+Z` |
+| Redo | `Ctrl+Shift+Z` `Ctrl+Y` | `Cmd+Shift+Z` `Cmd+Y` |
+| Start the rebase | `Ctrl+Enter` | `Cmd+Enter` |
+| Cancel | `Esc` | `Esc` |
 | **In the sidebar** | | |
 | Switch to the branch | `Enter` | `Enter` |
 | Rename | `F2` | `F2` |
