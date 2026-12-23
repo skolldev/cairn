@@ -302,3 +302,35 @@ fn a_write_agreed_to_for_one_place_never_happens_in_another() {
     ];
     assert_eq!(write(&still, &reset), (true, false));
 }
+
+/// git for Windows lists what a junction leads to as files of the repository, and `git clean`
+/// deletes them there.
+#[cfg(windows)]
+#[test]
+fn a_discard_never_reaches_through_a_junction() {
+    let mut s = Sandbox::new(&[("a", "1\n")]);
+    let outside = s.dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let precious = outside.join("precious");
+    std::fs::write(&precious, "of another project\n").unwrap();
+    s.put("folder/plain", "new\n");
+    for link in ["link", "folder\\inner"] {
+        let link = s.repo.join(link);
+        let (link, to) = (link.display(), outside.display());
+        let alias = format!("alias.junction=!cmd //c mklink //J '{link}' '{to}'");
+        s.git(&["-c", &alias, "junction"]);
+    }
+    let discard = |name: &str| LocalWrite::Discard(vec![RepoPath::new(name)]);
+
+    // Seen red: git deleted it there.
+    let error = s.fails(discard("link/precious"));
+    assert!(error.contains("a link leads to it"), "{error}");
+    assert!(precious.exists() && s.exists("link"));
+
+    // As the Untracked list names them. Seen red: `link` was left, as a file git ignores.
+    s.done(discard("link"));
+    s.done(discard("folder/"));
+    assert!(!s.exists("link") && !s.exists("folder"));
+    let left = std::fs::read_to_string(&precious).unwrap();
+    assert_eq!(left, "of another project\n");
+}
