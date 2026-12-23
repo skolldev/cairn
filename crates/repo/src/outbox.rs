@@ -1,6 +1,7 @@
 //! Snapshots waiting for the UI, coalesced to the newest per Slot.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::{
@@ -16,6 +17,8 @@ pub(crate) struct Outbox {
 
 #[derive(Default)]
 pub(crate) struct Pending {
+    /// The repository the last Open named: no Slot's Snapshot of another is given out.
+    open: Option<PathBuf>,
     pub(crate) refs: Latest<Refs>,
     pub(crate) staged: Latest<Vec<FileChange>>,
     pub(crate) unstaged: Latest<Vec<FileChange>>,
@@ -74,12 +77,35 @@ impl<T> Default for Latest<T> {
 }
 
 impl<T> Latest<T> {
+    fn forget(&mut self) {
+        self.pending = None;
+        self.failed = false;
+    }
+
     pub(crate) fn take(&mut self) -> Option<Arc<SlotSnapshot<T>>> {
         self.pending.take()
     }
 }
 
 impl Outbox {
+    /// Another repository is open from here on. What its Slots said of the one before is dropped,
+    /// drained or not: the UI would take it for the new one's, and act on files by those names.
+    pub(crate) fn opened(&self, path: &Path) {
+        let mut pending = self.pending.lock().unwrap();
+        pending.open = Some(path.to_path_buf());
+        pending.refs.forget();
+        pending.staged.forget();
+        pending.unstaged.forget();
+        pending.untracked.forget();
+        pending.counts.forget();
+        pending.graph.forget();
+        pending.commits.forget();
+        pending.commit.forget();
+        pending.diff.forget();
+        pending.state.forget();
+        pending.search.forget();
+    }
+
     /// Publishes a Job's Snapshot, replacing any undrained one of the same Job. A Job
     /// publishes from one thread at a time, so its Snapshots arrive here in order.
     pub(crate) fn publish_job(&self, snapshot: Arc<JobSnapshot>) {
@@ -139,8 +165,8 @@ impl Outbox {
         self.publish_unless_stale(cell, snapshot, true);
     }
 
-    /// Publishes `snapshot` unless a newer generation has been published, or the same one and
-    /// `replaces_same` is false.
+    /// Publishes `snapshot` unless another repository has been opened, or a newer generation has
+    /// been published, or the same one and `replaces_same` is false.
     pub(crate) fn publish_unless_stale<T>(
         &self,
         cell: fn(&mut Pending) -> &mut Latest<T>,
@@ -151,6 +177,10 @@ impl Outbox {
         let was_empty = {
             let mut pending = self.pending.lock().unwrap();
             let was_empty = pending.is_empty();
+            if pending.open.as_ref() != Some(&snapshot.workdir) {
+                tracing::debug!("of a repository no longer open; dropped");
+                return;
+            }
             let latest = cell(&mut pending);
             // A newer generation may have been published, even drained, while this one
             // was checking whether it was still current. Never let it follow that one.

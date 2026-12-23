@@ -2,7 +2,10 @@
 
 mod common;
 
-use cairn_repo::{Intent, JobState, LocalWrite, Oid, ResetMode, SwitchTarget};
+use std::time::Duration;
+
+use cairn_repo::{Intent, JobState, LocalWrite, Oid, ResetMode, Snapshot, SwitchTarget};
+use common::Harness;
 use common::writing::Sandbox;
 
 /// `tracked` is a directory now, with a file git has never seen in it, and a change to `edited`
@@ -99,4 +102,31 @@ fn a_hard_reset_with_nothing_untracked_in_its_way_offers_nothing_back() {
     assert!(job.restore_discarded().is_none(), "{}", job.output);
     assert_eq!((s.read("a"), s.read("gone")), ("1\n".into(), "1\n".into()));
     assert_eq!(s.read("new"), "stays\n");
+}
+
+/// Two repositories often have files of the same names. A list of the first one's, taken for the
+/// second one's, would have the user stage and discard there what they saw here.
+#[test]
+fn nothing_read_from_the_repository_before_an_open_comes_after_it() {
+    let one = Sandbox::new(&[("a", "1\n")]);
+    let two = Sandbox::new(&[("a", "1\n")]);
+    one.put("a", "2\n");
+    let harness = Harness::start();
+    // Long enough for every read of `one` to have been published, and nothing drains them.
+    harness.service.send(Intent::Open(one.repo.clone()));
+    std::thread::sleep(Duration::from_secs(1));
+    harness.service.send(Intent::Open(two.repo.clone()));
+    let seen = harness.drain_until(|s| matches!(s, Snapshot::Graph(g) if g.workdir == two.repo));
+    let mut seen = [seen, harness.service.drain()].concat();
+    seen.retain(|s| match s {
+        Snapshot::Refs(s) => s.workdir != two.repo,
+        Snapshot::Staged(s) | Snapshot::Unstaged(s) => s.workdir != two.repo,
+        Snapshot::Untracked(s) => s.workdir != two.repo,
+        Snapshot::State(s) => s.workdir != two.repo,
+        Snapshot::Graph(s) => s.workdir != two.repo,
+        Snapshot::Counts(s) => s.workdir != two.repo,
+        _ => true,
+    });
+    // Seen red: without `Outbox::opened`, all six Slots answered for `one`.
+    assert!(seen.is_empty(), "{seen:?}");
 }

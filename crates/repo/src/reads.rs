@@ -51,6 +51,7 @@ pub(crate) struct Shown {
 impl Reads {
     /// Forgets what the UI asked of the repository that was open.
     pub(crate) fn opened(&self, path: &Path) {
+        self.outbox.opened(path);
         self.history_slot.drop_jobs();
         self.counter.opened(path);
         self.grapher.opened(path);
@@ -206,8 +207,7 @@ impl Reads {
     }
 
     /// Reads again, in full, each Slot whose last Snapshot was an error (ADR 0009). Counts never
-    /// publish one. A Snapshot of the repository that was open before the last Open still
-    /// counts until that Open's read replaces it, which costs at most one extra read.
+    /// publish one.
     pub(crate) fn recheck(&self) {
         // Held across the submits, as `close` requires.
         let open = self.open.lock().unwrap();
