@@ -124,7 +124,7 @@ pub fn render(tabs: &Tabs, window: &Window, cx: &mut Context<Tabs>) -> impl Into
                         .debug_selector(|| "toolbar:palette".to_owned())
                         .ghost()
                         .small()
-                        .icon(IconName::Search)
+                        .icon(IconName::Command)
                         .accessibility_label("Command palette")
                         .tooltip_with_action(
                             command(actions::CommandPalette).title,

@@ -5,7 +5,7 @@
 //! idle window shows the last frame it drew. These are CPU timings: presented-frame Budgets
 //! are measured with PresentMon and Instruments, never with this.
 //!
-//! Set `CAIRN_FRAME_OVERLAY=0` to hide it.
+//! Set `CAIRN_FRAME_OVERLAY=1` to show it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -43,7 +43,7 @@ pub struct FrameClock {
 
 impl FrameClock {
     pub fn enabled() -> bool {
-        std::env::var_os("CAIRN_FRAME_OVERLAY").is_none_or(|v| v != "0")
+        std::env::var_os("CAIRN_FRAME_OVERLAY").is_some_and(|v| v != "0")
     }
 
     /// Call first thing in the root view's render.

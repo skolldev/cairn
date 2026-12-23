@@ -24,6 +24,7 @@ gpui_kit_assets::icon_assets!(
         CloudDownload,
         CloudOff,
         Columns2,
+        Command,
         FileDigit,
         FileSymlink,
         FoldVertical,
