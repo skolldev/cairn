@@ -1,6 +1,6 @@
 [package]
 name = "cairn-graph"
-description = "Lane layout from a commit stream, incremental and cacheable. Empty until Phase 2."
+description = "Lane layout from a commit stream, incremental and cheap to share."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,3 +8,12 @@ publish.workspace = true
 
 [dependencies]
 cairn-core.workspace = true
+
+[dev-dependencies]
+cairn-read.workspace = true
+criterion.workspace = true
+tempfile.workspace = true
+
+[[bench]]
+name = "layout"
+harness = false

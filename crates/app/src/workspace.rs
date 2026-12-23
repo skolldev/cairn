@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cairn_repo::{Intent, JobKind, LocalWrite, RefName, RepoService, StashRef, repository_around};
+use cairn_repo::{
+    GraphOptions, Intent, JobKind, LocalWrite, RefName, RepoService, StashRef, repository_around,
+};
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, IntoElement, ParentElement, Render, Styled,
     Subscription, Task, WeakEntity, Window, div, prelude::*, px,
@@ -83,6 +85,8 @@ pub struct Workspace {
     /// The local branches the sidebar shows, and those last asked to be counted.
     visible: Vec<RefName>,
     counted: Vec<RefName>,
+    /// The graph last asked for. Its `only` names refs of this repository, so it is the tab's own.
+    graph_shown: GraphOptions,
     /// The tab is the one on screen.
     active: bool,
     /// Minutes since the last fetch, for the auto-fetch.
@@ -147,6 +151,7 @@ impl Workspace {
             cx.subscribe_in(&jobs, window, |workspace, _, JobEnded(job), window, cx| {
                 workspace.job_ended(job, window, cx);
             }),
+            cx.observe_global::<Settings>(Self::show_graph),
             cx.observe(&jobs, |_, _, cx| cx.notify()),
             cx.observe(&selection, |_, _, cx| cx.notify()),
             cx.observe(&quit, |_, _, cx| cx.notify()),
@@ -197,7 +202,11 @@ impl Workspace {
                 }
             }
         });
-        service.send(Intent::ShowGraph(Settings::get(cx).graph.clone()));
+        let graph_shown = GraphOptions {
+            only: Vec::new(),
+            ..Settings::get(cx).graph.clone()
+        };
+        service.send(Intent::ShowGraph(graph_shown.clone()));
         if let Some(path) = &path {
             recent.update(cx, |recent, _| recent.opening(host.tab, path.clone()));
             service.send(Intent::Open(path.clone()));
@@ -224,6 +233,7 @@ impl Workspace {
             open_failure: None,
             visible: Vec::new(),
             counted: Vec::new(),
+            graph_shown,
             active: true,
             since_fetch: 0,
             focus: cx.focus_handle(),
@@ -245,6 +255,12 @@ impl Workspace {
         self.visible.clear();
         self.counted.clear();
         self.since_fetch = 0;
+        self.graph_shown.only.clear();
+        if self.active {
+            Settings::update(cx, |settings| settings.graph.only.clear());
+        }
+        self.service
+            .send(Intent::ShowGraph(self.graph_shown.clone()));
         let tab = self.host.tab;
         self.recent
             .update(cx, |recent, _| recent.opening(tab, path.clone()));
@@ -276,6 +292,8 @@ impl Workspace {
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         self.active = active;
         if active {
+            let only = self.graph_shown.only.clone();
+            Settings::update(cx, |settings| settings.graph.only = only);
             self.service.send(Intent::Recheck);
             self.fetch_if_due(cx);
         }
@@ -285,6 +303,18 @@ impl Workspace {
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if !self.focus.contains_focused(window, cx) {
             self.focus.focus(window, cx);
+        }
+    }
+
+    /// The settings changed: draws the graph they ask for now, if that is another one.
+    fn show_graph(&mut self, cx: &mut Context<Self>) {
+        let mut wanted = Settings::get(cx).graph.clone();
+        if !self.active {
+            wanted.only = self.graph_shown.only.clone();
+        }
+        if wanted != self.graph_shown {
+            self.graph_shown = wanted.clone();
+            self.service.send(Intent::ShowGraph(wanted));
         }
     }
 

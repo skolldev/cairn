@@ -13,8 +13,11 @@
 //! Untracked files come from the directory walk alone. Staged and Unstaged are read by the
 //! CLI (#13), so an index-vs-worktree pass here would only repeat their work.
 
+mod commits;
+mod content;
 mod discover;
 mod excludes;
+mod history;
 mod index;
 mod refs;
 mod untracked;
@@ -22,13 +25,15 @@ mod walk;
 
 pub use discover::repository_around;
 pub use excludes::Excludes;
+pub use history::WalkOptions;
 pub use index::{Index, IndexChanges};
 
 use std::fmt;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-pub use cairn_core::{Oid, Refs, RepoPath};
+pub use cairn_core::{CommitSummary, Oid, RefName, Refs, RepoPath};
 
 /// A gix error, as text. The Repo service can retry through git.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,5 +149,79 @@ impl Repo {
     /// `interrupt` ends the walk early with an error.
     pub fn walk(&self, interrupt: &AtomicBool) -> Result<Vec<Oid>, ReadError> {
         walk::read(&self.0.to_thread_local(), interrupt)
+    }
+
+    /// The commits `options` reaches, each with its parents, as raw id bytes and in the order
+    /// of `git rev-list --topo-order --date-order`. Everything is reached before the first one
+    /// is given, so [`first_page`](Self::first_page) has rows to show sooner. `each` can end
+    /// the walk early. So does setting `interrupt`, with an error.
+    ///
+    /// Works with and without a commit-graph, but without one every commit is read from the
+    /// object database. A stash comes with only its first parent. Fails on a repository with
+    /// grafts, which gix doesn't know.
+    pub fn walk_commits(
+        &self,
+        options: &WalkOptions,
+        interrupt: &AtomicBool,
+        each: impl FnMut(&[u8], &[&[u8]]) -> ControlFlow<()>,
+    ) -> Result<(), ReadError> {
+        history::walk(&self.0.to_thread_local(), options, interrupt, each)
+    }
+
+    /// The first `rows` commits of [`walk_commits`](Self::walk_commits), reading little more
+    /// than those. They are the same commits in the same order, unless a clock was so wrong
+    /// that a commit has a child dated hundreds of commits before it: the page can't know of
+    /// that child. The kernel has one 2,700 rows down. Even then no parent comes before a
+    /// child that is given, so the page can be laid out.
+    pub fn first_page(
+        &self,
+        options: &WalkOptions,
+        rows: usize,
+        interrupt: &AtomicBool,
+        each: impl FnMut(&[u8], &[&[u8]]) -> ControlFlow<()>,
+    ) -> Result<(), ReadError> {
+        history::first_page(&self.0.to_thread_local(), options, rows, interrupt, each)
+    }
+
+    /// What the graph's rows show of these commits, in the same order. `None` for an id that
+    /// names no commit, such as the working tree's row. Setting `interrupt` ends the read early
+    /// with an error.
+    pub fn commits(
+        &self,
+        ids: &[Oid],
+        interrupt: &AtomicBool,
+    ) -> Result<Vec<Option<CommitSummary>>, ReadError> {
+        commits::summaries(&self.0.to_thread_local(), ids, interrupt)
+    }
+
+    /// The whole message of a commit, as `git log --format=%B` prints it.
+    pub fn commit_message(&self, id: &Oid) -> Result<String, ReadError> {
+        commits::message(&self.0.to_thread_local(), id)
+    }
+
+    /// Searches the commits `ids` gives, as raw bytes: `on_hit` gets the position in `ids` and
+    /// the id of each one whose message, author name, author email or `Name <email>` contains
+    /// `query`, or whose id starts with it. In the order of `ids`, as they are found, and until
+    /// `on_hit` breaks. Letter case and line breaks make no difference. Nothing matches a blank
+    /// query, and ids that name no commit are passed over.
+    ///
+    /// Reads on a few threads of its own. Setting `interrupt` ends the search early with an
+    /// error.
+    pub fn search_commits<Id: AsRef<[u8]>>(
+        &self,
+        ids: impl Iterator<Item = Id> + Send,
+        query: &str,
+        interrupt: &AtomicBool,
+        on_hit: impl FnMut(usize, &[u8]) -> ControlFlow<()>,
+    ) -> Result<(), ReadError> {
+        commits::search(self, ids, query, interrupt, on_hit)
+    }
+}
+
+impl Repo {
+    /// `content`, a file's bytes in the working tree at `path`, as `git add` would store them:
+    /// with line endings converted and clean filters run, as config and `.gitattributes` say.
+    pub fn as_stored(&self, path: &RepoPath, content: &[u8]) -> Result<Vec<u8>, ReadError> {
+        content::as_stored(&self.0.to_thread_local(), path, content)
     }
 }

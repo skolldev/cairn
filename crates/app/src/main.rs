@@ -5,6 +5,9 @@
 //! the Repo service only in Intents, and hears back only through Snapshots drained by the
 //! bridge. `RUST_LOG` filters the `tracing` output (default `info`).
 
+// A release build is a windowed program: it opens no console of its own.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod actions;
 mod app_data;
 mod banner;
@@ -12,6 +15,8 @@ mod bridge;
 mod clone_dialog;
 mod command_palette;
 mod commit_panel;
+#[cfg(windows)]
+mod console;
 mod details_panel;
 mod diff_view;
 #[cfg(debug_assertions)]
@@ -108,6 +113,8 @@ fn exit(cx: &mut App) {
 fn main() {
     #[cfg(feature = "measure")]
     measure::mark(cairn_budget::probe::Mark::Main);
+    #[cfg(windows)]
+    console::join_if_logging();
     init_tracing();
     #[cfg(feature = "measure")]
     measure::install_frame_source();
