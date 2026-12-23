@@ -101,15 +101,18 @@ fn stashing_nothing_shows_what_git_says_about_it() {
 
 #[test]
 fn a_stash_whose_index_no_longer_fits_comes_back_unstaged() {
-    let mut s = Sandbox::new(&[("file", "1\n2\n3\n4\n5\n6\n7\n8\n9\n")]);
+    let mut s = Sandbox::new(&[("file", "1\n2\n3\n4\n5\n6\n7\n8\n9\n"), ("other", "1\n")]);
     s.put("file", "one\n2\n3\n4\n5\n6\n7\n8\n9\n");
     s.git(&["add", "file"]);
     // Staged one way and changed on, so that its two sides differ.
     s.put("file", "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
     s.done(push(false, Vec::new()));
-    // The same change at the top, committed: the staged part no longer applies.
+    // The same change at the top, committed: the staged part no longer applies. The other
+    // file keeps git from seeing that the whole index is as it was stashed.
     s.put("file", "one\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    s.put("other", "2\n");
     s.git(&["commit", "--quiet", "-am", "the same"]);
+    // Seen red: without the second try, git's `conflicts in index. Try without --index.`
     s.done(pop(stash(&s, 0)));
     assert_eq!(s.read("file"), "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
     let status = s.status();

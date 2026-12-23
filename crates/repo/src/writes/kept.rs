@@ -207,7 +207,8 @@ impl File {
                 && std::fs::read_link(at)
                     .is_ok_and(|to| to.as_os_str().as_encoded_bytes() == self.content);
         }
-        meta.len() == self.content.len() as u64
+        is_executable(meta) == (cfg!(unix) && self.mode == EXECUTABLE)
+            && meta.len() == self.content.len() as u64
             && std::fs::read(at).is_ok_and(|content| content == self.content)
     }
 
