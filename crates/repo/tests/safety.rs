@@ -5,8 +5,9 @@ mod common;
 use std::time::{Duration, Instant};
 
 use cairn_repo::{
-    CommitRequest, DiffRequest, DiffSource, Head, Intent, JobKind, JobState, LocalWrite, MergeMode,
-    Oid, PullMode, RefName, RepoPath, ResetMode, Seen, Side, Snapshot, SwitchTarget,
+    CommitRequest, DiffRequest, DiffSource, Head, IgnoreFile, IgnoreRule, Intent, JobKind,
+    JobState, LocalWrite, MergeMode, Oid, PullMode, RefName, RepoPath, ResetMode, Seen, Side,
+    Snapshot, SwitchTarget,
 };
 use cairn_write::{Git, Invocation, JobClass};
 use common::writing::Sandbox;
@@ -301,6 +302,30 @@ fn a_write_agreed_to_for_one_place_never_happens_in_another() {
         Seen::Ref(RefName::new("refs/heads/other"), since.clone()),
     ];
     assert_eq!(write(&still, &reset), (true, false));
+}
+
+#[cfg(windows)]
+#[test]
+fn ignoring_a_file_never_writes_through_a_junction() {
+    let mut s = Sandbox::new(&[("a", "1\n")]);
+    let outside = s.dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join(".gitignore"), "theirs\n").unwrap();
+    std::fs::write(outside.join("x.log"), "").unwrap();
+    let (link, to) = (s.repo.join("link"), outside.display());
+    let alias = format!(
+        "alias.junction=!cmd //c mklink //J '{}' '{to}'",
+        link.display()
+    );
+    s.git(&["-c", &alias, "junction"]);
+    s.done(LocalWrite::Ignore {
+        rules: vec![IgnoreRule::Path(RepoPath::new("link/x.log"))],
+        into: IgnoreFile::Nearest,
+    });
+    // Seen red: the other project's own file got the rule.
+    let theirs = std::fs::read_to_string(outside.join(".gitignore")).unwrap();
+    assert_eq!(theirs, "theirs\n");
+    assert_eq!(s.read(".gitignore"), "/link/x.log\n");
 }
 
 /// git for Windows lists what a junction leads to as files of the repository, and `git clean`

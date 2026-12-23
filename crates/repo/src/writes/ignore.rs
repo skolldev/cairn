@@ -47,13 +47,18 @@ pub(super) fn ignore(
     tell_of_tracked(write, rules)
 }
 
-/// The directory of the closest `.gitignore` above `path`, with its `/`, or the top one.
+/// The directory of the closest `.gitignore` above `path`, with its `/`, or the top one. Never one
+/// that a junction leads to, which is another project's.
 fn nearest<'p>(workdir: &Path, path: &'p RepoPath) -> &'p [u8] {
     let path = path.as_bytes();
+    let is_own = |dir: &&[u8]| {
+        let meta = on_disk(workdir, dir).and_then(|dir| dir.symlink_metadata().ok());
+        meta.is_some_and(|meta| meta.is_dir())
+    };
     let holds_one = |dir: &&[u8]| {
         on_disk(workdir, dir).is_some_and(|dir| dir.join(".gitignore").symlink_metadata().is_ok())
     };
-    let deepest = above(path).filter(holds_one).last();
+    let deepest = above(path).take_while(is_own).filter(holds_one).last();
     deepest.map_or(&[], |dir| &path[..=dir.len()])
 }
 
