@@ -44,6 +44,8 @@ const SLOW: Duration = Duration::from_millis(250);
 const BESIDE: f32 = 900.;
 /// The height of a version's row: in one line above the diff, and in two beside it.
 const ROW: Pixels = px(24.);
+/// With less room than this, a version in one line goes without its author.
+const NAMES: f32 = 500.;
 const TALL_ROW: Pixels = px(44.);
 
 pub struct HistoryView {
@@ -180,9 +182,12 @@ impl HistoryView {
         (self.commits().iter()).position(|version| version.commit.id == *current)
     }
 
-    /// Shows the newest version for as long as the user hasn't gone to one.
+    /// Shows the newest version for as long as the user hasn't gone to one, or if the one they
+    /// went to isn't in this history.
     fn follow_first(&mut self, cx: &mut Context<Self>) {
-        if !self.chosen && !self.commits().is_empty() {
+        let whole = self.history().is_some_and(|history| history.complete);
+        let lost = whole && self.current_row(cx).is_none();
+        if (!self.chosen || lost) && !self.commits().is_empty() {
             self.show(0, false, cx);
         }
     }
@@ -241,11 +246,15 @@ impl HistoryView {
         cx.stop_propagation();
     }
 
+    /// About how wide the middle of the window is.
+    fn room(&self, window: &Window, cx: &App) -> f32 {
+        let settings = Settings::get(cx);
+        f32::from(window.viewport_size().width) - settings.sidebar_width - settings.details_width
+    }
+
     /// Whether the window is wide enough for the list beside the diff.
     fn beside(&self, window: &Window, cx: &App) -> bool {
-        let settings = Settings::get(cx);
-        let panels = settings.sidebar_width + settings.details_width;
-        f32::from(window.viewport_size().width) - panels >= BESIDE
+        self.room(window, cx) >= BESIDE
     }
 
     fn row_height(&self, window: &Window, cx: &App) -> Pixels {
@@ -325,7 +334,9 @@ impl HistoryView {
             )
     }
 
-    fn row(&self, ix: usize, tall: bool, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, ix: usize, focused: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let tall = self.beside(window, cx);
+        let names = self.room(window, cx) >= NAMES;
         let palette = cx.palette().clone();
         let version = &self.commits()[ix];
         let commit = &version.commit;
@@ -411,7 +422,9 @@ impl HistoryView {
                         .children(renamed.map(|renamed| renamed.text_xs())),
                 )
                 .child(counts)
-                .child(quiet().w(px(110.)).child(author.name.clone()))
+                .when(names, |line| {
+                    line.child(quiet().w(px(110.)).child(author.name.clone()))
+                })
                 .child(quiet().w(px(80.)).child(time))
         };
         div()
@@ -635,9 +648,9 @@ impl Render for HistoryView {
             None => uniform_list(
                 "versions",
                 self.commits().len(),
-                cx.processor(move |view, range: Range<usize>, _, cx| {
+                cx.processor(move |view, range: Range<usize>, window, cx| {
                     range
-                        .map(|ix| view.row(ix, beside, focused, cx))
+                        .map(|ix| view.row(ix, focused, window, cx))
                         .collect::<Vec<_>>()
                 }),
             )

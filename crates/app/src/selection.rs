@@ -288,7 +288,8 @@ impl Selection {
         let inside = self.history().is_some();
         let place = Place {
             selected: self.place.selected.clone(),
-            file: None,
+            // More of the same history leaves the version on screen.
+            file: self.file().filter(|_| inside).cloned(),
             page: Some(Page::History(request)),
             under: self.under(inside),
         };

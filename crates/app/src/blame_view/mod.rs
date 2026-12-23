@@ -55,6 +55,8 @@ const AGE: f32 = 3.;
 
 pub struct BlameView {
     selection: Entity<Selection>,
+    /// Has the keyboard while there are no lines to give it to.
+    focus: FocusHandle,
     /// The file's lines.
     text: Entity<DiffView>,
     asked: Option<BlameRequest>,
@@ -127,6 +129,7 @@ impl BlameView {
         ];
         Self {
             selection,
+            focus: cx.focus_handle(),
             text,
             asked: None,
             shown: None,
@@ -188,9 +191,8 @@ impl BlameView {
         if !same_file {
             self.hovered = None;
         }
-        if !was_open || !self.text.focus_handle(cx).contains_focused(window, cx) {
-            let text = self.text.focus_handle(cx);
-            window.focus(&text, cx);
+        if !was_open || !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
         }
     }
 
@@ -938,9 +940,23 @@ fn age(time: i64, now: i64, palette: &Palette) -> Hsla {
         .blend(palette.accent.opacity(0.08 + 0.92 * (1. - old)))
 }
 
+impl BlameView {
+    /// Passes the keyboard on to the lines once there are some, and takes it back from them when
+    /// there are none: keys sent to an element that isn't drawn reach nothing.
+    fn settle_focus(&self, has_lines: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text.focus_handle(cx);
+        let to = match has_lines {
+            true if self.focus.is_focused(window) => text,
+            false if text.is_focused(window) => self.focus.clone(),
+            _ => return,
+        };
+        window.defer(cx, move |window, cx| window.focus(&to, cx));
+    }
+}
+
 impl Focusable for BlameView {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.text.focus_handle(cx)
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -954,7 +970,9 @@ impl Render for BlameView {
         let panels = settings.sidebar_width + settings.details_width;
         let room = f32::from(window.viewport_size().width) - panels;
         let margin = px((room * 0.36).clamp(170., 420.).round());
-        let content = match self.instead(cx) {
+        let instead = self.instead(cx);
+        self.settle_focus(instead.is_none(), window, cx);
+        let content = match instead {
             Some(instead) => instead,
             None => {
                 let look = self.look(&palette, cx);
@@ -1004,6 +1022,7 @@ impl Render for BlameView {
         v_flex()
             .id("blame")
             .debug_selector(|| "blame".to_owned())
+            .track_focus(&self.focus)
             .size_full()
             .bg(palette.background)
             .on_action(cx.listener(|view, _: &keys::ShowCommit, _, cx| {

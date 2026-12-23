@@ -159,12 +159,20 @@ impl Operations {
             };
             return self.compare_with(menu, upstream.name.clone(), compare);
         }
-        let compare = self.head_end(cx).map(|head| Compare {
-            from: head,
-            to: end(entry),
+        self.compare_item(menu, self.of_branch(&entry.name, cx), cx)
+    }
+
+    /// What a branch has done since it left HEAD's.
+    pub fn of_branch(&self, name: &RefName, cx: &App) -> Option<Compare> {
+        let branch = self.repo.read(cx).find(name)?;
+        Some(Compare {
+            from: self.head_end(cx)?,
+            to: End {
+                id: branch.target.clone(),
+                name: Some(name.clone()),
+            },
             since_diverged: true,
-        });
-        self.compare_item(menu, compare, cx)
+        })
     }
 
     fn compare_with(&self, menu: PopupMenu, name: RefName, compare: Compare) -> PopupMenu {
