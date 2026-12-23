@@ -100,7 +100,7 @@ fn head(repo: &Path) -> String {
 
 impl App<'_> {
     /// Presses each key and lets it go, which is when a focused button acts.
-    fn keys(&mut self, keys: &'static str) {
+    fn press(&mut self, keys: &'static str) {
         for key in keys.split(' ') {
             let keystroke = Keystroke::parse(key).unwrap();
             self.cx.simulate_keystrokes(key);
@@ -164,7 +164,7 @@ fn a_new_branch_starts_at_head_and_is_switched_to(cx: &mut TestAppContext) {
     app.operate(|operations, window, cx| operations.create_branch(None, window, cx));
 
     app.write_text("feature/login");
-    app.keys("enter");
+    app.press("enter");
     app.until("the branch is there", |app| {
         app.draw();
         app.shown("sidebar:current:refs/heads/feature/login")
@@ -183,7 +183,7 @@ fn a_name_git_refuses_or_has_is_refused_in_the_dialog(cx: &mut TestAppContext) {
 
     app.write_text("main");
     assert!(app.shown("dialog:problem"));
-    app.keys("enter");
+    app.press("enter");
     // Seen red: `FormView::submit` sending whatever the verdict says.
     assert!(app.shown("dialog:submit"), "Enter took a name that exists");
     app.write_text("line");
@@ -191,7 +191,7 @@ fn a_name_git_refuses_or_has_is_refused_in_the_dialog(cx: &mut TestAppContext) {
     app.write_text(" two");
     assert!(app.shown("dialog:problem"), "a space is refused by git");
 
-    app.keys("escape");
+    app.press("escape");
     assert!(!app.shown("dialog:submit"), "Escape left the dialog open");
     assert!(app.jobs_seen().is_empty(), "something was sent to git");
 }
@@ -206,7 +206,7 @@ fn enter_never_deletes_a_branch_with_commits_of_its_own(cx: &mut TestAppContext)
     app.operate(|operations, window, cx| operations.delete_branch("spike", window, cx));
     let lost = "dialog:note:1 commit on it, and on no other branch or tag, will be lost.";
     assert!(app.shown(lost));
-    app.keys("enter");
+    app.press("enter");
     assert!(!app.shown("dialog:submit"), "Enter is Cancel here");
     app.until_writes_ran(&f.repo);
     // Seen red: with the button focused whatever it does, Enter deleted the branch.
@@ -236,7 +236,7 @@ fn a_branch_git_finds_unmerged_is_asked_about_again(cx: &mut TestAppContext) {
     git(&f.repo, &["branch", "copy", "spike"]);
     let mut app = f.open(cx);
     app.operate(|operations, window, cx| operations.delete_branch("spike", window, cx));
-    app.keys("enter");
+    app.press("enter");
     app.until("the window asks again", |app| {
         app.draw();
         app.shown("dialog:note:It has commits that main doesn't.")
@@ -253,7 +253,7 @@ fn merged_branches_are_those_head_has_all_of(cx: &mut TestAppContext) {
     f.commit("more");
     f.branch_with_work("doing");
     git(&f.repo, &["switch", "--quiet", "-c", "here"]);
-    let mut app = f.open(cx);
+    let app = f.open(cx);
     let operations = app
         .workspace
         .read_with(app.cx, |workspace, _| workspace.operations.clone());
@@ -279,11 +279,11 @@ fn a_branch_is_renamed_from_its_row_with_f2(cx: &mut TestAppContext) {
     git(&f.repo, &["branch", "old-name"]);
     let mut app = f.open(cx);
     app.click("sidebar:refs/heads/old-name");
-    app.keys("f2");
+    app.press("f2");
     app.draw();
     // The old name is selected, so typing replaces it.
     app.write_text("new-name");
-    app.keys("enter");
+    app.press("enter");
     app.until("the new name shows", |app| {
         app.draw();
         app.shown("sidebar:refs/heads/new-name")
@@ -299,7 +299,7 @@ fn several_branches_are_selected_and_deleted_together(cx: &mut TestAppContext) {
     }
     let mut app = f.open(cx);
     app.click("sidebar:refs/heads/a");
-    app.keys("shift-down shift-down delete");
+    app.press("shift-down shift-down delete");
     app.draw();
     assert!(app.shown("dialog:list"));
     app.click("dialog:submit");
@@ -347,7 +347,7 @@ fn a_branch_without_an_upstream_asks_where_to_go_and_then_has_one(cx: &mut TestA
     let mut app = f.open(cx);
     app.operate(|operations, window, cx| operations.push(window, cx));
     assert!(app.shown("dialog:field:name"));
-    app.keys("enter");
+    app.press("enter");
     app.until("origin has it", |_| has(&f.origin, "refs/heads/feature/x"));
     app.until_jobs_end();
     assert_eq!(
@@ -383,7 +383,7 @@ fn a_rejected_push_offers_a_force_that_needs_a_yes_of_its_own(cx: &mut TestAppCo
     });
     app.click("offer:Force with lease…");
     app.draw();
-    app.keys("enter");
+    app.press("enter");
     // The marker: a later Job in the queue a forced push would be in.
     app.send(Intent::Fetch);
     app.until("the fetch has ended", |app| {
@@ -463,7 +463,7 @@ fn a_hard_reset_names_the_files_it_loses_and_waits_for_a_click(cx: &mut TestAppC
     let warning = "dialog:note:Uncommitted changes in 1 file will be lost for good.";
     assert!(app.shown(warning));
     assert!(app.shown("dialog:note:1 commit on no other branch or tag will be lost."));
-    app.keys("enter");
+    app.press("enter");
     app.until_writes_ran(&f.repo);
     assert_ne!(rev(&f.repo, "HEAD"), first, "Enter reset it");
     let to = Oid::from_hex(first.clone());
@@ -491,7 +491,7 @@ fn stashing_takes_untracked_files_only_when_asked(cx: &mut TestAppContext) {
     });
     app.operate(|operations, window, cx| operations.stash(window, cx));
     app.write_text("half done");
-    app.keys("enter");
+    app.press("enter");
     app.until("the stash shows", |app| {
         app.draw();
         app.shown("sidebar:stash@{0}")
@@ -505,7 +505,7 @@ fn stashing_takes_untracked_files_only_when_asked(cx: &mut TestAppContext) {
         !app.shown("status:M:file.txt")
     });
     app.operate(|operations, window, cx| operations.stash(window, cx));
-    app.keys("enter");
+    app.press("enter");
     app.until("it is stashed too", |_| !f.repo.join("new.txt").exists());
 }
 
@@ -563,7 +563,7 @@ fn a_remote_is_added_and_shows_before_anything_was_fetched_from_it(cx: &mut Test
     app.write_text("backup");
     app.click("dialog:field:url");
     app.write_text("https://example.invalid/tool.git");
-    app.keys("enter");
+    app.press("enter");
     app.until("its group shows", |app| {
         app.draw();
         app.shown("sidebar:refs/remotes/backup/")
@@ -587,7 +587,7 @@ fn a_discard_asks_first_and_can_be_undone(cx: &mut TestAppContext) {
     };
     let text = || std::fs::read_to_string(&file).unwrap();
     discard(&mut app);
-    app.keys("enter");
+    app.press("enter");
     app.until_writes_ran(&f.repo);
     assert_eq!(text(), "changed\n", "Enter discarded it");
     discard(&mut app);
@@ -632,9 +632,9 @@ fn a_branch_merges_though_a_tag_has_its_name(cx: &mut TestAppContext) {
     f.branch_with_work("same");
     let mut app = f.open(cx);
     app.click("sidebar:refs/heads/same");
-    app.keys("shift-f10");
+    app.press("shift-f10");
     // Switch, Push, Set upstream, Merge.
-    app.keys("down down down down enter");
+    app.press("down down down down enter");
     app.draw();
     app.click("dialog:submit");
     app.until_jobs_end();

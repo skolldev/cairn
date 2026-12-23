@@ -157,10 +157,9 @@ impl Bridge {
                         self.views
                             .repo
                             .update(cx, |repo, cx| repo.set_staged(staged.clone(), cx));
-                        self.views.status.update(cx, |view, cx| {
-                            view.set_staged(staged);
-                            cx.notify();
-                        });
+                        self.views
+                            .status
+                            .update(cx, |view, cx| view.set_staged(staged, cx));
                     }
                 }
                 Snapshot::Unstaged(unstaged) => {
@@ -173,10 +172,9 @@ impl Bridge {
                         self.views
                             .repo
                             .update(cx, |repo, cx| repo.set_unstaged(unstaged.clone(), cx));
-                        self.views.status.update(cx, |view, cx| {
-                            view.set_unstaged(unstaged);
-                            cx.notify();
-                        });
+                        self.views
+                            .status
+                            .update(cx, |view, cx| view.set_unstaged(unstaged, cx));
                     }
                 }
                 // The banner shows the newest Job; a waiting Quit reads them on its own.
@@ -184,6 +182,9 @@ impl Bridge {
                     self.views
                         .quit
                         .update(cx, |view, cx| view.record_job(job.clone(), cx));
+                    self.views
+                        .status
+                        .update(cx, |view, cx| view.record_job(&job, cx));
                     self.views
                         .jobs
                         .update(cx, |view, cx| view.record_job(job.clone(), cx));
@@ -242,6 +243,9 @@ impl Bridge {
                         &commit.span,
                     ) {
                         self.views
+                            .status
+                            .update(cx, |view, cx| view.set_commit(&commit, cx));
+                        self.views
                             .details
                             .update(cx, |view, cx| view.set_commit(commit, cx));
                     }
@@ -273,10 +277,9 @@ impl Bridge {
                         self.views
                             .repo
                             .update(cx, |repo, cx| repo.set_untracked(untracked.clone(), cx));
-                        self.views.status.update(cx, |view, cx| {
-                            view.set_untracked(untracked);
-                            cx.notify();
-                        });
+                        self.views
+                            .status
+                            .update(cx, |view, cx| view.set_untracked(untracked, cx));
                     }
                 }
             }

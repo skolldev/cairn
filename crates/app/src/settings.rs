@@ -16,6 +16,8 @@ pub struct Settings {
     pub auto_fetch_minutes: Option<u32>,
     pub sidebar_width: f32,
     pub details_width: f32,
+    /// Lists of changed files show their folders.
+    pub files_as_tree: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,6 +47,7 @@ impl Default for Settings {
             auto_fetch_minutes: None,
             sidebar_width: 260.,
             details_width: 380.,
+            files_as_tree: false,
         }
     }
 }
