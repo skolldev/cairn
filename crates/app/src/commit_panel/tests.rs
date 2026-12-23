@@ -431,7 +431,7 @@ fn what_is_typed_while_git_commits_is_kept(cx: &mut TestAppContext) {
     // A second press while git works is not a second commit.
     app.keys(COMMIT);
     release.release();
-    app.until_shown("count:Staged:0");
+    app.until_shown("status:clean");
     // Seen red: clearing the field whatever it holds loses the words.
     assert_eq!(app.message(), "First and more");
     assert_eq!(head_message(&f.repo), "First");
