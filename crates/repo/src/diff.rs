@@ -67,7 +67,8 @@ pub(crate) fn read(
         }
         answer(Some(diff))
     };
-    // The first file of a language can take half a second to colour, while its syntax loads.
+    // The first file of a language Cairn has no reader of its own for can take a while, as its
+    // syntax loads (ADR 0014).
     let first = std::thread::scope(|scope| {
         let (done, ready) = mpsc::channel();
         let highlighter = &highlighter;

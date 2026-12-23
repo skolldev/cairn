@@ -16,6 +16,7 @@
 mod commits;
 mod config;
 mod content;
+mod discover;
 mod excludes;
 mod history;
 mod index;
@@ -24,6 +25,7 @@ mod submodules;
 mod untracked;
 mod walk;
 
+pub use discover::repository_around;
 pub use excludes::Excludes;
 pub use history::WalkOptions;
 pub use index::{Index, IndexChanges};

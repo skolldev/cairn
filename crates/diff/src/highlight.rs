@@ -1,41 +1,47 @@
 //! Syntax colours, line by line.
 
+mod code;
+mod css;
+mod data;
+mod fallback;
+mod language;
+mod markdown;
+mod markup;
 mod powershell;
+mod reader;
+mod shell;
+mod spans;
+mod words;
 
-use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use cairn_core::RepoPath;
-use syntect::parsing::{
-    BasicScopeStackOp, ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet,
-};
 
-use crate::model::{DiffBody, DiffLine, FileDiff, Highlights, LineKind, Span, TextDiff, Token};
+use crate::model::{DiffBody, DiffLine, FileDiff, Highlights, LineKind, Span, TextDiff};
+use fallback::SyntaxState;
+use language::Language;
+use reader::Reader;
+use spans::Spans;
 
 /// A bigger file isn't highlighted at all.
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
-/// A longer line is left plain, and the lines after it are read as if it weren't there. Such a
-/// line is generated, and takes the regexes seconds.
+/// A longer line is left plain: it is generated, and nobody reads it. In a language that takes
+/// regexes, which such a line takes seconds, the lines after it are read as if it weren't there.
 const MAX_LINE: usize = 2000;
+
+/// An even longer one isn't read at all, in no language.
+const LONGEST_READ: usize = 32 * 1024;
 
 /// How far above the lines asked for [`Highlighter::peek`] looks for a place to start.
 const LOOK_BACK: usize = 300;
 
-/// Reads the syntaxes, which every highlighter shares and the first one otherwise does. It takes
-/// a few milliseconds, so a background thread should do it early.
-///
-/// The first file of a language takes longer than the next ones, by some 50 ms for Rust and
-/// a few hundred for TypeScript, because the language's regexes are compiled when they are first
-/// used. Calling [`highlight`] on a hundred lines of one ahead of time gets that over with.
+/// Reads the syntaxes of the languages Cairn has no reader of its own for (ADR 0014). It takes some
+/// milliseconds, and the first file of such a language waits for it otherwise, so a background
+/// thread should do it early. The languages of every day need nothing loaded.
 pub fn load_syntaxes() {
-    syntaxes();
-}
-
-fn syntaxes() -> &'static SyntaxSet {
-    static SYNTAXES: OnceLock<SyntaxSet> = OnceLock::new();
-    SYNTAXES.get_or_init(two_face::syntax::extra_newlines)
+    fallback::syntaxes();
 }
 
 /// The colours of `lines` (from 0) of a file, reading it from the top. Fewer lines come back when
@@ -72,21 +78,6 @@ struct File {
     language: Language,
 }
 
-#[derive(Clone, Copy)]
-enum Language {
-    Syntax(&'static SyntaxReference),
-    PowerShell,
-}
-
-impl Language {
-    fn name(self) -> &'static str {
-        match self {
-            Language::Syntax(syntax) => &syntax.name,
-            Language::PowerShell => "PowerShell",
-        }
-    }
-}
-
 impl File {
     fn len(&self) -> usize {
         self.starts.len() - 1
@@ -109,7 +100,7 @@ impl Highlighter {
         if content.len() > MAX_BYTES {
             return None;
         }
-        let language = pick_language(&path.to_str_lossy(), &content)?;
+        let language = language::pick(&path.to_str_lossy(), &content)?;
         let mut starts = vec![0];
         let ends = content.iter().enumerate().filter(|(_, b)| **b == b'\n');
         starts.extend(ends.map(|(at, _)| at + 1));
@@ -150,12 +141,14 @@ impl Highlighter {
         lines
     }
 
-    /// The colours of `lines` (from 0) as they most likely are, without reading everything above
-    /// them. It starts at a line close above that looks like the start of a declaration, so it can
-    /// be wrong inside a long string, say, until [`advance`](Self::advance) gets there.
+    /// The colours of `lines` (from 0), as soon as possible.
     ///
-    /// `None` where a guess would be wrong more often than not: far down a file whose language
-    /// holds others, such as HTML or Markdown.
+    /// For the languages of every day they are right, since those read a whole file in a few
+    /// milliseconds. For the others, see [`load_syntaxes`], it is how they most likely are: it
+    /// starts at a line close above that looks like the start of a declaration, so it can be wrong
+    /// inside a long string, say, until [`advance`](Self::advance) gets there. `None` where a guess
+    /// would be wrong more often than not: far down a file whose language holds others, such as
+    /// PHP.
     pub fn peek(&self, lines: Range<usize>, stop: &dyn Fn() -> bool) -> Option<Vec<Vec<Span>>> {
         self.clone().jump(lines, stop)
     }
@@ -163,6 +156,27 @@ impl Highlighter {
     /// [`peek`](Self::peek), staying at the end of `lines`, so that the next one can go on from
     /// there. After it the state may be a guess.
     fn jump(&mut self, lines: Range<usize>, stop: &dyn Fn() -> bool) -> Option<Vec<Vec<Span>>> {
+        if let State::Known(reader) = &mut self.state {
+            if self.line > lines.start {
+                *self = Self {
+                    file: self.file.clone(),
+                    state: State::new(self.file.language),
+                    line: 0,
+                };
+                return self.jump(lines, stop);
+            }
+            let to = lines.start.min(self.file.len());
+            let mut unseen = Spans::default();
+            while self.line < to && !stop() {
+                let line = self.file.line(self.line);
+                if line.len() <= LONGEST_READ {
+                    reader.line(line, &mut unseen);
+                    unseen.clear();
+                }
+                self.line += 1;
+            }
+            return Some(self.advance(lines.end, stop));
+        }
         let near = self.line <= lines.start && lines.start - self.line <= LOOK_BACK / 2;
         if !near {
             let start = if lines.start <= LOOK_BACK {
@@ -461,324 +475,38 @@ impl TextDiff {
 /// Where reading is between two lines.
 #[derive(Clone, PartialEq)]
 enum State {
+    Known(Reader),
     Syntax(Box<SyntaxState>),
-    PowerShell(powershell::Inside),
 }
 
 impl State {
     fn new(language: Language) -> Self {
         match language {
-            Language::Syntax(syntax) => State::Syntax(Box::new(SyntaxState {
-                parser: ParseState::new(syntax),
-                scopes: ScopeStack::new(),
-                tokens: Vec::new(),
-            })),
-            Language::PowerShell => State::PowerShell(powershell::Inside::default()),
+            Language::Known(known) => State::Known(Reader::new(known.kind)),
+            Language::Syntax(syntax) => State::Syntax(Box::new(SyntaxState::new(syntax))),
         }
     }
 
     /// Reads the next line, given without its terminator.
     fn line(&mut self, line: &[u8]) -> Vec<Span> {
-        if line.len() > MAX_LINE {
+        let plain = line.len() > MAX_LINE;
+        if line.len() > LONGEST_READ {
             return Vec::new();
         }
         match self {
+            State::Known(reader) => {
+                let mut spans = Spans::default();
+                reader.line(line, &mut spans);
+                if plain { Vec::new() } else { spans.into_vec() }
+            }
+            State::Syntax(_) if plain => Vec::new(),
             State::Syntax(state) => state.line(line),
-            State::PowerShell(inside) => powershell::line(inside, line),
         }
     }
 }
-
-#[derive(Clone, PartialEq)]
-struct SyntaxState {
-    parser: ParseState,
-    scopes: ScopeStack,
-    /// What text is inside each of `scopes`.
-    tokens: Vec<Option<Token>>,
-}
-
-impl SyntaxState {
-    fn line(&mut self, line: &[u8]) -> Vec<Span> {
-        let mut text = String::with_capacity(line.len() + 1);
-        for chunk in line.utf8_chunks() {
-            text.push_str(chunk.valid());
-            // One byte for one, so that positions in the text are positions in the line.
-            text.extend(chunk.invalid().iter().map(|_| '?'));
-        }
-        // The syntaxes are written for lines that end in `\n`.
-        text.push('\n');
-        let Ok(ops) = self.parser.parse_line(&text, syntaxes()) else {
-            return Vec::new();
-        };
-        let mut spans: Vec<Span> = Vec::new();
-        let mut start = 0;
-        let mut add = |range: Range<usize>, token: Option<Token>| {
-            let Some(token) = token else { return };
-            match spans.last_mut() {
-                Some(last) if last.token == token && last.range.end == range.start => {
-                    last.range.end = range.end;
-                }
-                _ => spans.push(Span { range, token }),
-            }
-        };
-        for (at, op) in ops {
-            let at = at.min(line.len());
-            if at > start {
-                add(start..at, self.tokens.last().copied().flatten());
-                start = at;
-            }
-            let tokens = &mut self.tokens;
-            let applied = self.scopes.apply_with_hook(&op, |op, scopes| match op {
-                BasicScopeStackOp::Push(scope) => {
-                    let outer = tokens.last().copied().flatten();
-                    tokens.push(match meaning(scope) {
-                        Meaning::Is(Token::String) if in_key(scopes) => Some(Token::Property),
-                        Meaning::Is(token) => Some(token),
-                        Meaning::Plain => None,
-                        Meaning::Unknown => outer,
-                    });
-                }
-                BasicScopeStackOp::Pop => {
-                    tokens.pop();
-                }
-            });
-            if applied.is_err() {
-                break;
-            }
-        }
-        if start < line.len() {
-            add(start..line.len(), self.tokens.last().copied().flatten());
-        }
-        spans
-    }
-}
-
-/// What a scope says about the text in it.
-#[derive(Clone, Copy)]
-enum Meaning {
-    Is(Token),
-    /// Code again, inside a string for example.
-    Plain,
-    /// Nothing, so what is around it counts.
-    Unknown,
-}
-
-/// The meaning of a scope name and every name it starts. The longest match counts.
-const MEANINGS: &[(&str, Meaning)] = {
-    use Meaning::{Is, Plain, Unknown};
-    use Token::*;
-    &[
-        ("comment", Is(Comment)),
-        ("constant", Is(Constant)),
-        ("constant.numeric", Is(Number)),
-        ("entity.name", Is(Type)),
-        ("entity.name.constant", Is(Constant)),
-        ("entity.name.function", Is(Function)),
-        ("entity.name.label", Is(Constant)),
-        ("entity.name.section", Is(Heading)),
-        ("entity.name.tag", Is(Tag)),
-        ("entity.name.tag.toml", Is(Property)),
-        ("entity.name.tag.yaml", Is(Property)),
-        ("entity.name.variable", Is(Variable)),
-        ("entity.other.attribute-name", Is(Attribute)),
-        ("entity.other.inherited-class", Is(Type)),
-        ("entity.type", Is(Type)),
-        ("entity.type.function", Is(Function)),
-        ("invalid", Is(Invalid)),
-        ("invalid.deprecated", Unknown),
-        ("keyword", Is(Keyword)),
-        ("keyword.operator", Is(Operator)),
-        ("keyword.operator.word", Is(Keyword)),
-        ("keyword.other.unit", Is(Number)),
-        ("markup.heading", Is(Heading)),
-        ("markup.raw", Is(String)),
-        ("markup.underline.link", Is(String)),
-        ("meta.annotation", Is(Attribute)),
-        ("meta.interpolation", Plain),
-        ("meta.template.expression", Plain),
-        ("punctuation", Is(Punctuation)),
-        ("punctuation.definition", Unknown),
-        ("punctuation.definition.tag", Is(Punctuation)),
-        ("punctuation.separator.decimal", Unknown),
-        ("source", Plain),
-        ("storage", Is(Keyword)),
-        ("storage.type.string", Is(String)),
-        ("string", Is(String)),
-        ("support.class", Is(Type)),
-        ("support.constant", Is(Constant)),
-        ("support.function", Is(Function)),
-        ("support.macro", Is(Function)),
-        ("support.module", Is(Type)),
-        ("support.punctuation", Is(Punctuation)),
-        ("support.type", Is(Type)),
-        ("support.type.property-name", Is(Property)),
-        ("text", Plain),
-        ("variable", Is(Variable)),
-        ("variable.annotation", Is(Attribute)),
-        ("variable.function", Is(Function)),
-        ("variable.language", Is(Keyword)),
-        ("variable.other.member", Is(Property)),
-        ("variable.other.property", Is(Property)),
-    ]
-};
-
-/// Whether the innermost of `scopes` is directly inside a key, as JSON's are.
-fn in_key(scopes: &[Scope]) -> bool {
-    static KEY: OnceLock<Scope> = OnceLock::new();
-    let key = KEY.get_or_init(|| Scope::new("meta.mapping.key").expect("a short scope name"));
-    let around = scopes.len().checked_sub(2).map(|at| scopes[at]);
-    around.is_some_and(|around| key.is_prefix_of(around))
-}
-
-fn meaning(scope: Scope) -> Meaning {
-    thread_local! {
-        static SEEN: std::cell::RefCell<HashMap<Scope, Meaning>> = Default::default();
-    }
-    static PREFIXES: OnceLock<Vec<(Scope, Meaning)>> = OnceLock::new();
-    SEEN.with_borrow_mut(|seen| {
-        *seen.entry(scope).or_insert_with(|| {
-            let prefixes = PREFIXES.get_or_init(|| {
-                let scope = |name| Scope::new(name).expect("a scope name has few parts");
-                MEANINGS.iter().map(|&(name, m)| (scope(name), m)).collect()
-            });
-            prefixes
-                .iter()
-                .filter(|(prefix, _)| prefix.is_prefix_of(scope))
-                .max_by_key(|(prefix, _)| prefix.len())
-                .map_or(Meaning::Unknown, |&(_, meaning)| meaning)
-        })
-    })
-}
-
-fn pick_language(path: &str, content: &[u8]) -> Option<Language> {
-    let set = syntaxes();
-    let name = path.rsplit('/').next().unwrap_or_default();
-    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
-    let is = |a: &str, b: &[&str]| b.iter().any(|b| a.eq_ignore_ascii_case(b));
-    if extension.is_some_and(|extension| is(extension, &["ps1", "psm1", "psd1"])) {
-        return Some(Language::PowerShell);
-    }
-    let named = |name: &str| {
-        let (_, syntax) = NAMES.iter().find(|(names, _)| names.contains(&name))?;
-        set.find_syntax_by_name(syntax)
-    };
-    let alias = |extension: &str| {
-        let (_, syntax) = EXTENSIONS.iter().find(|(keys, _)| is(extension, keys))?;
-        set.find_syntax_by_name(syntax)
-    };
-    let known = named(name)
-        .or_else(|| set.find_syntax_by_extension(name))
-        .or_else(|| alias(extension?))
-        .or_else(|| set.find_syntax_by_extension(extension?))
-        // Such as `Dockerfile.dev`.
-        .or_else(|| named(name.split('.').next()?));
-    if known.is_none()
-        && let Some((stem, extension)) = name.rsplit_once('.')
-        && is(
-            extension,
-            &["dist", "example", "in", "sample", "template", "tmpl"],
-        )
-    {
-        return pick_language(stem, content);
-    }
-    let by_first_line = || {
-        let line = content.split(|&b| b == b'\n').next()?;
-        let line = std::string::String::from_utf8_lossy(&line[..line.len().min(200)]);
-        set.find_syntax_by_first_line(&line)
-    };
-    known
-        .or_else(by_first_line)
-        .filter(|syntax| syntax.name != "Plain Text")
-        .map(Language::Syntax)
-}
-
-/// File names the syntaxes don't list, and the syntax for each.
-const NAMES: &[(&[&str], &str)] = &[
-    (&["Containerfile", "Dockerfile", "dockerfile"], "Dockerfile"),
-    (&["Jenkinsfile"], "Groovy"),
-    (
-        &["Justfile", "Makefile", "justfile", "makefile"],
-        "Makefile",
-    ),
-    (&["BUILD", "Tiltfile", "WORKSPACE"], "Python"),
-];
-
-/// Extensions the syntaxes don't list, or that mean something else more often.
-const EXTENSIONS: &[(&[&str], &str)] = &[
-    (&["ksh"], "Bourne Again Shell (bash)"),
-    (&["cl", "ino", "metal"], "C++"),
-    // Listed for C and Objective-C as well, which C++ reads fine.
-    (&["h", "cu", "cuh", "hip", "ixx", "cppm", "tpp"], "C++"),
-    (&["cake", "csx"], "C#"),
-    // Listed for GLSL too.
-    (&["fs"], "F#"),
-    (&["hlsl", "hlsli", "fx", "usf", "ush"], "GLSL"),
-    (
-        &[
-            "astro",
-            "cshtml",
-            "razor",
-            "hbs",
-            "handlebars",
-            "mustache",
-            "njk",
-        ],
-        "HTML",
-    ),
-    (
-        &["service", "socket", "timer", "npmrc", "properties", "iss"],
-        "INI",
-    ),
-    (&["cjs", "mjs", "es6"], "JavaScript"),
-    // JSX is only in TypeScript's.
-    (&["jsx"], "TypeScriptReact"),
-    (
-        &[
-            "json5",
-            "jsonc",
-            "jsonl",
-            "ndjson",
-            "geojson",
-            "har",
-            "webmanifest",
-            "code-workspace",
-            "babelrc",
-            "eslintrc",
-            "swcrc",
-            "prettierrc",
-            "topojson",
-        ],
-        "JSON",
-    ),
-    (&["mdx", "mdc", "rmd", "qmd"], "Markdown"),
-    (&["bazel", "star", "gn", "gni"], "Python"),
-    (&["clang-format", "clang-tidy", "cff"], "YAML"),
-    (
-        &[
-            "axaml",
-            "config",
-            "csproj",
-            "fsproj",
-            "manifest",
-            "nuspec",
-            "plist",
-            "props",
-            "resx",
-            "slnx",
-            "storyboard",
-            "targets",
-            "vbproj",
-            "vcxproj",
-            "wxs",
-            "xib",
-            "xsl",
-        ],
-        "XML",
-    ),
-];
 
 /// Whether a line's language depends on tags or fences that may be far above it.
 fn holds_other_languages(language: &str) -> bool {
-    const HOLDERS: &[&str] = &["HTML", "PHP", "Vue", "Svelte", "Markdown", "Rails", "JSP"];
+    const HOLDERS: &[&str] = &["HTML", "PHP", "Rails", "JSP"];
     HOLDERS.iter().any(|holder| language.contains(holder))
 }

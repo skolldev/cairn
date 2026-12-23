@@ -35,6 +35,14 @@ pub struct LanesColumn {
 }
 
 impl LanesColumn {
+    /// With the limit the user dragged it to before.
+    pub fn limited_to(limit: Option<f32>) -> Self {
+        Self {
+            limit,
+            ..Self::default()
+        }
+    }
+
     /// The user's limit stays with them.
     pub fn for_another_repository(self) -> Self {
         Self {

@@ -60,6 +60,21 @@ fn a_file_gets_its_language_from_its_name_extension_or_first_line() {
         ("a.h", "", "C++"),
         ("a.fs", "", "F#"),
         ("a.csproj", "", "XML"),
+        ("a.cs", "", "C#"),
+        ("a.component.html", "", "HTML"),
+        ("a.scss", "", "SCSS"),
+        ("a.yml", "", "YAML"),
+        ("a.gradle.kts", "", "Kotlin"),
+        (".env.local", "", "INI"),
+        (".bashrc", "", "Shell"),
+        // Read by syntect.
+        ("a.rb", "", "Ruby"),
+        ("a.php", "", "PHP"),
+        ("Makefile", "", "Makefile"),
+        ("bin/run", "#!/usr/bin/env ruby\n", "Ruby"),
+        ("bin/run", "#!/bin/sh -e\n", "Shell"),
+        ("bin/tsx", "#!/bin/sh\n", "Shell"),
+        ("page", "<!DOCTYPE html>\n", "HTML"),
         ("tsconfig.jsonc", "", "JSON"),
         (".gitignore", "", "Git Ignore"),
         ("config.toml.example", "", "TOML"),
@@ -73,6 +88,7 @@ fn a_file_gets_its_language_from_its_name_extension_or_first_line() {
         "notes.txt",
         "LICENSE",
         "a.unheard-of",
+        "bin/go",
         "dir.rs/file",
         "config",
     ] {
@@ -106,8 +122,8 @@ fn words_have_the_colours_of_what_they_are() {
     // Code inside a string is code.
     let ts = "class A extends B { x: string = `size ${a.b} px`; }\n";
     assert_eq!(
-        tokens("a.ts", ts, &["class", "A", "string", "size", "a.b", "px"]),
-        [Keyword, Type, Type, String, Variable, String].map(Some)
+        tokens("a.ts", ts, &["class", "A", "string", "size", "b}", "px"]),
+        [Keyword, Type, Type, String, Property, String].map(Some)
     );
     assert_eq!(
         tokens(
@@ -269,29 +285,37 @@ fn a_file_read_in_pieces_has_the_same_colours() {
 #[test]
 fn what_would_take_too_long_is_left_plain() {
     let long = format!("let a = \"{}\";\n", "x, ".repeat(1000));
-    let content = format!("fn a() {{}}\n{long}fn b() {{}}\n");
-    let lines = highlight(&path("a.rs"), content.as_bytes(), ALL, &go_on);
-    assert!(lines[1].is_empty());
-    assert_eq!(lines[0], lines[2]);
+    for name in ["a.rs", "a.scala"] {
+        let content = format!("fn a() {{}}\n{long}fn b() {{}}\n");
+        let lines = highlight(&path(name), content.as_bytes(), ALL, &go_on);
+        assert!(lines[1].is_empty());
+        assert_eq!(lines[0], lines[2]);
+    }
     let huge = "fn a() {}\n".repeat(220_000);
     assert!(Highlighter::new(&path("a.rs"), huge).is_none());
 }
 
-/// The guess for the lines on screen, against reading the file from the top.
+/// The guess for the lines on screen, against reading the file from the top, in a language that is
+/// too slow for that.
 ///
 /// Seen red with the start looked for inside a block comment kept.
 #[test]
-fn a_peek_far_down_a_file_is_nearly_always_right() {
-    let content = read(
-        &fixture("ripgrep"),
-        &["show", "HEAD:crates/core/flags/defs.rs"],
-    );
-    let name = path("defs.rs");
-    let whole = highlight(&name, &content, ALL, &go_on);
-    assert!(whole.len() > 5000);
-    let highlighter = Highlighter::new(&name, content).unwrap();
+fn a_peek_far_down_a_slow_language_is_nearly_always_right() {
+    let function = |n: usize| {
+        let comment = if n.is_multiple_of(3) {
+            "/** It's\n  * long.\n  */\n"
+        } else {
+            "// a \"\n"
+        };
+        format!("{comment}def f{n}(a: Int) = {{\n  val s = \"x {n}\"\n\n  s * a\n}}\n\n")
+    };
+    let content: std::string::String = (0..200).map(function).collect();
+    let name = path("a.scala");
+    let whole = highlight(&name, content.as_bytes(), ALL, &go_on);
+    assert!(whole.len() > 1500);
+    let highlighter = Highlighter::new(&name, content.as_str()).unwrap();
     let mut wrong = 0;
-    for start in (0..whole.len() - 100).step_by(700) {
+    for start in (0..whole.len() - 100).step_by(150) {
         let peek = highlighter.peek(start..start + 100, &go_on).unwrap();
         assert_eq!(peek.len(), 100);
         wrong += peek
@@ -305,7 +329,7 @@ fn a_peek_far_down_a_file_is_nearly_always_right() {
     // Far inside a comment that starts further up.
     let comment =
         "// */ not a start\n\n/*\nsome text\n\nmore text\n".to_owned() + &"text\n\n".repeat(200);
-    let content = "fn a() {}\n\n".repeat(300) + &comment + "*/\nfn b() {}\n";
+    let content = "def a = 1\n\n".repeat(300) + &comment + "*/\ndef b = 1\n";
     let highlighter = Highlighter::new(&name, content.as_str()).unwrap();
     let peek = highlighter.peek(1000..1003, &go_on).unwrap();
     let comment = |len| {
@@ -317,9 +341,33 @@ fn a_peek_far_down_a_file_is_nearly_always_right() {
     assert_eq!(peek, [comment(4), vec![], comment(4)]);
 
     // In a page, what a line is depends on tags far above, so there is no guess to make.
-    let page = Highlighter::new(&path("a.html"), "<p>\n".repeat(1000)).unwrap();
+    let page = Highlighter::new(&path("a.php"), "<p>\n".repeat(1000)).unwrap();
     assert!(page.peek(900..910, &go_on).is_none());
     assert_eq!(page.peek(90..110, &go_on).unwrap().len(), 20);
+}
+
+/// The languages of every day are read from the top instead, which is as quick.
+#[test]
+fn a_peek_far_down_a_file_is_right() {
+    let root = fixture("ripgrep");
+    let content = read(&root, &["show", "HEAD:crates/core/flags/defs.rs"]);
+    // Above it is what a guess would be wrong about.
+    let content = [b"let a = \"\n\nfn a() {}\n", content.as_slice()].concat();
+    let name = path("defs.rs");
+    let whole = highlight(&name, &content, ALL, &go_on);
+    assert!(whole.len() > 5000);
+    let highlighter = Highlighter::new(&name, content).unwrap();
+    for start in (0..whole.len() - 100).step_by(700) {
+        let peek = highlighter.peek(start..start + 100, &go_on).unwrap();
+        assert_eq!(peek, whole[start..start + 100]);
+    }
+    let page = "<script>\n".to_owned() + &"let a;\n".repeat(900) + "</script>\n<p>\n";
+    let page = Highlighter::new(&path("a.html"), page).unwrap();
+    let peek = page.peek(900..903, &go_on).unwrap();
+    let first = |line: usize| peek[line].iter().map(|span| span.token).take(2).collect();
+    let (code, tag): (Vec<_>, Vec<_>) = (first(0), first(2));
+    assert_eq!(code, [Token::Keyword, Token::Punctuation]);
+    assert_eq!(tag, [Token::Punctuation, Token::Tag]);
 }
 
 fn text(file: &FileDiff) -> &TextDiff {

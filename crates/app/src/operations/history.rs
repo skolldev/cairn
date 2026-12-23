@@ -206,7 +206,7 @@ impl Operations {
                 if mode != ResetMode::Hard {
                     if let Some(n) = left.filter(|n| *n > 0) {
                         verdict = verdict.note(format!(
-                            "{} leave {branch}. Their changes stay with you.",
+                            "{} will be on no branch or tag any more. The changes stay with you.",
                             count(n, "commit")
                         ));
                     }
@@ -264,6 +264,22 @@ impl Operations {
             .open(&self.repo, window, cx, move |answers, _, _| {
                 this.write(write(answers));
             });
+    }
+
+    /// Asks before `then` throws away part of a file's changes.
+    pub fn discard_part(
+        &self,
+        what: &str,
+        file: &str,
+        loss: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+        then: impl Fn(&mut App) + 'static,
+    ) {
+        let (button, loss) = (format!("Discard {what}"), loss.into());
+        Form::new(format!("Discard {what} in {file}"))
+            .check(move |_, _| Verdict::ready(button.clone()).danger().lose(loss.clone()))
+            .open(&self.repo, window, cx, move |_, _, cx| then(cx));
     }
 
     /// Asks first, then throws away these files' unstaged changes. The Job keeps a copy, which
