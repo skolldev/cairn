@@ -55,10 +55,10 @@ pub fn auth_failure(stderr: &str) -> Option<AuthFailure> {
 fn in_line(line: &str) -> Option<AuthFailure> {
     use AuthFailureKind::*;
     let line = line.trim_end();
-    if let Some(error) = line.strip_prefix("fatal: ") {
-        return in_fatal(error);
-    }
     let kind = match line {
+        // In place of `could not read Username`, from git 2.47, under `credential.interactive=false`.
+        "fatal: unable to get password from user" => NoCredentials,
+        _ if line.starts_with("fatal: ") => return in_fatal(&line["fatal: ".len()..]),
         "Host key verification failed." => SshHostKey,
         // Azure DevOps lets any key log in, and refuses the repository afterwards.
         "remote: Public key authentication failed." => SshKeyRefused,

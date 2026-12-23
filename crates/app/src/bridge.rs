@@ -253,6 +253,8 @@ impl Bridge {
                             .update(cx, |view, cx| view.set_diff(diff, cx));
                     }
                 }
+                // Nothing shows the accounts with a token yet.
+                Snapshot::Tokens(_) => {}
                 Snapshot::Search(search) => {
                     if not_older(&mut self.search_shown, search.generation) {
                         self.views
