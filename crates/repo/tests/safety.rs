@@ -2,7 +2,7 @@
 
 mod common;
 
-use cairn_repo::{Intent, JobState, SwitchTarget};
+use cairn_repo::{Intent, JobState, LocalWrite, Oid, ResetMode, SwitchTarget};
 use common::writing::Sandbox;
 
 /// `tracked` is a directory now, with a file git has never seen in it, and a change to `edited`
@@ -43,4 +43,60 @@ fn a_stash_and_switch_never_deletes_untracked_files_it_was_not_told_to_stash() {
     });
     let kept = s.git(&["show", "stash@{0}^3:tracked/precious"]);
     assert_eq!(kept, "never added\n");
+}
+
+/// git replaces both without a word, and `git status` never called them changes.
+#[test]
+fn a_hard_reset_gives_back_the_untracked_files_it_replaces() {
+    let mut s = Sandbox::new(&[("a", "1\n"), ("dir", "1\n")]);
+    let first = s.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    s.put("notes", "committed\n");
+    s.put(".gitignore", "secrets\n");
+    s.put("secrets", "committed\n");
+    s.git(&["add", "-A", "-f"]);
+    s.git(&["commit", "--quiet", "-m", "notes"]);
+    let notes = Oid::from_hex(s.git(&["rev-parse", "HEAD"]).trim());
+    s.git(&["reset", "--quiet", "--hard", &first]);
+    s.put(".git/info/exclude", "secrets\n");
+    s.put("notes", "never committed\n");
+    s.put("secrets", "ignored\n");
+    std::fs::remove_file(s.repo.join("dir")).unwrap();
+    s.put("dir/precious", "in a file's place\n");
+
+    let job = s.done(LocalWrite::Reset {
+        to: notes,
+        mode: ResetMode::Hard,
+    });
+    assert_eq!(s.read("notes"), "committed\n");
+    assert_eq!(s.read("dir"), "1\n");
+    // Seen red: without the copy, git replaced all three and nothing named them again.
+    let Some(Intent::Write(LocalWrite::RestoreDiscarded(copy))) = job.restore_discarded() else {
+        panic!("nothing was offered back: {}", job.output);
+    };
+    let kept = |name: &str| s.git(&["show", &format!("{copy}:{name}")]);
+    assert_eq!(kept("notes"), "never committed\n");
+    assert_eq!(kept("secrets"), "ignored\n");
+    assert_eq!(kept("dir/precious"), "in a file's place\n");
+
+    // The directory is in the way of nothing that can come back in place.
+    std::fs::remove_file(s.repo.join("dir")).unwrap();
+    s.done(LocalWrite::RestoreDiscarded(copy.clone()));
+    assert_eq!(s.read("notes"), "never committed\n");
+    assert_eq!(s.read("dir/precious"), "in a file's place\n");
+}
+
+#[test]
+fn a_hard_reset_with_nothing_untracked_in_its_way_offers_nothing_back() {
+    let mut s = Sandbox::new(&[("a", "1\n"), ("gone", "1\n")]);
+    s.put("a", "2\n");
+    s.put("new", "stays\n");
+    std::fs::remove_file(s.repo.join("gone")).unwrap();
+    let to = Oid::from_hex(s.git(&["rev-parse", "HEAD"]).trim());
+    let job = s.done(LocalWrite::Reset {
+        to,
+        mode: ResetMode::Hard,
+    });
+    assert!(job.restore_discarded().is_none(), "{}", job.output);
+    assert_eq!((s.read("a"), s.read("gone")), ("1\n".into(), "1\n".into()));
+    assert_eq!(s.read("new"), "stays\n");
 }

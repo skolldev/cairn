@@ -12,8 +12,8 @@ use crate::network::{self, PushRejection};
 use crate::writes::branches;
 use crate::{
     AuthFailure, CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions,
-    LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery,
-    TokensSnapshot, switch, writes,
+    LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState, ResetMode,
+    SearchQuery, TokensSnapshot, switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -228,12 +228,17 @@ impl JobSnapshot {
         network::remote_links(&self.output)
     }
 
-    /// Undoes what this Job discarded, if it has ended and kept a copy.
+    /// Undoes what this Job discarded, if it has ended and kept a copy. For a hard reset, only the
+    /// untracked files it replaced.
     pub fn restore_discarded(&self) -> Option<Intent> {
         let discards = matches!(
             self.kind,
             JobKind::Write(
                 LocalWrite::Discard(_)
+                    | LocalWrite::Reset {
+                        mode: ResetMode::Hard,
+                        ..
+                    }
                     | LocalWrite::ApplyPart {
                         to: PatchTarget::Discard,
                         ..
