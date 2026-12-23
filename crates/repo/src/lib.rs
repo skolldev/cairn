@@ -32,6 +32,7 @@ mod switch;
 mod tokens;
 mod undo;
 mod watch;
+mod worktrees;
 mod writes;
 
 pub use cairn_auth::{
@@ -41,7 +42,7 @@ pub use cairn_auth::{
 pub use cairn_core::{
     ChangeKind, CommitDetails, CommitFile, CommitSummary, CommitTemplate, FileChange, Head,
     InProgress, LineStats, Oid, RefEntry, RefName, Refs, Remote, RepoPath, RepoState, Signature,
-    Stash, Upstream,
+    Stash, Upstream, Worktree,
 };
 pub use cairn_diff::{
     DiffBody, DiffLine, FileDiff, Highlights, Hunk, LineKind, Span, TextDiff, Token,
@@ -52,7 +53,7 @@ pub use head_moves::{HeadAction, HeadMove};
 pub use intent::{DiffRequest, DiffSource, GraphOptions, Intent, SearchQuery, SwitchTarget};
 pub use local_write::{
     CommitRequest, IgnoreFile, IgnoreRule, LocalWrite, MergeMode, PatchTarget, PullMode,
-    PushRequest, ResetMode, Side, StashRef,
+    PushRequest, ResetMode, Side, StashRef, WorktreeHead,
 };
 pub use network::PushRejection;
 pub use service::RepoService;

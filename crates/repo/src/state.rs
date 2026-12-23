@@ -10,20 +10,32 @@ use cairn_write::Output;
 
 use crate::credentials::without_credentials;
 use crate::scheduler::JobContext;
-use crate::{CommitTemplate, InProgress, Oid, Remote, RepoState, fallback};
+use crate::{CommitTemplate, InProgress, Oid, Remote, RepoState, fallback, worktrees};
 
 /// Asks git something, taking any exit status for an answer.
 pub(crate) type Ask<'a> = &'a dyn Fn(&[&str]) -> Result<Output, String>;
 
 pub(crate) fn read(path: &Path, job: &JobContext) -> Result<RepoState, String> {
     let ask = |args: &[&str]| fallback::run_raw(path, job.cli_stop(), args);
-    Reading::take(path, &ask).map(|reading| reading.state)
+    let Reading {
+        common_dir,
+        mut state,
+        ..
+    } = Reading::take(path, &ask)?;
+    // One that is being made or removed just now can have git fail, and its end is read again.
+    state.worktrees = worktrees::read(path, &common_dir, &ask)
+        .inspect_err(|error| tracing::warn!(%error, "couldn't list the worktrees"))
+        .unwrap_or_default();
+    Ok(state)
 }
 
 /// The state, and where git keeps it, for a Local write Job that needs both.
 pub(crate) struct Reading {
     /// The worktree's own git dir.
     pub(crate) git_dir: PathBuf,
+    /// What every worktree shares.
+    common_dir: PathBuf,
+    /// Without the worktrees, which only the Read Job lists.
     pub(crate) state: RepoState,
 }
 
@@ -35,7 +47,7 @@ impl Reading {
             .inspect_err(|e| tracing::warn!(error = %e, "gix read failed; retrying with git"))
             .ok()
             .filter(|repo| !repo.reduced_trust());
-        let (files, config) = match repo {
+        let (files, common_dir, config) = match repo {
             Some(repo) => {
                 let files = Files {
                     dir: repo.git_dir(),
@@ -44,7 +56,7 @@ impl Reading {
                         .config("extensions.refStorage")
                         .is_none_or(|storage| storage == "files"),
                 };
-                (files, Config::from_gix(&repo))
+                (files, repo.common_dir(), Config::from_gix(&repo))
             }
             None => {
                 let files = Files {
@@ -52,13 +64,15 @@ impl Reading {
                     ask,
                     refs_are_files: false,
                 };
-                (files, Config::from_git(ask)?)
+                let common = ask_line(ask, &["rev-parse", "--git-common-dir"])?;
+                (files, path.join(common), Config::from_git(ask)?)
             }
         };
         let in_progress = files.in_progress()?;
         let prepared_message = files.prepared_message(&config)?;
         Ok(Self {
             git_dir: files.dir,
+            common_dir,
             state: RepoState {
                 in_progress,
                 prepared_message,
@@ -69,6 +83,7 @@ impl Reading {
                 user_name: config.user_name,
                 user_email: config.user_email,
                 remotes: config.remotes,
+                worktrees: Vec::new(),
             },
         })
     }

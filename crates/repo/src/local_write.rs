@@ -1,6 +1,7 @@
 //! Everything the user can change in the local repository, as data: one [`LocalWrite`] is one
 //! Local write Job. How each runs git: [`writes`](crate::writes).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use cairn_diff::Selection;
@@ -156,6 +157,28 @@ pub enum LocalWrite {
     },
     /// Remove the remote and its remote-tracking branches.
     RemoveRemote(String),
+    /// Make a worktree in this directory, which is new or empty.
+    AddWorktree {
+        path: PathBuf,
+        head: WorktreeHead,
+    },
+    /// Remove a worktree and its directory. git refuses while it has changed or untracked files:
+    /// [`JobSnapshot::dirty_worktree`](crate::JobSnapshot::dirty_worktree). `force` deletes them,
+    /// so the caller confirms that first. Its commits and its branch stay.
+    RemoveWorktree {
+        path: PathBuf,
+        force: bool,
+    },
+    /// Keep a worktree from being removed or forgotten, as when it is on a disk that isn't always
+    /// there. The reason may be empty.
+    LockWorktree {
+        path: PathBuf,
+        reason: String,
+    },
+    UnlockWorktree(PathBuf),
+    /// Forget the worktrees whose directory is gone: those with
+    /// [`prunable`](crate::Worktree::prunable) set.
+    PruneWorktrees,
     /// Set `user.name` and `user.email`, in this repository or for all of the user's.
     SetIdentity {
         name: String,
@@ -202,6 +225,19 @@ impl LocalWrite {
             other => other.clone(),
         }
     }
+}
+
+/// What a new worktree has checked out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorktreeHead {
+    /// This local branch, which no other worktree may have checked out.
+    Branch(String),
+    /// A new branch starting `at` a commit or ref name, or at HEAD. It tracks nothing.
+    New {
+        name: String,
+        at: Option<String>,
+    },
+    Detached(Oid),
 }
 
 /// What [`LocalWrite::Ignore`] ignores.

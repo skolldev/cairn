@@ -1,7 +1,7 @@
 //! What the Repo service publishes for the UI to show.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cairn_graph::Layout;
@@ -9,7 +9,7 @@ use cairn_graph::Layout;
 use crate::Intent;
 use crate::SwitchTarget;
 use crate::network::{self, PushRejection};
-use crate::writes::branches;
+use crate::writes::{branches, worktrees};
 use crate::{
     AuthFailure, CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions,
     HeadMove, LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState,
@@ -267,6 +267,18 @@ impl JobSnapshot {
         }
         let copy = writes::kept(&self.output)?;
         Some(Intent::Write(LocalWrite::RestoreDiscarded(copy)))
+    }
+
+    /// The worktree git refused to remove only because it has changed or untracked files. Removing
+    /// it with `force` loses them, so offer that behind a confirmation.
+    pub fn dirty_worktree(&self) -> Option<&Path> {
+        match (&self.kind, &self.state) {
+            (
+                JobKind::Write(LocalWrite::RemoveWorktree { path, force: false }),
+                JobState::Done(Err(error)),
+            ) => worktrees::is_dirty(error).then_some(path),
+            _ => None,
+        }
     }
 
     /// The branch git refused to delete only because it isn't merged. Deleting it with `force`

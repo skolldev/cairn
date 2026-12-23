@@ -151,7 +151,12 @@ enum Dir {
 /// lost event. The span records them only when a subscriber is installed, so a test can tell
 /// which change started which refresh.
 fn external_change(reads: &Reads, workdir: &Path, what: Refresh, kept: &[&Path]) {
-    let span = tracing::info_span!("external_change", path = %workdir.display(), paths = ?kept);
+    let span = tracing::info_span!(
+        "external_change",
+        path = %workdir.display(),
+        paths = ?kept,
+        refresh = what.name(),
+    );
     let _entered = span.enter();
     reads.refresh_if_open(workdir, what, &span);
 }
@@ -218,11 +223,15 @@ fn classify_path(
     if inside.extension().is_some_and(|e| e == "lock") {
         return None;
     }
+    if let Ok(linked) = inside.strip_prefix("worktrees") {
+        return classify_linked(linked);
+    }
     let mut parts = inside.components().map(|c| c.as_os_str());
     match (parts.next()?.to_str()?, parts.next()) {
-        // In a linked worktree's common dir these belong to the main worktree, and each
-        // linked worktree's own dir sits under `worktrees/`, which matches nothing below.
-        ("HEAD" | "index" | "FETCH_HEAD", None) if dir == Dir::Common => None,
+        // In a linked worktree's common dir these belong to the main worktree, whose branch is
+        // marked as checked out there.
+        ("HEAD", None) if dir == Dir::Common => Some(Refresh::State),
+        ("index" | "FETCH_HEAD", None) if dir == Dir::Common => None,
         // HEAD moving changes what the index is compared with. Unstaged and Untracked read only
         // what the index changed, if anything (#54).
         ("HEAD", None) => Some(Refresh::RefsAndIndex(Touched::default())),
@@ -262,6 +271,19 @@ fn classify_path(
         // objects/, the other logs, hooks/ and the rest change nothing shown.
         _ => None,
     }
+}
+
+/// Another worktree's own dir, `<name>/...`, seen from this one: which branch it has checked out and
+/// whether it is there and locked show, and nothing else of it does.
+fn classify_linked(inside: &Path) -> Option<Refresh> {
+    let mut parts = inside.components().skip(1).map(|c| c.as_os_str());
+    let shows = match (parts.next(), parts.next()) {
+        // It comes and goes as a whole.
+        (None, _) => true,
+        (Some(file), None) => ["HEAD", "locked", "gitdir"].iter().any(|f| file == *f),
+        (Some(dir), Some(list)) => dir == "reftable" && list == "tables.list",
+    };
+    shows.then_some(Refresh::State)
 }
 
 /// Whether a change at `path` can change what the [`Filter`] answers: the index, the

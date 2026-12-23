@@ -12,6 +12,7 @@ mod remotes;
 mod stash;
 mod tags;
 pub(crate) mod undo;
+pub(crate) mod worktrees;
 
 use std::path::Path;
 
@@ -140,6 +141,9 @@ impl LocalWrite {
             | LocalWrite::RemoveRemote(_) => Refresh::Refs,
             LocalWrite::AddRemote { .. }
             | LocalWrite::SetRemoteUrl { .. }
+            | LocalWrite::LockWorktree { .. }
+            | LocalWrite::UnlockWorktree(_)
+            | LocalWrite::PruneWorktrees
             | LocalWrite::SetIdentity { .. } => Refresh::State,
             LocalWrite::MarkResolved(_)
             | LocalWrite::Ignore { .. }
@@ -202,6 +206,11 @@ impl LocalWrite {
             LocalWrite::SetRemoteUrl { name, url } => remotes::set_url(write, name, url),
             LocalWrite::RemoveRemote(name) => remotes::remove(write, name),
             LocalWrite::Ignore { rules, into } => ignore::ignore(write, rules, *into),
+            LocalWrite::AddWorktree { path, head } => worktrees::add(write, path, head),
+            LocalWrite::RemoveWorktree { path, force } => worktrees::remove(write, path, *force),
+            LocalWrite::LockWorktree { path, reason } => worktrees::lock(write, path, reason),
+            LocalWrite::UnlockWorktree(path) => worktrees::unlock(write, path),
+            LocalWrite::PruneWorktrees => worktrees::prune(write),
             LocalWrite::SetIdentity {
                 name,
                 email,
