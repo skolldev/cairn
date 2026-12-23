@@ -57,6 +57,9 @@ pub struct Remote {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RepoState {
     pub in_progress: Option<InProgress>,
+    /// The commit a rebase has stopped at for the user to change, as its plan said to. `None` when
+    /// it stopped for any other reason, such as a conflict.
+    pub editing: Option<Oid>,
     /// The message git prepared for the next commit, such as a merge's, without comment lines.
     pub prepared_message: Option<String>,
     /// Sorted by name.

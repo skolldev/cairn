@@ -185,7 +185,7 @@ fn summaries_from_git(path: &Path, stop: &Stop, ids: &[Oid]) -> Result<Vec<Commi
 }
 
 /// A name, an email and a raw git date, such as `1700000000 +0130`.
-fn signature(name: &str, email: &str, date: &str) -> Signature {
+pub(crate) fn signature(name: &str, email: &str, date: &str) -> Signature {
     let (time, zone) = date.split_once(' ').unwrap_or((date, ""));
     let zone: i32 = zone.parse().unwrap_or_default();
     Signature {

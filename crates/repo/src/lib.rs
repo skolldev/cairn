@@ -19,6 +19,7 @@ mod network;
 mod outbox;
 mod queries;
 mod reads;
+mod rebase;
 mod refresh;
 mod scheduler;
 mod service;
@@ -45,16 +46,17 @@ pub use cairn_diff::{
 
 pub use intent::{DiffRequest, DiffSource, GraphOptions, Intent, SearchQuery, SwitchTarget};
 pub use local_write::{
-    CommitRequest, LocalWrite, MergeMode, PatchTarget, PullMode, PushRequest, ResetMode, Side,
-    StashRef,
+    CommitRequest, LocalWrite, MergeMode, MovedRef, PatchTarget, PullMode, PushRequest,
+    RebaseAction, RebasePlan, RebaseStep, RebaseUndo, ResetMode, Side, StashRef,
 };
 pub use network::PushRejection;
+pub use rebase::{RebaseCommit, RebaseFrom, RebaseRange};
 pub use service::RepoService;
 pub use snapshot::{
     ChangesSnapshot, CommitSnapshot, CommitsSnapshot, Count, Counts, CountsSnapshot, DiffAnswer,
     DiffSnapshot, Generation, GraphSnapshot, History, JobId, JobKind, JobSnapshot, JobState,
-    RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot,
-    UntrackedSnapshot,
+    RebaseSnapshot, RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot,
+    StateSnapshot, UntrackedSnapshot,
 };
 pub use tokens::{Tokens, TokensSnapshot};
 

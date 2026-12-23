@@ -7,9 +7,9 @@ use crate::outbox::{Latest, Pending};
 use crate::queries::{read_refs, read_staged, read_unstaged, read_untracked};
 use crate::scheduler::{JobContext, Running, Slot};
 use crate::{
-    CommitDetails, DiffRequest, DiffSource, FileChange, GraphOptions, Oid, Outbox, Refresh,
-    RepoPath, SearchQuery, SlotSnapshot, Touched, ahead_behind, commits, diff, fallback, graph,
-    narrow, state,
+    CommitDetails, DiffRequest, DiffSource, FileChange, GraphOptions, Oid, Outbox, RebaseFrom,
+    Refresh, RepoPath, SearchQuery, SlotSnapshot, Touched, ahead_behind, commits, diff, fallback,
+    graph, narrow, rebase, state,
 };
 
 /// The Read Job Slots and the outbox, shared with Local write Jobs so they can refresh.
@@ -22,6 +22,7 @@ pub(crate) struct Reads {
     pub(crate) commits_slot: Slot,
     pub(crate) commit_slot: Slot,
     pub(crate) diff_slot: Slot,
+    pub(crate) rebase_slot: Slot,
     /// In the Background lane, as the counts and the graph are.
     pub(crate) history_slot: Slot,
     pub(crate) search_slot: Slot,
@@ -59,6 +60,7 @@ impl Reads {
             &self.commits_slot,
             &self.commit_slot,
             &self.diff_slot,
+            &self.rebase_slot,
             &self.search_slot,
         ] {
             slot.drop_jobs();
@@ -79,6 +81,7 @@ impl Reads {
             &self.commits_slot,
             &self.commit_slot,
             &self.diff_slot,
+            &self.rebase_slot,
             &self.history_slot,
             &self.search_slot,
         ] {
@@ -326,6 +329,19 @@ impl Reads {
                 Some(request) => self.submit_diff(path, request, asked),
                 None => self.diff_slot.drop_jobs(),
             }
+        });
+    }
+
+    pub(crate) fn show_rebase(&self, from: Option<RebaseFrom>, span: &tracing::Span) {
+        self.ask(span, |path, _, asked| match from {
+            Some(from) => self.submit(
+                &self.rebase_slot,
+                path,
+                asked,
+                move |path, job| rebase::read(path, job, &from),
+                |p| &mut p.rebase,
+            ),
+            None => self.rebase_slot.drop_jobs(),
         });
     }
 

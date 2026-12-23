@@ -7,8 +7,9 @@
 //!
 //! Every call runs as `git -C <repo> -c core.longpaths=true --no-pager [--no-optional-locks]
 //! <args>` with `LC_ALL=C` and `GIT_TERMINAL_PROMPT=0`, so output parses the same everywhere
-//! and git never waits on a prompt, nor on an editor: `GIT_EDITOR` is git's own no-op `:`. `SSH_ASKPASS` names `cairn-askpass` with
-//! `SSH_ASKPASS_REQUIRE=force`, so neither does `ssh` (ADR 0008). Maintenance stays at git's
+//! and git never waits on a prompt, nor on an editor: `GIT_EDITOR` is git's own no-op `:`, and so
+//! is `GIT_SEQUENCE_EDITOR` unless [`Invocation::sequence_editor`] says otherwise. `SSH_ASKPASS`
+//! names `cairn-askpass` with `SSH_ASKPASS_REQUIRE=force`, so neither does `ssh` (ADR 0008). Maintenance stays at git's
 //! default (#14).
 //!
 //! A Network or Read invocation can carry a [`Stop`], which kills git and what it started.

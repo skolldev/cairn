@@ -12,8 +12,8 @@ use crate::network::{self, PushRejection};
 use crate::writes::branches;
 use crate::{
     AuthFailure, CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions,
-    LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery,
-    TokensSnapshot, switch, writes,
+    LocalWrite, Oid, PatchTarget, PushRequest, RebaseRange, RefName, Refs, RepoPath, RepoState,
+    SearchQuery, TokensSnapshot, switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -53,6 +53,8 @@ pub enum Snapshot {
     /// The diff [`Intent::ShowDiff`] asked for. A generation can publish twice: first the diff,
     /// and then the same diff with its colours.
     Diff(Arc<DiffSnapshot>),
+    /// The commits [`Intent::ShowRebase`] asked for.
+    Rebase(Arc<RebaseSnapshot>),
     /// What the repository is in the middle of, its remotes and its user.
     State(Arc<StateSnapshot>),
     /// The hits of [`Intent::Search`], published as they are found, as the graph is.
@@ -247,6 +249,26 @@ impl JobSnapshot {
         Some(Intent::Write(LocalWrite::RestoreDiscarded(copy)))
     }
 
+    /// Undoes the rebase, or the amend that stood in for one, if this Job finished it. A rebase that
+    /// stopped is finished by the Job that went on with it.
+    pub fn undo_rebase(&self) -> Option<Intent> {
+        let finishes = matches!(
+            self.kind,
+            JobKind::Write(
+                LocalWrite::RebasePlan(_)
+                    | LocalWrite::FixupStaged { .. }
+                    | LocalWrite::Rebase { .. }
+                    | LocalWrite::Continue { .. }
+                    | LocalWrite::Skip
+            )
+        );
+        if !finishes || self.state != JobState::Done(Ok(())) {
+            return None;
+        }
+        let undo = writes::undo_in(&self.output)?;
+        Some(Intent::Write(LocalWrite::UndoRebase(undo)))
+    }
+
     /// The branch git refused to delete only because it isn't merged. Deleting it with `force`
     /// loses its commits, so offer that behind a confirmation.
     pub fn unmerged_branch(&self) -> Option<&str> {
@@ -286,6 +308,7 @@ pub type GraphSnapshot = SlotSnapshot<History>;
 pub type CommitsSnapshot = SlotSnapshot<Vec<CommitSummary>>;
 pub type CommitSnapshot = SlotSnapshot<CommitDetails>;
 pub type DiffSnapshot = SlotSnapshot<DiffAnswer>;
+pub type RebaseSnapshot = SlotSnapshot<RebaseRange>;
 pub type StateSnapshot = SlotSnapshot<RepoState>;
 pub type SearchSnapshot = SlotSnapshot<SearchResults>;
 
