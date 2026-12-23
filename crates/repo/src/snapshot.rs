@@ -12,9 +12,9 @@ use crate::SwitchTarget;
 use crate::network::{self, PushRejection};
 use crate::writes::{branches, worktrees};
 use crate::{
-    AuthFailure, CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions,
-    HeadMove, LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState,
-    SearchQuery, TokensSnapshot, Undo, UndoStep, switch, writes,
+    AuthFailure, Blame, CommitDetails, CommitSummary, Compared, DiffRequest, FileChange, FileDiff,
+    FileHistory, GraphOptions, HeadMove, LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs,
+    RepoPath, RepoState, SearchQuery, TokensSnapshot, Undo, UndoStep, switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -66,6 +66,13 @@ pub enum Snapshot {
     HeadMoves(Arc<HeadMovesSnapshot>),
     /// The submodules, by path: the answer to [`Intent::ShowSubmodules`].
     Submodules(Arc<SubmodulesSnapshot>),
+    /// The history [`Intent::ShowFileHistory`] asked for, published as it is found, as the graph
+    /// is.
+    FileHistory(Arc<FileHistorySnapshot>),
+    /// The blame [`Intent::ShowBlame`] asked for, published as it is found too.
+    Blame(Arc<BlameSnapshot>),
+    /// The files [`Intent::ShowComparison`] asked about.
+    Comparison(Arc<ComparisonSnapshot>),
     /// Where one Job stands: queued, running with its output so far, or done.
     Job(Arc<JobSnapshot>),
     /// A Quit or a Force quit has finished: exit the process. Published once, and after the
@@ -335,6 +342,9 @@ pub type StateSnapshot = SlotSnapshot<RepoState>;
 pub type HeadMovesSnapshot = SlotSnapshot<Vec<HeadMove>>;
 pub type SubmodulesSnapshot = SlotSnapshot<Vec<Submodule>>;
 pub type SearchSnapshot = SlotSnapshot<SearchResults>;
+pub type FileHistorySnapshot = SlotSnapshot<FileHistory>;
+pub type BlameSnapshot = SlotSnapshot<Blame>;
+pub type ComparisonSnapshot = SlotSnapshot<Compared>;
 
 /// The untracked files in one directory, which the Untracked list shows as a single `dir/`.
 #[derive(Clone, Debug, PartialEq, Eq)]

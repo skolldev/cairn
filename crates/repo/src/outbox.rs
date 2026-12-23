@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use crate::{
-    CommitDetails, CommitSummary, Counts, DiffAnswer, FileChange, Generation, HeadMove, History,
-    JobId, JobSnapshot, Refs, RepoPath, RepoState, SearchResults, SlotSnapshot, Submodule,
-    TokensSnapshot, UntrackedDirectory,
+    Blame, CommitDetails, CommitSummary, Compared, Counts, DiffAnswer, FileChange, FileHistory,
+    Generation, HeadMove, History, JobId, JobSnapshot, Refs, RepoPath, RepoState, SearchResults,
+    SlotSnapshot, Submodule, TokensSnapshot, UntrackedDirectory,
 };
 
 /// Snapshots waiting for the UI, coalesced to the newest per Slot.
@@ -31,6 +31,9 @@ pub(crate) struct Pending {
     pub(crate) diff: Latest<DiffAnswer>,
     pub(crate) state: Latest<RepoState>,
     pub(crate) search: Latest<SearchResults>,
+    pub(crate) file_history: Latest<FileHistory>,
+    pub(crate) blame: Latest<Blame>,
+    pub(crate) comparison: Latest<Compared>,
     pub(crate) tokens: Option<Arc<TokensSnapshot>>,
     /// The newest Snapshot of each Job, by id.
     pub(crate) jobs: BTreeMap<JobId, Arc<JobSnapshot>>,
@@ -56,6 +59,9 @@ impl Pending {
             && self.diff.pending.is_none()
             && self.state.pending.is_none()
             && self.search.pending.is_none()
+            && self.file_history.pending.is_none()
+            && self.blame.pending.is_none()
+            && self.comparison.pending.is_none()
             && self.tokens.is_none()
             && self.jobs.is_empty()
             && !self.quit

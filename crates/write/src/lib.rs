@@ -4,6 +4,8 @@
 //! [`Invocation`] (a repository, arguments, optional stdin and the [`JobClass`] it serves)
 //! and returns git's exit status, its stdout ready to split into `-z` records, and its
 //! stderr exactly as git wrote it. The runner never rewrites an error and never retries.
+//! [`Git::run_streaming`] also hands over stderr as git writes it, and [`Git::run_reading`]
+//! stdout, for a list too long to wait for.
 //!
 //! Every call runs as `git -C <repo> -c core.longpaths=true --no-pager [--no-optional-locks]
 //! <args>` with `LC_ALL=C` and `GIT_TERMINAL_PROMPT=0`, so output parses the same everywhere

@@ -116,6 +116,11 @@ fn answer(output: Output) -> Result<Option<Output>, String> {
     }
 }
 
+/// What git says when asked something it can answer "no" to, as [`answer`] takes it.
+pub(super) fn ask(path: &Path, stop: &Stop, args: &[&str]) -> Result<Option<Output>, String> {
+    answer(run_raw(path, stop, args)?)
+}
+
 /// The error when both HEAD commands answer "no" (#77). `-q` usually leaves their stderr
 /// empty, so the error says what that means, then adds whatever either did print.
 fn neither_branch_nor_commit(symbolic: &Output, target: &Output) -> String {
@@ -135,20 +140,6 @@ pub(super) fn run(path: &Path, stop: &Stop, args: &[&str]) -> Result<Output, Str
     run_raw(path, stop, args)?
         .success()
         .map_err(|e| e.to_string())
-}
-
-/// History from all refs and HEAD. With no commit-graph this is the walk's engine rather
-/// than a fallback (#13). `--date-order` overrides `--topo-order` and implies it.
-pub(super) fn walk(path: &Path, stop: &Stop) -> Result<Vec<Oid>, String> {
-    let output = run(
-        path,
-        stop,
-        &["rev-list", "--topo-order", "--date-order", "--all"],
-    )?;
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(Oid::from_hex)
-        .collect())
 }
 
 pub(super) fn untracked(path: &Path, stop: &Stop) -> Result<Vec<RepoPath>, String> {

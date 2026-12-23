@@ -23,7 +23,6 @@ mod index;
 mod refs;
 mod submodules;
 mod untracked;
-mod walk;
 
 pub use discover::repository_around;
 pub use excludes::Excludes;
@@ -185,17 +184,9 @@ impl Repo {
         )
     }
 
-    /// Whether [`walk`](Self::walk) can use a commit-graph, as git would. Only then does gix
-    /// walk history: without one, `git rev-list` is the engine that passed (#13).
+    /// Whether there is a commit-graph, and git would use it here too.
     pub fn has_commit_graph(&self) -> Result<bool, ReadError> {
-        walk::has_commit_graph(&self.0.to_thread_local())
-    }
-
-    /// History from all refs and HEAD, in the order of `git rev-list --topo-order
-    /// --date-order --all`, except that commits of equal date may swap places. Setting
-    /// `interrupt` ends the walk early with an error.
-    pub fn walk(&self, interrupt: &AtomicBool) -> Result<Vec<Oid>, ReadError> {
-        walk::read(&self.0.to_thread_local(), interrupt)
+        history::has_commit_graph(&self.0.to_thread_local())
     }
 
     /// The commits `options` reaches, each with its parents, as raw id bytes and in the order
@@ -270,5 +261,11 @@ impl Repo {
     /// with line endings converted and clean filters run, as config and `.gitattributes` say.
     pub fn as_stored(&self, path: &RepoPath, content: &[u8]) -> Result<Vec<u8>, ReadError> {
         content::as_stored(&self.0.to_thread_local(), path, content)
+    }
+
+    /// The mode of what `commit` has at `path`, such as `0o100644`, or `None` if it has nothing
+    /// there. A directory counts.
+    pub fn mode_at(&self, commit: &Oid, path: &RepoPath) -> Result<Option<u32>, ReadError> {
+        content::mode_at(&self.0.to_thread_local(), commit, path)
     }
 }

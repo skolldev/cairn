@@ -7,10 +7,13 @@
 
 mod ahead_behind;
 mod auto_fetch;
+mod blame;
 mod commits;
+mod compare;
 mod credentials;
 mod diff;
 mod fallback;
+mod file_history;
 mod graph;
 mod head_moves;
 mod intent;
@@ -51,8 +54,14 @@ pub use cairn_diff::{
 };
 pub use cairn_read::repository_around;
 
+pub use blame::{Blame, BlameCommit, BlameRun, BlameSource};
+pub use compare::Compared;
+pub use file_history::{FileCommit, FileHistory, LineCount};
 pub use head_moves::{HeadAction, HeadMove};
-pub use intent::{DiffRequest, DiffSource, GraphOptions, Intent, SearchQuery, SwitchTarget};
+pub use intent::{
+    BlameRequest, Comparison, DiffRequest, DiffSource, FileHistoryRequest, GraphOptions, Intent,
+    SearchQuery, SwitchTarget,
+};
 pub use local_write::{
     CommitRequest, IgnoreFile, IgnoreRule, LocalWrite, MergeMode, PatchTarget, PullMode,
     PushRequest, ResetMode, Side, StashRef, WorktreeHead,
@@ -60,10 +69,11 @@ pub use local_write::{
 pub use network::PushRejection;
 pub use service::RepoService;
 pub use snapshot::{
-    ChangesSnapshot, CommitSnapshot, CommitsSnapshot, Count, Counts, CountsSnapshot, DiffAnswer,
-    DiffSnapshot, Generation, GraphSnapshot, HeadMovesSnapshot, History, JobId, JobKind,
-    JobSnapshot, JobState, RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot,
-    StateSnapshot, SubmodulesSnapshot, UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
+    BlameSnapshot, ChangesSnapshot, CommitSnapshot, CommitsSnapshot, ComparisonSnapshot, Count,
+    Counts, CountsSnapshot, DiffAnswer, DiffSnapshot, FileHistorySnapshot, Generation,
+    GraphSnapshot, HeadMovesSnapshot, History, JobId, JobKind, JobSnapshot, JobState, RefsSnapshot,
+    SearchResults, SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot, SubmodulesSnapshot,
+    UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
 };
 pub use submodules::{Checkout, Submodule};
 pub use tokens::{Tokens, TokensSnapshot};

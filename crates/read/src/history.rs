@@ -1,9 +1,9 @@
 //! History for the graph: ids and parents, in the order `git rev-list --topo-order
 //! --date-order` prints, for the refs the user wants to see.
 //!
-//! gix's own topological walk ([`crate::walk`]) works with any graph and any range, and pays
-//! for it: it keeps its marks in hash maps, and reads a commit up to four times. The graph
-//! always wants everything its tips reach, so this counts each commit's children in one pass,
+//! gix's own topological walk works with any graph and any range, and pays for it: it keeps
+//! its marks in hash maps, and reads a commit up to four times. The graph always wants
+//! everything its tips reach, so this counts each commit's children in one pass,
 //! by its position in the commit-graph, and gives them out in a second. A commit outside the
 //! commit-graph, or every one when there is none, is read once and gets a position after the
 //! graph's. Commits of equal date come in git's order too, by when git would queue them.
@@ -20,7 +20,23 @@ use gix::objs::Find as _;
 use gix::objs::commit::ref_iter::Token;
 use gix::traverse::commit::ParentIds;
 
-use crate::{ReadError, err, refs, walk};
+use crate::{ReadError, err, refs};
+
+/// Whether git would really use a commit-graph: one exists, and neither
+/// `core.commitGraph=false`, replace refs, grafts nor a shallow boundary rules it out.
+pub(crate) fn has_commit_graph(repo: &gix::Repository) -> Result<bool, ReadError> {
+    if repo.common_dir().join("info/grafts").exists() || repo.is_shallow().map_err(err)? {
+        return Ok(false);
+    }
+    Ok(repo.commit_graph_if_enabled().map_err(err)?.is_some())
+}
+
+/// HEAD's commit, unless its branch is unborn.
+fn head(repo: &gix::Repository) -> Result<Option<gix::ObjectId>, ReadError> {
+    let mut head = repo.head().map_err(err)?;
+    let id = head.try_peel_to_id().map_err(err)?;
+    Ok(id.map(|id| id.detach()))
+}
 
 /// Which commits a walk starts from. HEAD always does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,7 +223,7 @@ impl<'r> History<'r> {
                 }
             }
         }
-        ids.extend(walk::head(self.repo)?);
+        ids.extend(head(self.repo)?);
 
         let mut seen = HashSet::new();
         let mut tips = Vec::new();
