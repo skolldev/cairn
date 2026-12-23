@@ -1,11 +1,13 @@
 //! Everything the user can change in the local repository, as data: one [`LocalWrite`] is one
 //! Local write Job. How each runs git: [`writes`](crate::writes).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use cairn_diff::Selection;
 
-use crate::{ChangeKind, DiffRequest, FileChange, FileDiff, Oid, RefName, RepoPath};
+use crate::credentials::without_credentials;
+use crate::{ChangeKind, DiffRequest, FileChange, FileDiff, Oid, RefName, RepoPath, UndoStep};
 
 /// One change to the local repository. Paths are never empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +119,13 @@ pub enum LocalWrite {
     },
     /// The second Job of a Pull: bring HEAD up to its upstream, just fetched.
     IntegrateUpstream(PullMode),
+    /// Any of [`Merge`](Self::Merge), [`Rebase`](Self::Rebase) and
+    /// [`IntegrateUpstream`](Self::IntegrateUpstream) in spite of local changes: git stashes them
+    /// first, and puts them back once it has ended, however many conflicts it stops in before.
+    /// If they conflict themselves, they stay in the stash and the Job fails with git's word on
+    /// it, though the rest is done. [`JobSnapshot::autostash`](crate::JobSnapshot::autostash)
+    /// says when a failed Job offers this.
+    Autostash(Box<LocalWrite>),
     /// Go on with the merge, rebase, cherry-pick or revert git stopped in, with this commit
     /// message, or the one git prepared. A step of `git am`, or of a rebase that runs on it,
     /// takes no other message than its patch's.
@@ -158,6 +167,9 @@ pub enum LocalWrite {
     StashDrop(StashRef),
     AddRemote {
         name: String,
+        /// The Job's Snapshot shows it without any username or password, as [`SetRemoteUrl`]'s.
+        ///
+        /// [`SetRemoteUrl`]: Self::SetRemoteUrl
         url: String,
     },
     RenameRemote {
@@ -170,6 +182,48 @@ pub enum LocalWrite {
     },
     /// Remove the remote and its remote-tracking branches.
     RemoveRemote(String),
+    /// Make a worktree in this directory, which is new or empty.
+    AddWorktree {
+        path: PathBuf,
+        head: WorktreeHead,
+    },
+    /// Remove a worktree and its directory. git refuses while it has changed or untracked files:
+    /// [`JobSnapshot::dirty_worktree`](crate::JobSnapshot::dirty_worktree). `force` deletes them,
+    /// so the caller confirms that first. Its commits and its branch stay.
+    RemoveWorktree {
+        path: PathBuf,
+        force: bool,
+    },
+    /// Keep a worktree from being removed or forgotten, as when it is on a disk that isn't always
+    /// there. The reason may be empty.
+    LockWorktree {
+        path: PathBuf,
+        reason: String,
+    },
+    UnlockWorktree(PathBuf),
+    /// Forget the worktrees whose directory is gone: those with
+    /// [`prunable`](crate::Worktree::prunable) set.
+    PruneWorktrees,
+    /// `git submodule sync`: take each submodule's URL from `.gitmodules` again, after it changed
+    /// there.
+    SyncSubmodules {
+        recursive: bool,
+    },
+    /// Set `user.name` and `user.email`, in this repository or for all of the user's.
+    SetIdentity {
+        name: String,
+        email: String,
+        global: bool,
+    },
+    /// Have git ignore these from now on. A tracked file stays tracked, which the output says.
+    Ignore {
+        rules: Vec<IgnoreRule>,
+        into: IgnoreFile,
+    },
+    /// Take back what an earlier Job, or a command in the terminal, did. Fails, changing nothing,
+    /// where the repository has moved on since.
+    /// [`JobSnapshot::undo`](crate::JobSnapshot::undo) and [`HeadMove`](crate::HeadMove) make it.
+    Undo(UndoStep),
     /// `git commit-graph write --reachable`, which makes a large history open fast.
     WriteCommitGraph,
 }
@@ -186,6 +240,63 @@ impl LocalWrite {
         }
         Self::Unstage(paths)
     }
+
+    /// What it does, whether or not local changes are stashed for it.
+    pub fn plain(&self) -> &Self {
+        match self {
+            Self::Autostash(inner) => inner,
+            write => write,
+        }
+    }
+
+    /// This write as a Job's Snapshot names it, with no credentials in a URL.
+    pub(crate) fn shown(&self) -> Self {
+        match self {
+            Self::AddRemote { name, url } => Self::AddRemote {
+                name: name.clone(),
+                url: without_credentials(url),
+            },
+            Self::SetRemoteUrl { name, url } => Self::SetRemoteUrl {
+                name: name.clone(),
+                url: without_credentials(url),
+            },
+            other => other.clone(),
+        }
+    }
+}
+
+/// What a new worktree has checked out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorktreeHead {
+    /// This local branch, which no other worktree may have checked out.
+    Branch(String),
+    /// A new branch starting `at` a commit or ref name, or at HEAD. It tracks nothing.
+    New {
+        name: String,
+        at: Option<String>,
+    },
+    Detached(Oid),
+}
+
+/// What [`LocalWrite::Ignore`] ignores.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IgnoreRule {
+    /// This file alone, or everything in this directory when it ends in `/`.
+    Path(RepoPath),
+    /// A line of a `.gitignore` as it is, such as `*.log`.
+    Pattern(String),
+}
+
+/// Where an [`IgnoreRule`] goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IgnoreFile {
+    /// The `.gitignore` at the top of the worktree, for everyone who clones the repository.
+    Root,
+    /// The closest `.gitignore` above each path, or the top one where there is none, and for a
+    /// pattern.
+    Nearest,
+    /// `.git/info/exclude`, for this clone alone.
+    Exclude,
 }
 
 /// What [`LocalWrite::ApplyPart`] does with the part.

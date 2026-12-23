@@ -9,19 +9,22 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable as _, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
+    prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::DialogEntrance;
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{
+    IndentInline, Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState,
+};
 use gpui_component::radio::{Radio, RadioGroup};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 
-use crate::actions;
+use crate::actions::Commit;
 use crate::icons::IconName;
 use crate::repo_model::RepoModel;
 use crate::theme::ActivePalette;
@@ -166,12 +169,8 @@ enum Field {
         value: String,
         placeholder: SharedString,
         suggest: Option<Suggest>,
-    },
-    /// A commit message: several lines, where Enter starts the next.
-    Message {
-        key: &'static str,
-        label: &'static str,
-        value: String,
+        /// It has more than one line, and Enter starts the next.
+        several_lines: bool,
     },
     Toggle {
         key: &'static str,
@@ -222,22 +221,16 @@ impl Form {
             value: value.into(),
             placeholder: placeholder.into(),
             suggest: None,
+            several_lines: false,
         });
         self
     }
 
-    /// A field for a commit message, which Ctrl+Enter sends.
-    pub fn message(
-        mut self,
-        key: &'static str,
-        label: &'static str,
-        value: impl Into<String>,
-    ) -> Self {
-        self.fields.push(Field::Message {
-            key,
-            label,
-            value: value.into(),
-        });
+    /// Lets the text field added last have several lines.
+    pub fn several_lines(mut self) -> Self {
+        if let Some(Field::Text { several_lines, .. }) = self.fields.last_mut() {
+            *several_lines = true;
+        }
         self
     }
 
@@ -287,11 +280,31 @@ impl Form {
         cx: &mut App,
         submit: impl Fn(&Answers, &mut Window, &mut App) + 'static,
     ) {
+        let repo = repo.clone();
+        // Deferred: a menu that was clicked gives the focus back first, and that is where it goes
+        // again when the dialog closes.
+        window.defer(cx, move |window, cx| {
+            self.open_now(&repo, window, cx, submit)
+        });
+    }
+
+    fn open_now(
+        self,
+        repo: &Entity<RepoModel>,
+        window: &mut Window,
+        cx: &mut App,
+        submit: impl Fn(&Answers, &mut Window, &mut App) + 'static,
+    ) {
         let title = self.title.clone();
-        let has_message = (self.fields.iter()).any(|field| matches!(field, Field::Message { .. }));
-        let has_text =
-            has_message || (self.fields.iter()).any(|field| matches!(field, Field::Text { .. }));
-        let width = if has_message { px(620.) } else { px(460.) };
+        let has_text = (self.fields.iter()).any(|field| matches!(field, Field::Text { .. }));
+        // Wide enough for the 72 characters of a message's lines.
+        let width = match self.fields.first() {
+            Some(Field::Text {
+                several_lines: true,
+                ..
+            }) => px(620.),
+            _ => px(460.),
+        };
         let submit: Submit = Rc::new(submit);
         let view = cx.new(|cx| FormView::new(self, repo, submit, window, cx));
         let first = Cell::new(true);
@@ -327,7 +340,8 @@ impl Form {
 struct FormView {
     form: Form,
     inputs: HashMap<&'static str, Entity<InputState>>,
-    messages: HashMap<&'static str, Entity<TextareaState>>,
+    /// The fields with several lines.
+    areas: HashMap<&'static str, Entity<TextareaState>>,
     answers: Answers,
     /// The user has changed something, so that problems are worth pointing out.
     touched: bool,
@@ -347,11 +361,39 @@ impl FormView {
     ) -> Self {
         let mut answers = Answers::default();
         let mut inputs = HashMap::new();
-        let mut messages = HashMap::new();
+        let mut areas = HashMap::new();
         // What the answers are checked against can change under an open dialog.
         let mut subscriptions = vec![cx.observe(repo, |_, _, cx| cx.notify())];
         for field in &form.fields {
             match field {
+                Field::Text {
+                    key,
+                    value,
+                    placeholder,
+                    several_lines: true,
+                    ..
+                } => {
+                    let key = *key;
+                    let area = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .auto_grow(3, 8)
+                            .placeholder(placeholder.clone())
+                            .default_value(value.clone())
+                    });
+                    subscriptions.push(cx.subscribe(
+                        &area,
+                        move |view: &mut Self, area, event, cx| {
+                            if let InputEvent::Change = event {
+                                let value = area.read(cx).value().to_string();
+                                view.answers.texts.insert(key, value);
+                                view.touched = true;
+                                cx.notify();
+                            }
+                        },
+                    ));
+                    answers.texts.insert(key, value.clone());
+                    areas.insert(key, area);
+                }
                 Field::Text {
                     key,
                     value,
@@ -378,28 +420,6 @@ impl FormView {
                     answers.texts.insert(key, value.clone());
                     inputs.insert(key, input);
                 }
-                Field::Message { key, value, .. } => {
-                    let key = *key;
-                    let area = cx.new(|cx| {
-                        TextareaState::new(window, cx)
-                            .auto_grow(6, 16)
-                            .placeholder("Commit message")
-                            .default_value(value.clone())
-                    });
-                    subscriptions.push(cx.subscribe(
-                        &area,
-                        move |view: &mut Self, area, event, cx| {
-                            if let InputEvent::Change = event {
-                                let value = area.read(cx).value().to_string();
-                                view.answers.texts.insert(key, value);
-                                view.touched = true;
-                                cx.notify();
-                            }
-                        },
-                    ));
-                    answers.texts.insert(key, value.clone());
-                    messages.insert(key, area);
-                }
                 Field::Toggle { key, on, .. } => {
                     answers.toggles.insert(key, *on);
                 }
@@ -411,7 +431,7 @@ impl FormView {
         Self {
             form,
             inputs,
-            messages,
+            areas,
             answers,
             touched: false,
             submit,
@@ -428,21 +448,23 @@ impl FormView {
     /// The first text field, with what is in it selected. Without one, the button Enter may
     /// press: the safe one when the other destroys something.
     fn focus_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(area) = self.messages.values().next() {
+        let first = self.form.fields.iter().find_map(|field| match field {
+            Field::Text { key, .. } => self.inputs.get(key),
+            _ => None,
+        });
+        // A message is changed, not replaced: the cursor goes behind its subject.
+        let area = match self.form.fields.first() {
+            Some(Field::Text { key, .. }) => self.areas.get(key),
+            _ => None,
+        };
+        if let Some(area) = area {
             area.update(cx, |area, cx| {
-                // Behind the subject, which is what is changed most.
                 let text = area.value();
                 let end = text.find('\n').unwrap_or(text.len());
                 area.set_selected_range(end..end, cx);
             });
             window.focus(&area.focus_handle(cx), cx);
-            return;
-        }
-        let first = self.form.fields.iter().find_map(|field| match field {
-            Field::Text { key, .. } => self.inputs.get(key),
-            _ => None,
-        });
-        if let Some(input) = first {
+        } else if let Some(input) = first {
             input.update(cx, |input, cx| input.select_all(window, cx));
             window.focus(&input.focus_handle(cx), cx);
         } else if self.verdict(cx).danger {
@@ -538,13 +560,16 @@ impl FormView {
                     .child(
                         div()
                             .debug_selector(move || format!("dialog:field:{key}"))
-                            .child(
-                                Input::new(&self.inputs[key])
-                                    .small()
-                                    .when(wrong.is_some(), |input| {
-                                        input.border_color(palette.danger)
-                                    }),
-                            ),
+                            .map(|this| match self.areas.get(key) {
+                                Some(area) => this.child(Textarea::new(area).small()),
+                                None => this.child(
+                                    Input::new(&self.inputs[key])
+                                        .small()
+                                        .when(wrong.is_some(), |input| {
+                                            input.border_color(palette.danger)
+                                        }),
+                                ),
+                            }),
                     )
                     .children(wrong.map(|text| {
                         div()
@@ -578,30 +603,6 @@ impl FormView {
                                 .child(div().min_w_0().truncate().child(name))
                         }))
                     }))
-                    .into_any_element()
-            }
-            Field::Message { key, label, .. } => {
-                let key = *key;
-                let area = self.messages[key].clone();
-                v_flex()
-                    .gap_1()
-                    .child(div().text_color(palette.muted).child(*label))
-                    .child(
-                        div()
-                            .debug_selector(move || format!("dialog:field:{key}"))
-                            .child(Textarea::new(&self.messages[key]).small().on_paste(
-                                move |clipboard, window, cx| {
-                                    // The field keeps a `\r` as a character of its own.
-                                    let text = clipboard.text();
-                                    let Some(text) = text.filter(|text| text.contains('\r')) else {
-                                        return false;
-                                    };
-                                    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-                                    area.update(cx, |area, cx| area.replace(text, window, cx));
-                                    true
-                                },
-                            )),
-                    )
                     .into_any_element()
             }
             Field::Toggle { key, label, .. } => {
@@ -733,13 +734,33 @@ impl Render for FormView {
                             .truncate()
                             .font_family(mono)
                             .text_size(px(12.))
-                            .child(command),
+                            // On one line, as it is only there to be recognised.
+                            .child(command.replace('\n', "↵ ")),
                     )
                     .child(Icon::new(IconName::Copy).size(px(12.)))
             });
         v_flex()
-            .on_action(cx.listener(|view, _: &actions::Commit, window, cx| {
-                view.enter(window, cx);
+            // Where Enter starts a line, this gives the answers.
+            .on_action(cx.listener(|view, _: &Commit, window, cx| view.enter(window, cx)))
+            // Tab goes on to the next field, also from one with several lines.
+            .capture_action(|_: &IndentInline, window, cx| {
+                window.focus_next(cx);
+                cx.stop_propagation();
+            })
+            .capture_action(|_: &OutdentInline, window, cx| {
+                window.focus_prev(cx);
+                cx.stop_propagation();
+            })
+            // Enter gives the answers from a checkbox too, where Space changes it.
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                let writing = (view.inputs.values().map(|input| input.focus_handle(cx)))
+                    .chain(view.areas.values().map(|area| area.focus_handle(cx)))
+                    .any(|focus| focus.is_focused(window));
+                let key = &event.keystroke;
+                if !writing && key.key == "enter" && !key.modifiers.modified() {
+                    cx.stop_propagation();
+                    view.enter(window, cx);
+                }
             }))
             .gap_3()
             .children(self.form.about.iter().map(|line| div().child(line.clone())))

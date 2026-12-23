@@ -192,7 +192,8 @@ impl Operations {
                 };
                 let this = self.clone();
                 Form::new(title)
-                    .message("message", label, message)
+                    .text("message", label, message, "Commit message")
+                    .several_lines()
                     .check(check)
                     .open(self.repo(), window, cx, move |answers, _, _| {
                         let mut plan = (*plan).clone();

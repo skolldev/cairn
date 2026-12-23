@@ -72,6 +72,13 @@ struct Failure {
     said: String,
 }
 
+impl Failure {
+    /// git makes no commit without a name and an address to put on it.
+    fn no_identity(&self) -> bool {
+        self.said.contains("*** Please tell me who you are.")
+    }
+}
+
 /// A commit on its way.
 struct Sent {
     request: CommitRequest,
@@ -209,6 +216,7 @@ impl CommitBox {
         }
         self.follow_head(cx);
         self.follow_prepared_message(cx);
+        self.follow_identity(cx);
         cx.notify();
     }
 
@@ -287,6 +295,21 @@ impl CommitBox {
             .and_then(|state| state.prepared_message.clone());
     }
 
+    /// Once git knows who the user is, it is no use telling them that it doesn't.
+    fn follow_identity(&mut self, cx: &mut Context<Self>) {
+        let state = self.operations.repo().read(cx).state();
+        let known = state.is_some_and(|s| s.user_name.is_some() && s.user_email.is_some());
+        if known
+            && self
+                .draft
+                .failure
+                .as_ref()
+                .is_some_and(Failure::no_identity)
+        {
+            self.draft.failure = None;
+        }
+    }
+
     pub fn set_amend(&mut self, on: bool, cx: &mut Context<Self>) {
         self.hint = None;
         if !on {
@@ -347,8 +370,9 @@ impl CommitBox {
         }
     }
 
-    /// Follows the Job this box started, in whichever repository it runs.
-    pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) {
+    /// Follows the Job this box started, in whichever repository it runs. Returns whether it
+    /// failed and the box says so.
+    pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) -> bool {
         self.last_job = self.last_job.max(Some(job.id));
         let open = self.workdir.as_ref() == Some(&job.workdir);
         let draft = if open {
@@ -356,26 +380,28 @@ impl CommitBox {
         } else if let Some(draft) = self.drafts.get_mut(&job.workdir) {
             draft
         } else {
-            return;
+            return false;
         };
-        let Some(sent) = &mut draft.sent else { return };
+        let Some(sent) = &mut draft.sent else {
+            return false;
+        };
         if sent.job != Some(job.id)
             && (sent.job.is_some() || sent.after >= Some(job.id) || sent.kind() != job.kind)
         {
-            return;
+            return false;
         }
         sent.job = Some(job.id);
         let result = match &job.state {
             JobState::Queued | JobState::Running => {
                 sent.output = job.progress.clone();
                 cx.notify();
-                return;
+                return false;
             }
             JobState::Done(result) => Some(result),
             JobState::Stopped => None,
         };
         let Some(sent) = draft.sent.take() else {
-            return;
+            return false;
         };
         match result {
             None => {}
@@ -411,6 +437,7 @@ impl CommitBox {
             }
         }
         cx.notify();
+        open && self.draft.failure.is_some()
     }
 
     fn send(&mut self, request: CommitRequest, staging: bool) {
@@ -570,7 +597,22 @@ impl CommitBox {
                                 .text_xs(),
                         )
                         .overflow_y_scrollbar(),
-                ),
+                )
+                .when(failure.no_identity(), |this| {
+                    let operations = self.operations.clone();
+                    this.child(
+                        div().p_2().child(
+                            Button::new("set-identity")
+                                .debug_selector(|| "commit:set-identity".to_owned())
+                                .small()
+                                .primary()
+                                .label("Set your name and email…")
+                                .on_click(move |_, window, cx| {
+                                    operations.set_identity(window, cx);
+                                }),
+                        ),
+                    )
+                }),
         )
     }
 
@@ -643,6 +685,20 @@ impl CommitBox {
                         .child(format!("{subject}/{SUBJECT_LIMIT}")),
                 )
             })
+    }
+
+    /// Whether a commit made now would be on no branch, with something there to commit.
+    fn leaves_no_branch(&self, cx: &App) -> bool {
+        let repo = self.operations.repo().read(cx);
+        let detached = matches!(repo.refs().map(|r| &r.head), Some(Head::Detached { .. }));
+        detached && repo.in_progress().is_none() && self.counts.staged + self.counts.unstaged > 0
+    }
+
+    /// Whether the upstream already has the commit an amend replaces.
+    fn amends_what_is_pushed(&self, cx: &App) -> bool {
+        let repo = self.operations.repo().read(cx);
+        let count = repo.head_entry().and_then(|head| repo.count(head));
+        self.draft.amend.is_some() && count.is_some_and(|count| count.ahead == 0)
     }
 
     fn options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -736,6 +792,21 @@ impl Render for CommitBox {
                 ),
             )
             .child(self.switches(cx))
+            .when(self.leaves_no_branch(cx), |this| {
+                this.child(
+                    line(
+                        "HEAD is detached: no branch will have this commit until you create one."
+                            .to_owned(),
+                    )
+                    .debug_selector(|| "commit:detached".to_owned()),
+                )
+            })
+            .when(self.amends_what_is_pushed(cx), |this| {
+                this.child(
+                    line("This commit is pushed. Amended, it takes a force push.".to_owned())
+                        .debug_selector(|| "commit:amend-pushed".to_owned()),
+                )
+            })
             .children(self.hint.clone().map(|hint| {
                 line(hint)
                     .debug_selector(|| "commit:hint".to_owned())

@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cairn_diff::Selection;
 use cairn_repo::{
-    DiffBody, DiffRequest, DiffSource, Intent, JobState, LineKind, LocalWrite, PatchTarget,
-    RepoPath, Snapshot,
+    DiffBody, DiffRequest, DiffSource, Head, Intent, JobState, LineKind, LocalWrite, PatchTarget,
+    Refs, RepoPath, Snapshot,
 };
 use common::writing::{Sandbox, paths, put};
 use common::{git_output, git_read, job_of, refs_of, trace};
@@ -276,25 +276,24 @@ fn staging_reads_the_status_again_and_not_the_refs() {
     let mut s = Sandbox::new(&[("file", "1\n")]);
     s.put("file", "2\n");
     let staging = s.done(LocalWrite::Stage(paths(["file"])));
-    let commit = s.done(LocalWrite::Commit(cairn_repo::CommitRequest {
+    s.done(LocalWrite::Commit(cairn_repo::CommitRequest {
         message: "second".to_owned(),
         ..Default::default()
     }));
-    let from = |s: &Snapshot, job: &cairn_repo::JobSnapshot| match s {
-        Snapshot::Refs(s) => s.span.id() == job.span.id(),
-        Snapshot::Staged(s) | Snapshot::Unstaged(s) => s.span.id() == job.span.id(),
-        _ => false,
-    };
-    // The control, and the marker: the commit's own answer about the refs.
-    s.seen.extend(
-        s.harness
-            .drain_until(|s| refs_of(s).is_some() && from(s, &commit)),
-    );
+    let made = s.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    // The marker, whatever asked for it: the refs as the commit left them. A read of the refs that
+    // staging had asked for would have been answered before this one.
+    s.seen.extend(s.harness.drain_until(|s| {
+        refs_of(s).is_some_and(|refs| {
+            matches!(&refs.result, Ok(Refs { head: Head::Branch { target: Some(at), .. }, .. })
+                if at.as_str() == made)
+        })
+    }));
     // Seen red: with `Refresh::RefsAndStatus` for a Stage.
     assert!(
         !s.seen
             .iter()
-            .any(|s| refs_of(s).is_some() && from(s, &staging))
+            .any(|s| { refs_of(s).is_some_and(|refs| refs.span.id() == staging.span.id()) })
     );
 }
 
@@ -489,6 +488,7 @@ fn request(source: DiffSource, path: &str) -> DiffRequest {
         from: None,
         context: 3,
         ignore_whitespace: false,
+        unlimited: false,
     }
 }
 

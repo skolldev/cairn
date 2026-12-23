@@ -3,14 +3,17 @@
 pub(crate) mod branches;
 mod commit;
 mod discard;
+mod ignore;
 mod index;
-mod integrate;
+pub(crate) mod integrate;
 mod kept;
 mod paths;
 mod rebase_plan;
 mod remotes;
 mod stash;
 mod tags;
+pub(crate) mod undo;
+pub(crate) mod worktrees;
 
 use std::path::Path;
 
@@ -19,7 +22,7 @@ use cairn_write::{Git, Invocation, JobClass, Output, StartGate};
 pub(crate) use kept::kept;
 pub(crate) use rebase_plan::undo_in;
 
-use crate::{LocalWrite, PatchTarget, Refresh, Touched};
+use crate::{LocalWrite, PatchTarget, Refresh, Touched, UndoStep};
 
 /// What a Local write Job runs git with: where, the gate a Force quit closes, and where git's
 /// output goes as it is written.
@@ -27,7 +30,13 @@ pub(crate) struct Write<'a> {
     pub(crate) workdir: &'a Path,
     pub(crate) gate: &'a StartGate,
     pub(crate) output: &'a mut dyn FnMut(&[u8]),
+    /// git puts local changes away for a rebase or a merge, and back when it has ended.
+    pub(crate) autostash: bool,
 }
+
+/// What git says when it couldn't put them back. It counts as success all the same, though the
+/// user's changes are no longer in their files.
+const STILL_STASHED: &str = "Your changes are safe in the stash.";
 
 impl Write<'_> {
     /// Runs git to its end, showing what it and its hooks write. A failure is git's own words.
@@ -36,7 +45,11 @@ impl Write<'_> {
         I: IntoIterator,
         I::Item: Into<std::ffi::OsString>,
     {
-        self.run(Invocation::new(JobClass::LocalWrite, self.workdir).args(args))
+        let mut git = Invocation::new(JobClass::LocalWrite, self.workdir);
+        if self.autostash {
+            git = git.args(["-c", "rebase.autoStash=true", "-c", "merge.autoStash=true"]);
+        }
+        self.run(git.args(args))
     }
 
     /// Like [`git`](Self::git), with `stdin` as git's input.
@@ -78,16 +91,13 @@ impl Write<'_> {
             .map_err(|e| e.to_string())?
             .run_streaming(&invocation.through(self.gate), &mut *self.output)
             .map_err(|e| e.to_string())?;
-        if out.status.success() {
+        let stderr = out.stderr_text();
+        if out.status.success() && !stderr.contains(STILL_STASHED) {
             return Ok(out);
         }
         // Some commands explain a failure on stdout, such as a merge's conflicts and a commit
         // with nothing staged, and some say nothing at all.
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            out.stderr_text()
-        );
+        let said = format!("{}{stderr}", String::from_utf8_lossy(&out.stdout));
         Err(if said.trim().is_empty() {
             format!("git failed with {}", out.status)
         } else {
@@ -122,7 +132,13 @@ impl LocalWrite {
                 to: PatchTarget::Discard,
                 ..
             } => Refresh::Status,
-            LocalWrite::StashDrop(_) => Refresh::Refs,
+            LocalWrite::StashDrop(_)
+            | LocalWrite::Undo(
+                UndoStep::RestoreBranch { .. }
+                | UndoStep::RemoveBranch { .. }
+                | UndoStep::RestoreTag { .. }
+                | UndoStep::RestoreStash { .. },
+            ) => Refresh::Refs,
             LocalWrite::CreateBranch { switch: false, .. }
             | LocalWrite::RenameBranch { .. }
             | LocalWrite::DeleteBranch { .. }
@@ -132,8 +148,14 @@ impl LocalWrite {
             // These take the remote's branches along.
             | LocalWrite::RenameRemote { .. }
             | LocalWrite::RemoveRemote(_) => Refresh::Refs,
-            LocalWrite::AddRemote { .. } | LocalWrite::SetRemoteUrl { .. } => Refresh::State,
+            LocalWrite::AddRemote { .. }
+            | LocalWrite::SetRemoteUrl { .. }
+            | LocalWrite::LockWorktree { .. }
+            | LocalWrite::UnlockWorktree(_)
+            | LocalWrite::PruneWorktrees
+            | LocalWrite::SetIdentity { .. } => Refresh::State,
             LocalWrite::MarkResolved(_)
+            | LocalWrite::Ignore { .. }
             | LocalWrite::TakeSide { .. }
             | LocalWrite::OpenMergetool(_) => Refresh::Status,
             // Some change any file, and so can a commit's hooks.
@@ -181,6 +203,10 @@ impl LocalWrite {
             LocalWrite::Continue { message } => integrate::go_on(write, message.as_deref()),
             LocalWrite::Skip => integrate::skip(write),
             LocalWrite::Abort => integrate::abort(write),
+            LocalWrite::Autostash(inner) => {
+                write.autostash = true;
+                inner.run(write)
+            }
             LocalWrite::MarkResolved(paths) => integrate::mark_resolved(write, paths),
             LocalWrite::TakeSide { paths, side } => integrate::take_side(write, paths, *side),
             LocalWrite::OpenMergetool(path) => integrate::mergetool(write, path),
@@ -195,6 +221,23 @@ impl LocalWrite {
             LocalWrite::RenameRemote { from, to } => remotes::rename(write, from, to),
             LocalWrite::SetRemoteUrl { name, url } => remotes::set_url(write, name, url),
             LocalWrite::RemoveRemote(name) => remotes::remove(write, name),
+            LocalWrite::Ignore { rules, into } => ignore::ignore(write, rules, *into),
+            LocalWrite::AddWorktree { path, head } => worktrees::add(write, path, head),
+            LocalWrite::RemoveWorktree { path, force } => worktrees::remove(write, path, *force),
+            LocalWrite::LockWorktree { path, reason } => worktrees::lock(write, path, reason),
+            LocalWrite::UnlockWorktree(path) => worktrees::unlock(write, path),
+            LocalWrite::PruneWorktrees => worktrees::prune(write),
+            LocalWrite::SyncSubmodules { recursive } => {
+                let mut args = vec!["submodule", "sync"];
+                args.extend(recursive.then_some("--recursive"));
+                write.git(args).map(drop)
+            }
+            LocalWrite::SetIdentity {
+                name,
+                email,
+                global,
+            } => commit::set_identity(write, name, email, *global),
+            LocalWrite::Undo(step) => undo::undo(write, step),
             LocalWrite::WriteCommitGraph => write
                 .git(["commit-graph", "write", "--reachable", "--changed-paths"])
                 .map(drop),

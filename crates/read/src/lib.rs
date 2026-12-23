@@ -21,12 +21,14 @@ mod excludes;
 mod history;
 mod index;
 mod refs;
+mod submodules;
 mod untracked;
 
 pub use discover::repository_around;
 pub use excludes::Excludes;
 pub use history::WalkOptions;
 pub use index::{Index, IndexChanges};
+pub use submodules::ModuleConfig;
 
 use std::fmt;
 use std::ops::ControlFlow;
@@ -94,9 +96,24 @@ impl Repo {
         config::value(&self.0.to_thread_local(), key)
     }
 
+    /// Whether this key is set to true.
+    pub fn config_is_true(&self, key: &str) -> bool {
+        config::is_true(&self.0.to_thread_local(), key)
+    }
+
+    /// The path at this key, such as `commit.template`, with a `~` in it resolved.
+    pub fn config_path(&self, key: &str) -> Option<PathBuf> {
+        config::path(&self.0.to_thread_local(), key)
+    }
+
     /// Each remote with a URL, by name, and the first URL it has, which git fetches from.
     pub fn remotes(&self) -> Vec<(String, String)> {
         config::remotes(&self.0.to_thread_local())
+    }
+
+    /// The submodules `.gitmodules` in the worktree names, or the index's when it isn't there.
+    pub fn submodules(&self) -> Result<Vec<ModuleConfig>, ReadError> {
+        submodules::read(&self.0.to_thread_local())
     }
 
     /// Every ref Cairn shows: local and remote branches, tags, stashes and HEAD.
@@ -123,6 +140,25 @@ impl Repo {
         interrupt: &AtomicBool,
     ) -> Result<Vec<RepoPath>, ReadError> {
         untracked::read(&self.0.to_thread_local(), index, interrupt)
+    }
+
+    /// The untracked, unignored files in the directory `dir` one by one, sorted, whatever
+    /// `status.showUntrackedFiles` says, and whether there are more than the `most` given. `None`
+    /// when `dir` is a repository of its own.
+    pub fn untracked_files_in(
+        &self,
+        dir: &RepoPath,
+        most: usize,
+        interrupt: &AtomicBool,
+    ) -> Result<Option<(Vec<RepoPath>, bool)>, ReadError> {
+        let index = self.index()?;
+        untracked::read_in(
+            &self.0.to_thread_local(),
+            &index,
+            dir.as_bytes(),
+            most,
+            interrupt,
+        )
     }
 
     /// [`untracked_in`](Self::untracked_in) again after the worktree changed only at

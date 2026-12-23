@@ -103,6 +103,11 @@ impl RepoModel {
         refs.result.as_ref().err().map(String::as_str)
     }
 
+    /// Whether the refs can't be read now, though the repository did open.
+    pub fn is_lost(&self) -> bool {
+        self.opened && self.refs.as_ref().is_some_and(|refs| refs.result.is_err())
+    }
+
     /// The branch HEAD is on, unless it has no commits yet.
     pub fn head_entry(&self) -> Option<&RefEntry> {
         self.local(self.branch()?)
@@ -231,6 +236,14 @@ impl RepoModel {
     /// What git stopped in the middle of.
     pub fn in_progress(&self) -> Option<&InProgress> {
         self.state()?.in_progress.as_ref()
+    }
+
+    /// The branch being rebased. HEAD is detached until git is done with it.
+    pub fn rebasing(&self) -> Option<&str> {
+        match self.in_progress()? {
+            InProgress::Rebase { branch, .. } => branch.as_deref(),
+            _ => None,
+        }
     }
 
     /// What is uncommitted. `None` until the staged and the unstaged files were read.

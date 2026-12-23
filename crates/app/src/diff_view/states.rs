@@ -44,7 +44,7 @@ impl State {
 
 impl DiffView {
     /// What to show in place of the lines, if there are none.
-    pub(super) fn state(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn state(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.open.as_ref()?;
         if !self.is_current() {
             // The last file stays for a moment, so that a quick answer doesn't flash.
@@ -65,6 +65,14 @@ impl DiffView {
                 );
                 state.exact = Some(error.clone());
                 state
+            }
+            Body::State if self.pictures.is_some() => return self.pictures(window, cx),
+            Body::State if self.decoding.is_some() => {
+                return Some(if self.slow {
+                    self.reading(cx)
+                } else {
+                    div().into_any_element()
+                });
             }
             Body::State => match &shown.diff {
                 None => self.nothing_left(&open.source, shown.request.ignore_whitespace, cx),
@@ -144,12 +152,31 @@ impl DiffView {
                 State::new(IconName::FileDigit, "Binary file", text)
             }
             DiffBody::TooLarge { lines } => {
-                let lines = super::body::thousands(*lines);
-                let mut state = State::new(
-                    IconName::FileText,
-                    "Too large to show",
-                    format!("This diff has {lines} lines. You can still stage the whole file."),
-                );
+                let long = match lines {
+                    0 => "This file is very large".to_owned(),
+                    lines => format!("This diff has {} lines", super::body::thousands(*lines)),
+                };
+                let stages = self.whole_file(cx).is_some();
+                let text = if stages {
+                    format!("{long}. You can still stage or unstage all of it.")
+                } else {
+                    format!("{long}.")
+                };
+                let mut state = State::new(IconName::FileText, "Too large to show", text);
+
+                if *lines > 0 && self.open.as_ref().is_some_and(|open| !open.unlimited) {
+                    state.buttons.push(
+                        Button::new("show-anyway")
+                            .debug_selector(|| "show-anyway".to_owned())
+                            .small()
+                            .label("Show anyway")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.unlimited = true;
+                                view.ask(cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
                 if self.context > CONTEXTS[0] || !self.revealed.is_empty() {
                     state.buttons.push(
                         Button::new("less-context")
@@ -215,7 +242,7 @@ impl DiffView {
     }
 
     /// Stages or unstages the file, where there are no lines to do it by.
-    fn whole_file(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn whole_file(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let label = match self.open.as_ref()?.source {
             DiffSource::Unstaged | DiffSource::Untracked => "Stage file",
             DiffSource::Staged => "Unstage file",
@@ -226,18 +253,24 @@ impl DiffView {
             .small()
             .primary()
             .label(label)
-            .on_click(cx.listener(|view, _, _, _| {
-                let Some(open) = &view.open else {
-                    return;
-                };
-                let mut paths = vec![open.path.clone()];
-                paths.extend(open.from.clone());
-                view.operations.write(match open.source {
-                    DiffSource::Staged => LocalWrite::Unstage(paths),
-                    _ => LocalWrite::Stage(paths),
-                });
-            }));
+            .on_click(cx.listener(|view, _, _, _| view.move_whole_file()));
         Some(button.into_any_element())
+    }
+
+    /// Does what the button for the whole file does.
+    pub(super) fn move_whole_file(&self) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let mut paths = vec![open.path.clone()];
+        paths.extend(open.from.clone());
+        match open.source {
+            DiffSource::Staged => self.operations.write(LocalWrite::Unstage(paths)),
+            DiffSource::Unstaged | DiffSource::Untracked => {
+                self.operations.write(LocalWrite::Stage(paths));
+            }
+            _ => {}
+        }
     }
 
     /// Above the lines of a conflicted file: they can be read here, and resolved elsewhere.
@@ -406,7 +439,7 @@ fn submodule(text: &TextDiff) -> State {
 }
 
 /// A size as people read it.
-fn bytes(size: u64) -> String {
+pub(super) fn bytes(size: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if size < 1024 {
         return format!("{size} bytes");

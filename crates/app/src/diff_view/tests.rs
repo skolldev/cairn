@@ -329,6 +329,7 @@ fn an_answer_to_another_question_is_ignored(cx: &mut TestAppContext) {
     let answer = app.view(|view| DiffAnswer {
         request: view.shown.as_ref().unwrap().request.clone(),
         diff: view.shown.as_ref().unwrap().diff.clone(),
+        picture: None,
     });
     app.open_diff(DiffSource::Unstaged, "file.txt");
     let changes = app.changes();
@@ -361,6 +362,7 @@ fn a_file_with_no_difference_left_says_so_in_place_of_the_old_lines(cx: &mut Tes
                 &Ok(DiffAnswer {
                     request,
                     diff: None,
+                    picture: None,
                 }),
                 cx,
             );
@@ -389,7 +391,12 @@ fn colours_that_arrive_later_leave_the_chosen_lines_alone(cx: &mut TestAppContex
             }
             let request = shown.request.clone();
             let diff = Some(Arc::new(diff));
-            view.answered(&Ok(DiffAnswer { request, diff }), cx);
+            let answer = DiffAnswer {
+                request,
+                diff,
+                picture: None,
+            };
+            view.answered(&Ok(answer), cx);
         });
     });
     // Seen red with `same_lines` never true.
@@ -648,4 +655,69 @@ fn a_change_from_outside_keeps_the_place_in_the_file(cx: &mut TestAppContext) {
     // Seen red with the new diff shown from its top.
     assert_eq!(after, before);
     assert!(now < scrolled, "the control: it had to scroll for that");
+}
+
+/// A white PNG of this many pixels.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba([255; 4]))
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+#[gpui::test]
+fn a_changed_picture_shows_both_sides_and_is_staged_whole_from_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_commit(dir.path(), "pictures");
+    std::fs::write(repo.join("logo.png"), png(20, 10)).unwrap();
+    std::fs::write(repo.join("broken.png"), b"no picture\0").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "pictures"]);
+    std::fs::write(repo.join("logo.png"), png(30, 40)).unwrap();
+    std::fs::write(repo.join("broken.png"), b"none either\0").unwrap();
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "logo.png");
+    app.until("both sides are shown", |app| {
+        app.draw();
+        app.shown("diff-picture:Before:20x10") && app.shown("diff-picture:After:30x40")
+    });
+
+    app.workspace.update_in(app.cx, |workspace, window, cx| {
+        let focus = workspace.diff.focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    app.press_keys("s");
+    app.until("it is staged", |_| {
+        git(&repo, &["diff", "--cached", "--name-only"]).trim() == "logo.png"
+    });
+
+    // What can't be decoded is a binary file like any other.
+    app.open_diff(DiffSource::Unstaged, "broken.png");
+    app.until("it says so", |app| {
+        app.draw();
+        app.shown("diff-state:Binary file")
+    });
+    assert!(!app.shown("diff-pictures"));
+}
+
+#[gpui::test]
+fn a_diff_too_large_to_show_can_be_shown_anyway(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_commit(dir.path(), "long");
+    let long: String = (0..100_001).map(|n| format!("{n}\n")).collect();
+    std::fs::write(repo.join("long.txt"), long).unwrap();
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Untracked, "long.txt");
+    app.draw();
+    app.click("show-anyway");
+    app.until_diff("its lines are there", |view| {
+        view.document()
+            .is_some_and(|document| document.rows.len() > 100_000)
+    });
+    // The next file asks for no more than usual.
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    assert!(!app.view(|view| view.open.as_ref().unwrap().unlimited));
 }

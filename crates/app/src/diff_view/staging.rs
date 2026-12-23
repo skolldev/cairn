@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cairn_diff::Selection as Selected;
-use cairn_repo::{DiffSource, FileDiff, JobKind, JobSnapshot, JobState, LocalWrite, PatchTarget};
+use cairn_repo::{
+    DiffBody, DiffSource, FileDiff, JobKind, JobSnapshot, JobState, LocalWrite, PatchTarget,
+};
 use gpui::{Action, Context, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
@@ -193,7 +195,24 @@ impl DiffView {
     pub(super) fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = self.target() {
             self.act_on(act, target, window, cx);
+        } else if self.has_no_lines()
+            && let Some(open) = &self.open
+            && acts(&open.source).is_some_and(|acts| acts[0] == Some(act))
+        {
+            self.move_whole_file();
         }
+    }
+
+    /// Whether the file differs in a way that has no lines to choose from, such as a picture.
+    fn has_no_lines(&self) -> bool {
+        self.shown
+            .as_ref()
+            .filter(|_| self.is_current())
+            .is_some_and(|shown| {
+                let diff = shown.diff.as_ref();
+                matches!(shown.body, Body::State)
+                    && diff.is_some_and(|diff| !matches!(diff.body, DiffBody::Combined { .. }))
+            })
     }
 
     pub(super) fn act_on(

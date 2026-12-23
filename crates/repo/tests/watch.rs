@@ -886,10 +886,12 @@ fn switches_in_the_main_worktree_refresh_no_status_in_a_linked_one_and_its_own_s
         control.refreshes
     );
     // Seen red: with the common dir's HEAD and index classified as the linked worktree's own,
-    // the main worktree's switches start External changes as the control's do.
+    // the main worktree's switches start External changes as the control's do. Its HEAD shows
+    // which branch is checked out there, which is all it may have read again.
     let started: Vec<_> = ["HEAD", "index"]
         .iter()
         .flat_map(|file| main.naming(&format!(".git/{file}")))
+        .filter(|change| change["refresh"] != "state")
         .collect();
     assert!(
         started.is_empty(),

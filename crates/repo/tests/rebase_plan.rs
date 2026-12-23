@@ -74,6 +74,7 @@ fn ask(session: &mut Session, from: RebaseFrom) -> Result<RebaseRange, String> {
 fn undo_of(session: &mut Session, write: LocalWrite) -> LocalWrite {
     let job = session.write(write);
     assert_eq!(job.state, JobState::Done(Ok(())), "{job:?}");
+    assert!(job.undo().is_some(), "the offer every Job makes: {job:?}");
     match job.undo_rebase() {
         Some(Intent::Write(undo)) => undo,
         other => panic!("no way back, but {other:?}: {job:?}"),

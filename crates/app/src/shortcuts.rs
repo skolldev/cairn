@@ -5,8 +5,9 @@ use gpui::{App, IntoElement, Keystroke, ParentElement, SharedString, Styled, div
 use gpui_component::kbd::Kbd;
 
 use crate::actions::{COMMANDS, Command, Section};
+use crate::diff_view::keys;
+use crate::rebase_view;
 use crate::theme::ActivePalette;
-use crate::{diff_view, rebase_view};
 
 /// `keys` as the platform writes them, such as `Ctrl+Shift+P` or `⇧⌘P`.
 pub fn written(keys: &str, cx: &App) -> Option<SharedString> {
@@ -26,30 +27,64 @@ pub fn keys_of(command: &Command, cx: &App) -> Option<impl IntoElement + use<>> 
     )
 }
 
-/// Every command and its keys, by section.
-pub fn list(cx: &App) -> impl IntoElement + use<> {
-    let palette = cx.palette().clone();
-    type Listed = (&'static str, &'static [&'static str]);
+/// The keys of a list, which each list handles itself: what they do, by where.
+const LISTS: &[(&str, &[Entry])] = &[
+    (
+        "In the sidebar",
+        &[
+            ("Switch to the branch", &["enter"]),
+            ("Rename", &["f2"]),
+            ("Delete", &["delete"]),
+            ("Select several", &["shift-up", "shift-down"]),
+            ("Filter", &["/"]),
+        ],
+    ),
+    ("In the graph", &[("Open the commit's menu", &["enter"])]),
+    (
+        "In a list of changed files",
+        &[
+            ("Stage or unstage", &["enter", "space"]),
+            ("Select several", &["shift-up", "shift-down"]),
+            ("Select all", &["secondary-a"]),
+        ],
+    ),
+];
+
+type Entry = (&'static str, &'static [&'static str]);
+
+/// Every command and its keys, by section: those that work everywhere, and then those of the diff
+/// and the lists.
+fn sections() -> Vec<(&'static str, Vec<Entry>)> {
     let everywhere = Section::ALL.into_iter().map(|section| {
         let commands = COMMANDS.iter().filter(|c| c.section == section);
-        let listed: Vec<Listed> = commands.map(|c| (c.title, c.keys)).collect();
-        (section.title(), listed)
+        let entries = commands.map(|command| (command.title, command.keys));
+        (section.title(), entries.collect::<Vec<_>>())
     });
-    // Those that work only while their view has the keyboard.
-    let diff = diff_view::keys::COMMANDS.iter().map(|c| (c.title, c.keys));
+    let diff = keys::COMMANDS.iter().map(|c| (c.title, c.keys)).collect();
+    let lists = LISTS
+        .iter()
+        .map(|(name, entries)| (*name, entries.to_vec()));
+    let mut sections: Vec<_> = everywhere.collect();
+    sections.push(("In a diff", diff));
     let plan = rebase_view::COMMANDS.iter().map(|c| (c.title, c.keys));
-    let sections = everywhere.chain([
-        ("In an open diff", diff.collect()),
-        ("In an interactive rebase", plan.collect()),
-    ]);
-    let sections = sections.map(|(section, commands)| {
-        let rows = commands
+    sections.push(("In an interactive rebase", plan.collect()));
+    sections.extend(lists);
+    for (_, entries) in &mut sections {
+        entries.retain(|(_, keys)| !keys.is_empty());
+    }
+    sections
+}
+
+/// The same as a page.
+pub fn list(cx: &App) -> impl IntoElement + use<> {
+    let palette = cx.palette().clone();
+    let sections = sections().into_iter().map(|(name, entries)| {
+        let rows = entries
             .into_iter()
-            .filter(|(_, keys)| !keys.is_empty())
             .map(|(title, keys)| {
                 let keys = keys.iter().filter_map(|keys| written(keys, cx));
                 div()
-                    .debug_selector(move || format!("shortcut:{title}"))
+                    .debug_selector(move || format!("shortcut:{name}:{title}"))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -75,7 +110,7 @@ pub fn list(cx: &App) -> impl IntoElement + use<> {
                     .border_b_1()
                     .border_color(palette.border)
                     .text_color(palette.muted)
-                    .child(section),
+                    .child(name),
             )
             .children(rows)
     });
@@ -83,4 +118,64 @@ pub fn list(cx: &App) -> impl IntoElement + use<> {
         .flex()
         .flex_col()
         .children(sections.collect::<Vec<_>>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `keys` in words, as a README has them for a platform that isn't the one it is read on.
+    fn in_words(keys: &str, mac: bool) -> String {
+        let (modifiers, key) = match keys.rsplit_once('-') {
+            Some((modifiers, key)) if !key.is_empty() => (modifiers, key),
+            // The minus key itself.
+            _ => ("", keys),
+        };
+        let names = modifiers.split('-').filter(|part| !part.is_empty());
+        let names = names.map(|modifier| match modifier {
+            "secondary" if mac => "Cmd".to_owned(),
+            "secondary" => "Ctrl".to_owned(),
+            "alt" if mac => "Option".to_owned(),
+            other => capital(other),
+        });
+        let key = match key {
+            "pagedown" => "Page Down".to_owned(),
+            "pageup" => "Page Up".to_owned(),
+            "escape" => "Esc".to_owned(),
+            other => capital(other),
+        };
+        names.chain([key]).collect::<Vec<_>>().join("+")
+    }
+
+    fn capital(word: &str) -> String {
+        let mut letters = word.chars();
+        letters
+            .next()
+            .map(|first| first.to_uppercase().chain(letters).collect())
+            .unwrap_or_default()
+    }
+
+    fn table() -> String {
+        let mut table = "| | Windows and Linux | macOS |\n| --- | --- | --- |\n".to_owned();
+        for (name, entries) in sections() {
+            table += &format!("| **{name}** | | |\n");
+            for (title, keys) in entries {
+                let all = |mac| {
+                    let keys = keys.iter().map(|keys| format!("`{}`", in_words(keys, mac)));
+                    keys.collect::<Vec<_>>().join(" ")
+                };
+                table += &format!("| {title} | {} | {} |\n", all(false), all(true));
+            }
+        }
+        table
+    }
+
+    /// Seen red: with no table in the README yet. When this fails after a key changed, paste the
+    /// table it prints.
+    #[test]
+    fn the_readme_lists_the_shortcuts_there_are() {
+        let readme = include_str!("../../../README.md").replace("\r\n", "\n");
+        let table = table();
+        assert!(readme.contains(&table), "README.md should have:\n\n{table}");
+    }
 }

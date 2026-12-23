@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cairn_repo::{GraphOptions, Intent, JobKind, RefName, RepoService, repository_around};
+use cairn_repo::{
+    Generation, GraphOptions, Intent, JobKind, RefName, RepoService, repository_around,
+};
 use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement,
     Render, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
@@ -86,6 +88,8 @@ pub struct Workspace {
     /// The path the newest Open named. Until there is one, the tab shows the welcome page.
     path: Option<PathBuf>,
     open_failure: Option<OpenFailure>,
+    /// The reading of the refs that `open_failure` is about. A later one that went well ends it.
+    looked_at: Option<Generation>,
     /// The local branches the sidebar shows, and those last asked to be counted.
     visible: Vec<RefName>,
     counted: Vec<RefName>,
@@ -222,9 +226,10 @@ impl Workspace {
             // Coming back to the window is when the user looks again, often after fixing in a
             // terminal what a read failed on (ADR 0009). The service ignores it with nothing
             // open.
-            cx.observe_window_activation(window, |workspace, window, _| {
+            cx.observe_window_activation(window, |workspace, window, cx| {
                 if window.is_window_active() {
                     workspace.service.send(Intent::Recheck);
+                    workspace.look_for_folder(cx);
                 }
             }),
         ];
@@ -284,6 +289,7 @@ impl Workspace {
             log,
             path,
             open_failure: None,
+            looked_at: None,
             visible: Vec::new(),
             counted: Vec::new(),
             graph_shown,
@@ -393,7 +399,15 @@ impl Workspace {
     /// An Open failed: finds out what is there, to say so in better words than git's, and to
     /// open the repository a subfolder is in.
     fn look_at_failure(&mut self, cx: &mut Context<Self>) {
-        if self.open_failure.is_some() || self.repo.read(cx).open_error().is_none() {
+        let repo = self.repo.read(cx);
+        if repo.refs().is_some() && repo.refs_generation() != self.looked_at {
+            self.open_failure = None;
+        }
+        if repo.is_lost() {
+            self.look_whether_it_is_gone(cx);
+            return;
+        }
+        if self.open_failure.is_some() || repo.open_error().is_none() {
             return;
         }
         let Some(path) = self.path.clone() else {
@@ -430,12 +444,79 @@ impl Workspace {
         .detach();
     }
 
+    /// Looks whether the repository's folder is still there, since a folder that was moved or
+    /// renamed tells no watcher. One that has come back is opened again.
+    fn look_for_folder(&mut self, cx: &mut Context<Self>) {
+        let missing = self.open_failure == Some(OpenFailure::Missing);
+        let Some(path) = self.path.clone().filter(|_| missing || self.has_repo()) else {
+            return;
+        };
+        let asked = path.clone();
+        let there = cx
+            .background_executor()
+            .spawn(async move { !matches!(path.try_exists(), Ok(false)) });
+        cx.spawn(async move |this, cx| {
+            let there = there.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.path.as_ref() != Some(&asked) {
+                } else if there && this.open_failure == Some(OpenFailure::Missing) {
+                    this.open(asked, cx);
+                } else if !there && this.has_repo() {
+                    this.open_failure = Some(OpenFailure::Missing);
+                    this.looked_at = this.repo.read(cx).refs_generation();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The open repository can't be read any more: says so in place of the panels when its folder
+    /// was deleted, rather than leave its history there to click on. A Recheck that reads it
+    /// again brings them back.
+    fn look_whether_it_is_gone(&mut self, cx: &mut Context<Self>) {
+        let (Some(path), generation) = (self.path.clone(), self.repo.read(cx).refs_generation())
+        else {
+            return;
+        };
+        if self.looked_at == generation {
+            return;
+        }
+        self.looked_at = generation;
+        let asked = path.clone();
+        let found = cx.background_executor().spawn(async move {
+            if matches!(path.try_exists(), Ok(false)) {
+                Some(OpenFailure::Missing)
+            } else if !path.join(".git").exists() && repository_around(&path).is_none() {
+                Some(OpenFailure::NoRepository)
+            } else {
+                None
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.path.as_ref() == Some(&asked) && this.repo.read(cx).is_lost() {
+                    this.open_failure = found;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn job_ended(
         &mut self,
         job: &cairn_repo::JobSnapshot,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if job.stopped_in_conflicts() {
+            // The files to resolve are what the user needs next.
+            self.selection.update(cx, |selection, cx| {
+                selection.select(Selected::WorkingTree, cx);
+            });
+        }
         if job.state != cairn_repo::JobState::Done(Ok(())) {
             return;
         }

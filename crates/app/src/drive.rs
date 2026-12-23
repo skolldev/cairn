@@ -8,8 +8,8 @@
 //! in each frame, and prints what the frames cost to build and paint: see `frame_overlay`.
 
 use gpui::{
-    AnyWindowHandle, App, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, point, px, size,
+    AnyWindowHandle, App, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, point, px, size,
 };
 
 pub fn enabled() -> bool {
@@ -70,7 +70,9 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
         // It wants a `&'static str`, and a script presses few keys.
         "key" => match Keystroke::parse(Box::leak(rest.to_owned().into_boxed_str())) {
             Ok(keystroke) => {
-                window.dispatch_keystroke(keystroke, cx);
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                // A focused button is pressed when its key is let go.
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
             }
             Err(e) => eprintln!("drive: {e}"),
         },

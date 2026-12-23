@@ -24,6 +24,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::spinner::Spinner;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Selectable, Sizable};
 
 use crate::actions::ToggleGitLog;
@@ -55,6 +56,10 @@ pub enum Banner {
         title: String,
     },
     Stopped {
+        title: String,
+    },
+    /// Git stopped for the user to resolve conflicts.
+    Conflicts {
         title: String,
     },
     /// Git's stderr, exactly as the Job reported it.
@@ -269,6 +274,15 @@ impl JobsView {
         true
     }
 
+    /// Leaves out the panel of this failure, because the user hears of it in another way. The
+    /// status bar still opens it.
+    pub fn told_elsewhere(&mut self, id: JobId, cx: &mut Context<Self>) {
+        if self.failure == Some(id) {
+            self.failure = None;
+            cx.notify();
+        }
+    }
+
     fn show_notice(&mut self, id: JobId, cx: &mut Context<Self>) {
         self.notice = Some(id);
         let timer = cx.background_executor().timer(NOTICE_SHOWN);
@@ -347,6 +361,7 @@ impl JobsView {
             },
             JobState::Done(Ok(())) => Banner::Done { title },
             JobState::Stopped => Banner::Stopped { title },
+            JobState::Done(Err(_)) if job.stopped_in_conflicts() => Banner::Conflicts { title },
             JobState::Done(Err(error)) => Banner::Failed {
                 title,
                 error: error.clone(),
@@ -393,7 +408,7 @@ fn settles(done: &JobSnapshot, failed: &JobSnapshot) -> bool {
             true
         }
         (JobKind::Write(done), JobKind::Write(failed)) => {
-            discriminant(done) == discriminant(failed)
+            discriminant(done.plain()) == discriminant(failed.plain())
         }
         (
             JobKind::Switch { .. } | JobKind::SwitchToRemote { .. },
@@ -414,6 +429,7 @@ fn title(kind: &JobKind) -> String {
         JobKind::PullFetch => "git pull".to_owned(),
         JobKind::Clone { url, .. } => format!("git clone {}", without_login(url)),
         JobKind::AddToken { url } => format!("git ls-remote {}", without_login(url)),
+        JobKind::UpdateSubmodules { .. } => "git submodule update --init".to_owned(),
         JobKind::Init { path } => format!("git init {}", path.display()),
         JobKind::Write(write) => write_title(write),
     }
@@ -437,6 +453,14 @@ fn write_title(write: &LocalWrite) -> String {
         LocalWrite::Stage(_) | LocalWrite::StageAll | LocalWrite::MarkResolved(_) => "add",
         LocalWrite::Unstage(_) | LocalWrite::UnstageAll | LocalWrite::Discard(_) => "restore",
         LocalWrite::RestoreDiscarded(_) => return "Undo discard".to_owned(),
+        LocalWrite::Ignore { .. } => return "Ignore".to_owned(),
+        LocalWrite::SyncSubmodules { .. } => "submodule sync",
+        LocalWrite::AddWorktree { .. } => "worktree add",
+        LocalWrite::RemoveWorktree { .. } => "worktree remove",
+        LocalWrite::LockWorktree { .. } => "worktree lock",
+        LocalWrite::UnlockWorktree(_) => "worktree unlock",
+        LocalWrite::PruneWorktrees => "worktree prune",
+        LocalWrite::Undo(step) => return step.what(),
         LocalWrite::ApplyPart { .. } => "apply",
         LocalWrite::Commit(_) => "commit",
         LocalWrite::SwitchDetached(id) => return format!("git switch --detach {}", id.short(10)),
@@ -476,8 +500,25 @@ fn write_title(write: &LocalWrite) -> String {
         LocalWrite::SetRemoteUrl { name, .. } => return format!("git remote set-url {name}"),
         LocalWrite::RemoveRemote(name) => return format!("git remote remove {name}"),
         LocalWrite::WriteCommitGraph => "commit-graph write",
+        LocalWrite::SetIdentity { .. } => "config user.name and user.email",
+        LocalWrite::Autostash(inner) => {
+            return match write_title(inner).split_once(' ') {
+                Some((git, command)) => format!("{git} {command} --autostash"),
+                None => write_title(inner),
+            };
+        }
     };
     format!("git {command}")
+}
+
+/// `output` as a terminal would leave it: a line that git rewrote with carriage returns, as it
+/// does to show progress, is only what it said last.
+fn readable(output: &str) -> String {
+    let lines = output.trim_end().split('\n').map(|line| {
+        let line = line.trim_end_matches('\r');
+        line.rsplit('\r').next().unwrap_or(line)
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 impl Render for JobsView {
@@ -568,6 +609,7 @@ impl JobsView {
         } else {
             ("Waiting for the Job before it", "Running")
         };
+        let conflicts = matches!(banner, Banner::Conflicts { .. });
         match banner {
             Banner::Queued { title } => row
                 .child(icon(IconName::Clock, palette.muted))
@@ -597,17 +639,24 @@ impl JobsView {
                 .child(named(title))
                 .child(line("job:stopped", "Stopped".into()))
                 .into_any_element(),
-            Banner::Failed { title, .. } => {
+            Banner::Conflicts { title } | Banner::Failed { title, .. } => {
+                let (name, color, said) = if conflicts {
+                    let said = "Stopped, because files are in conflict";
+                    (IconName::TriangleAlert, palette.warning, said)
+                } else {
+                    (IconName::CircleAlert, palette.danger, "Failed")
+                };
                 let id = self.newest().map(|seen| seen.job.id);
                 row.id("job-failed-line")
                     .cursor_pointer()
+                    .tooltip(|window, cx| Tooltip::new("Show what git said").build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.failure = id;
                         cx.notify();
                     }))
-                    .child(icon(IconName::CircleAlert, palette.danger))
+                    .child(icon(name, color))
                     .child(named(title))
-                    .child(line("job:failed-line", "Failed".into()).text_color(palette.danger))
+                    .child(line("job:failed-line", said.into()).text_color(color))
                     .into_any_element()
             }
         }

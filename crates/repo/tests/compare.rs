@@ -151,6 +151,7 @@ fn a_branch_is_compared_with_the_commit_it_left() {
         from: None,
         context: 3,
         ignore_whitespace: false,
+        unlimited: false,
     })));
     let mut seen = Seen::default();
     seen.until(&harness, |seen| {

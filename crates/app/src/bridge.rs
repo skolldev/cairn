@@ -190,7 +190,8 @@ impl Bridge {
                     self.views
                         .quit
                         .update(cx, |view, cx| view.record_job(tab, job.clone(), cx));
-                    self.views
+                    let mut told = self
+                        .views
                         .status
                         .update(cx, |view, cx| view.record_job(&job, cx));
                     self.views
@@ -202,7 +203,12 @@ impl Bridge {
                     self.views
                         .rebase
                         .update(cx, |view, cx| view.record_job(&job, cx));
-                    self.views.operations.job_changed(&job, window, cx);
+                    told |= self.views.operations.job_changed(&job, window, cx);
+                    if told {
+                        self.views
+                            .jobs
+                            .update(cx, |view, cx| view.told_elsewhere(job.id, cx));
+                    }
                 }
                 Snapshot::Counts(counts) => {
                     if not_older(&mut self.counts_shown, counts.generation) {
@@ -283,6 +289,7 @@ impl Bridge {
                         cx.notify();
                     });
                 }
+                Snapshot::UntrackedIn(_) | Snapshot::HeadMoves(_) | Snapshot::Submodules(_) => {}
                 Snapshot::Search(search) => {
                     if not_older(&mut self.search_shown, search.generation) {
                         self.views

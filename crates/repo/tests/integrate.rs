@@ -760,6 +760,75 @@ fn a_rebasing_pull_ends_as_git_pull_does() {
     }
 }
 
+/// Two branches that each changed another file, with `file.txt` changed and not committed.
+fn dirty() -> Sandbox {
+    let sandbox = Sandbox::new();
+    sandbox.git(&["switch", "--quiet", "-c", "topic"]);
+    sandbox.commit("file.txt", "topic\n", "topic");
+    sandbox.git(&["switch", "--quiet", "main"]);
+    sandbox.commit("other.txt", "main\n", "main");
+    sandbox.write("other.txt", "mine\n");
+    sandbox
+}
+
+/// The Intent a failed Job offers for local changes, as the write it sends.
+fn autostash(job: &cairn_repo::JobSnapshot) -> LocalWrite {
+    match job.autostash() {
+        Some(cairn_repo::Intent::Write(write)) => write,
+        other => panic!("{job:?} offers {other:?}"),
+    }
+}
+
+// The refusals `autostash` knows, as the installed git writes them. Seen red: with `DIRTY` empty
+// no Job offers it.
+#[test]
+fn a_rebase_and_a_merge_refused_for_local_changes_go_through_with_them_stashed() {
+    let sandbox = dirty();
+    let mut session = Session::open(&sandbox.repo);
+    let refused = session.write(rebase("topic"));
+    session.succeeds(autostash(&refused));
+    assert_eq!(sandbox.subjects(), ["main", "topic", "one"]);
+    assert_eq!(sandbox.read("other.txt"), "mine\n");
+
+    let sandbox = dirty();
+    sandbox.git(&["add", "other.txt"]);
+    let mut session = Session::open(&sandbox.repo);
+    let refused = session.write(rebase("topic"));
+    session.succeeds(autostash(&refused));
+    assert_eq!(sandbox.read("other.txt"), "mine\n");
+
+    let sandbox = dirty();
+    sandbox.write("file.txt", "mine\n");
+    let mut session = Session::open(&sandbox.repo);
+    let refused = session.write(merge("topic", MergeMode::Default));
+    // `file.txt` can't come back over what was merged, so git keeps it in the stash, and calls
+    // that a success. Seen red: without `STILL_STASHED` the Job does too.
+    let error = session.fails(autostash(&refused));
+    assert!(error.contains("safe in the stash"), "{error}");
+    assert_eq!(sandbox.git(&["stash", "list"]).lines().count(), 1);
+    assert_eq!(sandbox.git(&["show", "HEAD:file.txt"]), "topic");
+}
+
+#[test]
+fn nothing_is_offered_to_stash_where_that_is_not_what_stopped_it() {
+    let sandbox = Sandbox::diverged();
+    let mut session = Session::open(&sandbox.repo);
+    let conflicts = session.write(merge("topic", MergeMode::Default));
+    assert!(conflicts.stopped_in_conflicts());
+    assert!(conflicts.autostash().is_none());
+    session.succeeds(LocalWrite::Abort);
+
+    // An untracked file in the way, which a stash would leave where it is.
+    sandbox.git(&["switch", "--quiet", "-c", "adds"]);
+    sandbox.commit("new.txt", "theirs\n", "adds");
+    sandbox.git(&["switch", "--quiet", "main"]);
+    sandbox.write("new.txt", "mine\n");
+    let refused = session.write(merge("adds", MergeMode::Default));
+    assert!(matches!(&refused.state, cairn_repo::JobState::Done(Err(_))));
+    assert!(!refused.stopped_in_conflicts());
+    assert!(refused.autostash().is_none());
+}
+
 #[test]
 fn a_branch_with_no_upstream_has_nothing_to_integrate() {
     let sandbox = Sandbox::new();

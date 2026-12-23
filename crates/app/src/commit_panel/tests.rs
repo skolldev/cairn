@@ -311,6 +311,46 @@ fn the_shortcut_commits_and_clears_the_message(cx: &mut TestAppContext) {
     app.until_shown("count:Staged:0");
 }
 
+/// Opens the menu of a file, by its row.
+fn open_menu(app: &mut App, row: &str) {
+    let position = app.bounds(row).unwrap().center();
+    app.cx.simulate_event(gpui::MouseDownEvent {
+        position,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Right,
+        click_count: 1,
+        first_mouse: false,
+    });
+    app.cx.run_until_parked();
+    app.draw();
+    app.draw();
+}
+
+#[gpui::test]
+fn the_shortcuts_work_after_a_dialog_that_a_menu_opened(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt"]);
+    let mut app = opened(cx, &f.repo);
+    app.until_shown("status:M:a.txt");
+    let asking = |app: &mut App| app.cx.update(gpui_component::WindowExt::has_active_dialog);
+    open_menu(&mut app, "status:M:a.txt");
+    // Stage, Stash, Discard….
+    app.keys("down down down enter");
+    app.draw();
+    assert!(asking(&mut app), "the menu opened no dialog");
+    app.click("dialog:cancel");
+    app.until("it has closed", |app| {
+        app.draw();
+        !asking(app)
+    });
+    // Seen red: the focus went back to the menu, which was gone, and no key reached anything.
+    app.keys(if cfg!(target_os = "macos") {
+        "cmd-shift-s"
+    } else {
+        "ctrl-shift-s"
+    });
+    assert!(asking(&mut app), "the shortcut did nothing");
+}
+
 const COMMIT: &str = if cfg!(target_os = "macos") {
     "cmd-enter"
 } else {
@@ -328,6 +368,9 @@ fn a_hook_that_refuses_leaves_the_message_and_shows_its_words(cx: &mut TestAppCo
 
     app.type_message("Say two");
     app.keys(COMMIT);
+    // The box says it, so no panel says it again.
+    app.until_shown("commit:failure");
+    assert!(!app.shown("job:failed"));
     app.until_shown("commit:failure");
     assert_eq!(app.message(), "Say two");
     assert_eq!(staged(&f.repo), ["a.txt"]);
@@ -629,4 +672,33 @@ fn a_resolved_merge_commits_with_gits_message(cx: &mut TestAppContext) {
             .count(),
         2
     );
+}
+
+#[gpui::test]
+fn without_an_identity_the_box_asks_for_one_and_then_commits(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt"]);
+    git(&f.repo, &["add", "a.txt"]);
+    git(&f.repo, &["config", "--unset", "user.name"]);
+    git(&f.repo, &["config", "--unset", "user.email"]);
+    git(&f.repo, &["config", "user.useConfigOnly", "true"]);
+    let mut app = opened(cx, &f.repo);
+    app.until_shown("count:Staged:1");
+    app.type_message("Say two");
+    app.keys(COMMIT);
+    app.until_shown("commit:set-identity");
+
+    app.click("commit:set-identity");
+    app.draw();
+    app.cx.simulate_input("Ada Lovelace");
+    app.keys("tab");
+    app.cx.simulate_input("ada@example.com");
+    // Only in this repository: the other tests share the home folder.
+    app.click("dialog:toggle:everywhere");
+    app.click("dialog:submit");
+    app.until_gone("commit:failure");
+    app.click("commit:message");
+    app.keys(COMMIT);
+    app.until("the commit is made", |_| head_message(&f.repo) == "Say two");
+    let author = git(&f.repo, &["log", "-1", "--format=%an <%ae>"]);
+    assert_eq!(author.trim(), "Ada Lovelace <ada@example.com>");
 }
