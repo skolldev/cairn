@@ -8,7 +8,7 @@ mod body;
 mod document;
 mod geometry;
 mod header;
-mod keys;
+pub mod keys;
 mod staging;
 mod states;
 #[cfg(test)]
@@ -27,6 +27,7 @@ use gpui::{
     MouseMoveEvent, ParentElement, Pixels, Point, Render, SharedString, Styled, Subscription, Task,
     Window, div, prelude::*, px,
 };
+use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::scroll::Scrollbar;
 
 use crate::operations::Operations;
@@ -37,7 +38,6 @@ use crate::theme::{ActivePalette, Palette};
 use body::{Chars, DiffRowsElement, Drawn, Spot};
 use document::{At, Document, Options, Side};
 use geometry::{Geometry, Metrics, Numbers, Scroll};
-pub use keys::{COMMANDS, Command, bind as bind_keys};
 use staging::Applying;
 
 /// Lines of context a file opens with, git's own default.
@@ -336,7 +336,7 @@ impl DiffView {
             return;
         };
         let (own, combined) = match &diff.body {
-            DiffBody::Text(_) => (diff.clone(), false),
+            DiffBody::Text(_) if !states::is_submodule(&diff) => (diff.clone(), false),
             DiffBody::Combined { text } if !text.is_empty() => {
                 (Arc::new(document::from_combined(&diff, text)), true)
             }
@@ -551,6 +551,33 @@ impl DiffView {
         }
     }
 
+    /// Brings the current line along when the user scrolls away from it, so that a key never acts
+    /// on something out of sight.
+    fn keep_cursor_in_view(&mut self) {
+        let (Some(cursor), Some(document)) = (self.cursor, self.document()) else {
+            return;
+        };
+        if self.goal.is_some() || !self.geometry.is_ready() || cursor >= document.rows.len() {
+            return;
+        }
+        let (y, height) = (self.scroll.y(), self.scroll.height());
+        let (top, bottom) = (self.geometry.top(cursor), self.geometry.top(cursor + 1));
+        let rows = self.geometry.visible(y, height);
+        let has_line = |row: &usize| document.rows[*row].lines().next().is_some();
+        let found = if bottom <= y {
+            rows.clone()
+                .find(|row| has_line(row) && self.geometry.top(*row) >= y)
+        } else if top >= y + height {
+            let whole = |row: &usize| self.geometry.top(*row + 1) <= y + height;
+            rows.clone().rev().find(|row| has_line(row) && whole(row))
+        } else {
+            return;
+        };
+        self.cursor = found
+            .or_else(|| rows.clone().find(has_line))
+            .or(self.cursor);
+    }
+
     // What the keyboard does.
 
     /// Moves the current line to the next row there is one on, `by` rows away.
@@ -709,10 +736,7 @@ impl DiffView {
     // The pointer.
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus.contains_focused(window, cx) {
-            self.came_from = window.focused(cx);
-            window.focus(&self.focus, cx);
-        }
+        self.take_focus(window, cx);
         let Some(hit) = self.hit(event.position, window, cx) else {
             return;
         };
@@ -750,6 +774,37 @@ impl DiffView {
             self.drag = Some(Drag::Text);
         }
         cx.notify();
+    }
+
+    /// A right click is about what is selected, or else about the line it is on.
+    fn right_down(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_focus(window, cx);
+        let Some(row) = self.hit(position, window, cx).map(|hit| hit.row) else {
+            return;
+        };
+        let Some(document) = self.document() else {
+            return;
+        };
+        let own: Vec<At> = document.rows[row].lines().collect();
+        let picked = self.picked.as_ref();
+        let picked = picked.is_some_and(|picked| own.iter().any(|at| picked.lines.contains(at)));
+        let marked = self
+            .chars
+            .as_ref()
+            .is_some_and(|chars| chars.on(row).is_some());
+        if !picked && !marked && !own.is_empty() {
+            self.picked = None;
+            self.chars = None;
+            self.cursor = Some(row);
+        }
+        cx.notify();
+    }
+
+    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.contains_focused(window, cx) {
+            self.came_from = window.focused(cx);
+            window.focus(&self.focus, cx);
+        }
     }
 
     fn mouse_moved(
@@ -964,6 +1019,7 @@ impl Focusable for DiffView {
 
 impl Render for DiffView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_cursor_in_view();
         let palette = cx.palette().clone();
         let header = self.header(cx).into_any_element();
         let conflict = self.conflict(cx);
@@ -975,6 +1031,10 @@ impl Render for DiffView {
                 .child(DiffRowsElement::new(cx.entity()))
                 .child(Scrollbar::vertical(&self.scroll).id("diff-scroll"))
                 .child(Scrollbar::horizontal(&self.scroll).id("diff-scroll-x"))
+                .context_menu({
+                    let view = cx.entity();
+                    move |menu, _, cx| view.read(cx).menu(menu)
+                })
                 .into_any_element(),
         };
         macro_rules! on {

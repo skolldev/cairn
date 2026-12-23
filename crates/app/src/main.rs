@@ -53,7 +53,7 @@ fn init(cx: &mut App) {
     settings::init(cx);
     theme::apply(true, cx);
     actions::bind_keys(cx);
-    diff_view::bind_keys(cx);
+    diff_view::keys::bind(cx);
 }
 
 fn init_tracing() {

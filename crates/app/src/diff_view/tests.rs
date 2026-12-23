@@ -161,19 +161,26 @@ fn dragging_over_line_numbers_stages_just_those_lines(cx: &mut TestAppContext) {
 #[gpui::test]
 fn s_stages_the_hunk_and_goes_on_to_the_next_until_nothing_is_left(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let repo = changed(dir.path());
+    let repo = long(dir.path());
     let mut app = open(cx, Some(&repo));
     app.open_diff(DiffSource::Unstaged, "file.txt");
-    let first = app.gutter(1);
-    app.click_at(first, Modifiers::default());
+    let row = app.gutter(1);
+    app.click_at(row, Modifiers::default());
+    // By the second hunk's own button, with the current line still in the first.
+    app.click("stage-hunk:1");
+    app.until_diff("the second hunk is staged", |view| {
+        view.document()
+            .is_some_and(|document| document.parts.len() == 2)
+    });
+    // Seen red with what was applied ignored in `show`: the current line stayed in the first.
+    let third = app.row("line 850");
+    assert_eq!(app.view(|view| view.cursor), Some(third));
     app.press("s");
-    app.until_diff("the first hunk is staged", |view| {
+    app.until_diff("the third hunk is staged", |view| {
         view.document()
             .is_some_and(|document| document.parts.len() == 1)
     });
-    // The current line is the next change, though nothing moved it.
-    let next = app.row("line 30");
-    assert_eq!(app.view(|view| view.cursor), Some(next - 1 + 1));
+    // None after it, so back to the one that is left.
     app.press("s");
     app.until_diff("nothing is left", |view| {
         view.shown
@@ -195,6 +202,7 @@ fn lines_come_back_out_of_the_index(cx: &mut TestAppContext) {
     let (removed, added) = (app.gutter(row - 1), app.gutter(row));
     app.click_at(removed, Modifiers::default());
     app.click_at(added, Modifiers::shift());
+    // Seen red with Shift ignored.
     assert_eq!(app.picked(), 2, "Shift reaches from the first press");
     app.press("u");
     app.until_diff("the lines are unstaged", |view| {
@@ -247,6 +255,7 @@ fn an_answer_to_another_question_is_ignored(cx: &mut TestAppContext) {
         workspace.diff.update(cx, |view, cx| {
             let mut current = answer.clone();
             view.answered(&Ok(answer), cx);
+            // Seen red with every answer taken.
             assert!(view.is_current(), "still the file that is open");
             // The control: the same content is taken when it answers what is open.
             current.request = view.open.clone().unwrap();
@@ -279,6 +288,7 @@ fn colours_that_arrive_later_leave_the_chosen_lines_alone(cx: &mut TestAppContex
             view.answered(&Ok(DiffAnswer { request, diff }), cx);
         });
     });
+    // Seen red with `same_lines` never true.
     assert_eq!(app.picked(), 1);
     assert_eq!(app.view(|view| view.cursor), Some(row));
 }
@@ -298,6 +308,7 @@ fn a_hidden_change_of_whitespace_cannot_be_staged_by_line(cx: &mut TestAppContex
             .is_some_and(|shown| shown.request.ignore_whitespace)
     });
     app.press("s");
+    // Seen red with `staging` not asking whether whitespace is ignored.
     assert!(app.view(|view| view.applying.is_none()));
     assert!(app.jobs_seen().is_empty());
     // And back: the same key stages again.
@@ -326,6 +337,7 @@ fn side_by_side_stages_a_changed_line_with_the_one_it_replaces(cx: &mut TestAppC
     let row = app.row("thirty");
     let at = app.gutter(row);
     app.click_at(at, Modifiers::default());
+    // Seen red with a press taking the lines of one side.
     assert_eq!(app.picked(), 2);
     app.click_at(at, Modifiers::alt());
     assert_eq!(app.picked(), 1, "Alt takes one side only");
@@ -407,6 +419,7 @@ fn showing_what_is_hidden_between_hunks_leaves_the_other_gaps_closed(cx: &mut Te
         view.document()
             .is_some_and(|document| document.parts.len() == 1)
     });
+    // Seen red with every line git prints shown.
     assert_eq!(app.view(gaps), [Some(1)], "line 1 is still hidden");
     // A hunk is what is under one heading, and the patch for it is still exact.
     let row = app.gutter(1);
@@ -417,6 +430,31 @@ fn showing_what_is_hidden_between_hunks_leaves_the_other_gaps_closed(cx: &mut Te
             .as_ref()
             .is_some_and(|shown| shown.diff.is_none())
     });
+}
+
+#[gpui::test]
+fn the_current_line_comes_along_when_the_wheel_scrolls_it_away(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = long(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.cx.simulate_resize(size(px(1200.), px(320.)));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let row = app.gutter(1);
+    app.click_at(row, Modifiers::default());
+    app.cx.simulate_event(gpui::ScrollEvent {
+        position: row,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-450.))),
+        ..Default::default()
+    });
+    app.draw();
+    // What is now in view is the last hunk, and that is the one a key acts on.
+    app.press("s");
+    app.until_diff("a hunk is staged", |view| {
+        view.document()
+            .is_some_and(|document| document.parts.len() == 2)
+    });
+    let staged = git(&repo, &["diff", "--cached"]);
+    assert!(staged.contains("+new 850"), "{staged}");
 }
 
 #[gpui::test]
@@ -458,6 +496,7 @@ fn copying_takes_the_text_without_the_marks(cx: &mut TestAppContext) {
     app.cx
         .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     app.draw();
+    // Seen red with the drawn offsets used on the line itself, whose tab is one byte.
     assert_eq!(copied(&mut app), "three\nfo");
 }
 
@@ -472,6 +511,7 @@ fn escape_gives_up_the_chosen_lines_before_the_file(cx: &mut TestAppContext) {
     app.click_at(at, Modifiers::default());
     app.press("escape");
     assert_eq!(app.picked(), 0);
+    // Seen red with Escape always closing.
     assert!(app.shown("diff"));
     app.press("escape");
     assert!(!app.shown("diff"));
@@ -504,6 +544,7 @@ fn a_change_from_outside_keeps_the_place_in_the_file(cx: &mut TestAppContext) {
             .is_some_and(|document| document.parts.len() == 2)
     });
     let (after, now) = place(&mut app);
+    // Seen red with the new diff shown from its top.
     assert_eq!(after, before);
     assert!(now < scrolled, "the control: it had to scroll for that");
 }

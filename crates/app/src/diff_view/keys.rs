@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
 
-use crate::actions::{ToggleDiffLayout, ToggleWhitespace};
+use crate::actions::{CloseFile, ToggleDiffLayout, ToggleWhitespace};
 
 actions!(
     file_diff,
@@ -83,10 +83,19 @@ pub const COMMANDS: &[Command] = &[
     command!(MoreContext, "More context", ["=", "+"]),
     command!(LessContext, "Less context", ["-"]),
     command!(ToggleDiffLayout, "Side by side", ["v"]),
-    command!(ToggleWhitespace, "Ignore whitespace", ["w"]),
-    command!(ToggleWrap, "Wrap lines", ["z", "alt-z"]),
+    command!(ToggleWhitespace, "Ignore whitespace changes", ["w"]),
+    command!(ToggleWrap, "Wrap long lines", ["z", "alt-z"]),
     command!(OpenInEditor, "Open in editor", ["e"]),
+    command!(CloseFile, "Close", []),
 ];
+
+/// What a command is called.
+pub fn title(action: &dyn Action) -> &'static str {
+    let command = COMMANDS
+        .iter()
+        .find(|command| (command.action)().partial_eq(action));
+    command.map_or("", |command| command.title)
+}
 
 /// Binds the keys, for the diff alone.
 pub fn bind(cx: &mut App) {

@@ -6,32 +6,28 @@ use gpui::{
     SharedString, Styled, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::menu::PopupMenu;
 use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit_assets::IconName;
 
 use super::document::{Gap, STEP};
 use super::geometry::HEADING;
 use super::keys::{self, CONTEXT};
-use super::staging::{Act, Target, count};
+use super::staging::{Act, Staging, Target, count};
 use super::{CONTEXTS, DiffView, WHOLE_FILE};
 use crate::actions::{CloseFile, ToggleDiffLayout, ToggleWhitespace};
 use crate::settings::DiffLayout;
 use crate::theme::{ActivePalette, Palette};
 
 /// A quiet button with an icon alone, named by its tooltip.
-fn tool(
-    id: &'static str,
-    icon: IconName,
-    tooltip: impl Into<SharedString>,
-    action: &dyn Action,
-) -> Button {
+fn tool(id: &'static str, icon: IconName, action: &dyn Action) -> Button {
     Button::new(id)
         .debug_selector(move || id.to_owned())
         .ghost()
         .small()
         .icon(icon)
         .tab_stop(false)
-        .tooltip_with_action(tooltip, action, Some(CONTEXT))
+        .tooltip_with_action(keys::title(action), action, Some(CONTEXT))
 }
 
 impl DiffView {
@@ -173,14 +169,9 @@ impl DiffView {
             .items_center()
             .gap(px(1.))
             .child(
-                tool(
-                    "diff-previous",
-                    IconName::ChevronUp,
-                    "Previous change",
-                    &keys::PreviousChange,
-                )
-                .disabled(!has_rows || current.is_none_or(|current| current == 0))
-                .on_click(cx.listener(|view, _, _, cx| view.go_to_change(false, cx))),
+                tool("diff-previous", IconName::ChevronUp, &keys::PreviousChange)
+                    .disabled(!has_rows || current.is_none_or(|current| current == 0))
+                    .on_click(cx.listener(|view, _, _, cx| view.go_to_change(false, cx))),
             )
             .child(
                 div()
@@ -192,83 +183,44 @@ impl DiffView {
                     .when(has_rows && changes > 0, |this| this.child(place.clone())),
             )
             .child(
-                tool(
-                    "diff-next",
-                    IconName::ChevronDown,
-                    "Next change",
-                    &keys::NextChange,
-                )
-                .disabled(!has_rows || current.is_some_and(|current| current + 1 >= changes))
-                .on_click(cx.listener(|view, _, _, cx| view.go_to_change(true, cx))),
+                tool("diff-next", IconName::ChevronDown, &keys::NextChange)
+                    .disabled(!has_rows || current.is_some_and(|current| current + 1 >= changes))
+                    .on_click(cx.listener(|view, _, _, cx| view.go_to_change(true, cx))),
             )
             .child(gap())
             .child(
-                tool(
-                    "diff-less",
-                    IconName::FoldVertical,
-                    "Less context",
-                    &keys::LessContext,
-                )
-                .disabled(!plain || self.context <= CONTEXTS[0])
-                .on_click(cx.listener(|view, _, _, cx| view.change_context(false, cx))),
+                tool("diff-less", IconName::FoldVertical, &keys::LessContext)
+                    .disabled(!plain || self.context <= CONTEXTS[0])
+                    .on_click(cx.listener(|view, _, _, cx| view.change_context(false, cx))),
             )
             .child(
-                tool(
-                    "diff-more",
-                    IconName::UnfoldVertical,
-                    "More context",
-                    &keys::MoreContext,
-                )
-                .disabled(!plain || whole)
-                .on_click(cx.listener(|view, _, _, cx| view.change_context(true, cx))),
+                tool("diff-more", IconName::UnfoldVertical, &keys::MoreContext)
+                    .disabled(!plain || whole)
+                    .on_click(cx.listener(|view, _, _, cx| view.change_context(true, cx))),
             )
             .child(gap())
             .child(
-                tool(
-                    "diff-split",
-                    IconName::Columns2,
-                    "Side by side",
-                    &ToggleDiffLayout,
-                )
-                .selected(split)
-                .on_click(cx.listener(|view, _, _, cx| view.toggle_layout(cx))),
+                tool("diff-split", IconName::Columns2, &ToggleDiffLayout)
+                    .selected(split)
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_layout(cx))),
             )
             .child(
-                tool(
-                    "diff-whitespace",
-                    IconName::Pilcrow,
-                    if settings.ignore_whitespace {
-                        "Show whitespace changes"
-                    } else {
-                        "Ignore whitespace changes"
-                    },
-                    &ToggleWhitespace,
-                )
-                .selected(settings.ignore_whitespace)
-                .on_click(cx.listener(|view, _, _, cx| view.toggle_whitespace(cx))),
+                tool("diff-whitespace", IconName::Pilcrow, &ToggleWhitespace)
+                    .selected(settings.ignore_whitespace)
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_whitespace(cx))),
             )
             .child(
-                tool(
-                    "diff-wrap",
-                    IconName::TextWrap,
-                    "Wrap long lines",
-                    &keys::ToggleWrap,
-                )
-                .selected(settings.wrap_lines)
-                .on_click(cx.listener(|view, _, _, cx| view.toggle_wrap(cx))),
+                tool("diff-wrap", IconName::TextWrap, &keys::ToggleWrap)
+                    .selected(settings.wrap_lines)
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_wrap(cx))),
             )
             .child(gap())
             .child(
-                tool(
-                    "diff-edit",
-                    IconName::SquarePen,
-                    "Open in editor",
-                    &keys::OpenInEditor,
-                )
-                .on_click(cx.listener(|view, _, window, cx| view.open_in_editor(window, cx))),
+                tool("diff-edit", IconName::SquarePen, &keys::OpenInEditor)
+                    .on_click(cx.listener(|view, _, window, cx| view.open_in_editor(window, cx))),
             )
             .child(
-                tool("diff-close", IconName::X, "Close", &CloseFile).on_click(cx.listener(
+                tool("diff-close", IconName::X, &CloseFile).on_click(cx.listener(
                     |view, _, _, cx| {
                         view.selection
                             .update(cx, |selection, cx| selection.close_file(cx));
@@ -302,6 +254,8 @@ impl DiffView {
         let gap = part.above.clone().filter(|_| !self.is_combined());
         let hidden = gap
             .as_ref()
+            // Where there is little room, what the hunk is in matters more.
+            .filter(|_| width > px(560.))
             .map(|gap| format!("{} hidden", count(gap.len() as usize)));
         let current = self.cursor.is_some_and(|row| part.rows.contains(&row));
         let buttons = match self.target() {
@@ -445,6 +399,38 @@ impl DiffView {
             .into_any_element()
     }
 
+    /// The menu of a right click.
+    pub(super) fn menu(&self, menu: PopupMenu) -> PopupMenu {
+        let mut menu = menu
+            .action_context(self.focus.clone())
+            .menu("Copy", Box::new(keys::CopySelection));
+        if let (Some(staging), Some(target)) = (self.staging(), self.target()) {
+            let what = match &target {
+                Target::Lines(lines) => count(lines.len()),
+                Target::Hunk(_) => "hunk".to_owned(),
+            };
+            menu = menu.separator();
+            for act in self.possible_acts(&staging) {
+                let label = format!("{} {what}", act.verb());
+                menu = menu.menu_with_enable(label, act.action(), staging.is_ok());
+            }
+        }
+        menu.separator()
+            .menu("Open in editor", Box::new(keys::OpenInEditor))
+    }
+
+    /// What could be done to the diff, whether or not it can be now.
+    fn possible_acts(&self, staging: &Staging) -> impl Iterator<Item = Act> + use<> {
+        let acts = match staging {
+            Ok(acts) => *acts,
+            Err(_) => match self.shown.as_ref().map(|shown| &shown.request.source) {
+                Some(DiffSource::Staged) => [Some(Act::Unstage), None],
+                _ => [Some(Act::Stage), Some(Act::Discard)],
+            },
+        };
+        acts.into_iter().flatten()
+    }
+
     /// "Stage 3 lines", and what else can be done to them, below the last one touched.
     pub(super) fn floating(&self, cx: &mut Context<Self>) -> Option<(AnyElement, usize)> {
         if self.drag.is_some() {
@@ -492,28 +478,16 @@ impl DiffView {
         let Some(staging) = self.staging() else {
             return row.into_any_element();
         };
-        let acts = match staging {
-            Ok(acts) => acts,
-            // Which ones they would be, without the reason they can't be now.
-            Err(_) => match self.shown.as_ref().map(|shown| &shown.request.source) {
-                Some(DiffSource::Staged) => [Some(Act::Unstage), None],
-                _ => [Some(Act::Stage), Some(Act::Discard)],
-            },
-        };
+        let acts = self.possible_acts(&staging);
         let reason = staging.err();
         // Waiting for a moment isn't worth a change of looks.
         let blocked = reason.is_some() && self.applying.is_none();
-        row.children(acts.into_iter().flatten().map(|act| {
+        row.children(acts.map(|act| {
             let name = act.verb().to_lowercase();
             let (group, index) = id;
             let selector = match group {
                 "hunk" => format!("{name}-hunk:{index}"),
                 _ => format!("{name}-lines"),
-            };
-            let action: &dyn Action = match act {
-                Act::Stage => &keys::StageSelection,
-                Act::Unstage => &keys::UnstageSelection,
-                Act::Discard => &keys::DiscardSelection,
             };
             let label = format!("{} {what}", act.verb());
             let target = target.clone();
@@ -538,7 +512,9 @@ impl DiffView {
                 }));
             match reason.filter(|_| blocked) {
                 Some(reason) => button.tooltip(reason),
-                None if current => button.tooltip_with_action(label, action, Some(CONTEXT)),
+                None if current => {
+                    button.tooltip_with_action(label, act.action().as_ref(), Some(CONTEXT))
+                }
                 None => button.tooltip(label),
             }
         }))

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use cairn_repo::{DiffBody, DiffSource, FileDiff, LocalWrite};
+use cairn_repo::{DiffBody, DiffSource, FileDiff, LineKind, LocalWrite, TextDiff};
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*,
     px,
@@ -19,6 +19,8 @@ use crate::theme::ActivePalette;
 
 /// The mode git gives a submodule.
 const SUBMODULE: &str = "160000";
+
+const ONLY_DIRTY: &str = "Submodule has changes of its own";
 
 struct State {
     icon: IconName,
@@ -123,10 +125,6 @@ impl DiffView {
     /// The file differs, but not by lines.
     fn no_lines(&self, diff: &FileDiff, cx: &mut Context<Self>) -> State {
         let (old, new) = (&diff.old_mode, &diff.new_mode);
-        let submodule = [old, new]
-            .into_iter()
-            .flatten()
-            .any(|mode| mode == SUBMODULE);
         let mut state = match &diff.body {
             DiffBody::Combined { .. } => {
                 let mut state = State::new(
@@ -168,11 +166,7 @@ impl DiffView {
                 }
                 state
             }
-            _ if submodule => State::new(
-                IconName::FolderGit2,
-                "Submodule",
-                "It points at another commit.",
-            ),
+            DiffBody::Text(text) => submodule(text),
             _ => match (&diff.old_path, &diff.new_path) {
                 (None, Some(_)) => State::new(
                     IconName::File,
@@ -214,7 +208,10 @@ impl DiffView {
                 None => mode.into(),
             });
         }
-        state.buttons.extend(self.whole_file(cx));
+        // `git add` takes a submodule's commit, and nothing that isn't in one.
+        if state.title != ONLY_DIRTY {
+            state.buttons.extend(self.whole_file(cx));
+        }
         state
     }
 
@@ -280,7 +277,7 @@ impl DiffView {
     fn mergetool(&self, cx: &mut Context<Self>) -> AnyElement {
         Button::new("open-mergetool")
             .debug_selector(|| "open-mergetool".to_owned())
-            .small()
+            .xsmall()
             .label("Open merge tool")
             .on_click(cx.listener(|view, _, _, _| {
                 if let Some(open) = &view.open {
@@ -364,6 +361,51 @@ impl DiffView {
         })
         .detach();
     }
+}
+
+/// Whether the file is a submodule, whose diff is of the commit it points at.
+pub(super) fn is_submodule(diff: &FileDiff) -> bool {
+    let modes = [&diff.old_mode, &diff.new_mode];
+    modes.into_iter().flatten().any(|mode| mode == SUBMODULE)
+}
+
+/// What a submodule's diff says, which git prints as a line for each side's commit.
+fn submodule(text: &TextDiff) -> State {
+    let commit = |kind| {
+        let mut lines = text.hunks.iter().flat_map(|hunk| &hunk.lines);
+        let line = lines.find(|line| line.kind == kind)?;
+        let line = String::from_utf8_lossy(&line.content).trim_end().to_owned();
+        Some(line.strip_prefix("Subproject commit ")?.to_owned())
+    };
+    let short = |commit: &str| {
+        let (id, dirty) = commit.split_at(commit.find('-').unwrap_or(commit.len()));
+        let dirty = if dirty.is_empty() {
+            ""
+        } else {
+            " with changes of its own"
+        };
+        format!("{}{dirty}", id.get(..10).unwrap_or(id))
+    };
+    let (title, exact) = match (commit(LineKind::Removed), commit(LineKind::Added)) {
+        (Some(old), Some(new)) => {
+            let title = if new.strip_suffix("-dirty") == Some(&old) {
+                ONLY_DIRTY
+            } else {
+                "Submodule points at another commit"
+            };
+            (title, format!("{} \u{2192} {}", short(&old), short(&new)))
+        }
+        (None, Some(new)) => ("Submodule added", short(&new)),
+        (Some(old), None) => ("Submodule removed", short(&old)),
+        (None, None) => ("Submodule", String::new()),
+    };
+    let mut state = State::new(
+        IconName::FolderGit2,
+        title,
+        "Its files have a history of their own. Open it as a repository to see them.",
+    );
+    state.exact = (!exact.is_empty()).then(|| exact.into());
+    state
 }
 
 /// Whether the system can only open such a file, and never run it.

@@ -4,14 +4,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cairn_diff::Selection as Selected;
 use cairn_repo::{DiffSource, FileDiff, JobKind, JobSnapshot, JobState, LocalWrite, PatchTarget};
-use gpui::{Context, InteractiveElement as _, ParentElement as _, Window};
+use gpui::{Action, Context, InteractiveElement as _, ParentElement as _, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{DialogEntrance, DialogFooter};
 use gpui_component::notification::Notification;
 
 use super::document::{At, Side, text_of};
-use super::{Body, DiffView, Picked};
+use super::{Body, DiffView, Picked, keys};
 
 /// What can be done to lines and hunks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +30,15 @@ impl Act {
         }
     }
 
+    /// The command that does it to what is selected.
+    pub fn action(self) -> Box<dyn Action> {
+        match self {
+            Act::Stage => Box::new(keys::StageSelection),
+            Act::Unstage => Box::new(keys::UnstageSelection),
+            Act::Discard => Box::new(keys::DiscardSelection),
+        }
+    }
+
     fn target(self) -> PatchTarget {
         match self {
             Act::Stage => PatchTarget::Stage,
@@ -38,6 +47,9 @@ impl Act {
         }
     }
 }
+
+/// What can be done, or why nothing can be right now.
+pub type Staging = Result<[Option<Act>; 2], &'static str>;
 
 /// Lines on their way into or out of the index. Until the diff without them is there, nothing
 /// else can be chosen from this one.
@@ -60,7 +72,7 @@ pub enum Target {
 impl DiffView {
     /// What can be done to the diff on screen, and why not, if it can't be done now. `None` when
     /// it never can, as for a commit.
-    pub(super) fn staging(&self) -> Option<Result<[Option<Act>; 2], &'static str>> {
+    pub(super) fn staging(&self) -> Option<Staging> {
         let shown = self.shown.as_ref().filter(|_| self.is_current())?;
         let Body::Rows(rows) = &shown.body else {
             return None;
@@ -69,7 +81,7 @@ impl DiffView {
         Some(if rows.combined {
             return None;
         } else if shown.request.ignore_whitespace {
-            Err("Not while whitespace is ignored: the patch could be wrong. Show whitespace first.")
+            Err("Lines can't be staged while whitespace is ignored. Show whitespace changes first.")
         } else if self.applying.is_some() {
             Err("The last change is still being made.")
         } else if self.open.as_ref() != Some(&shown.request) || shown.diff.is_none() {

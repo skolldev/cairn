@@ -266,9 +266,14 @@ impl DiffRowsElement {
         let view = self.view.clone();
         let over = hitbox.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase.bubble() && event.button == MouseButton::Left && over.is_hovered(window) {
-                view.update(cx, |view, cx| view.mouse_down(event, window, cx));
+            if !phase.bubble() || !over.is_hovered(window) {
+                return;
             }
+            view.update(cx, |view, cx| match event.button {
+                MouseButton::Left => view.mouse_down(event, window, cx),
+                MouseButton::Right => view.right_down(event.position, window, cx),
+                _ => {}
+            });
         });
         let view = self.view.clone();
         let over = hitbox.clone();
