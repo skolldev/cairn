@@ -221,7 +221,10 @@ fn a_remote_branch_is_deleted_only_with_the_commits_the_user_saw() {
         if fetched {
             git(&team.repo, &["fetch", "-q"]);
         }
-        assert_eq!(rejected(&harness, request(&seen)), PushRejection::StaleLease);
+        assert_eq!(
+            rejected(&harness, request(&seen)),
+            PushRejection::StaleLease
+        );
         assert_eq!(team.on_remote("refs/heads/old"), later);
     }
     succeeds(&harness, request(&later));

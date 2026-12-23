@@ -7,8 +7,8 @@
 //! [`Git::run_streaming`] also hands over stderr as git writes it, and [`Git::run_reading`]
 //! stdout, for a list too long to wait for.
 //!
-//! Every call runs as `git -C <repo> -c core.longpaths=true --no-pager [--no-optional-locks]
-//! <args>` with `LC_ALL=C` and `GIT_TERMINAL_PROMPT=0`, so output parses the same everywhere
+//! Every call runs as `git -C <repo> -c core.longpaths=true --no-pager <args>`, a read's with
+//! `--no-optional-locks` and `credential.interactive=false` before them, with `LC_ALL=C` and `GIT_TERMINAL_PROMPT=0`, so output parses the same everywhere
 //! and git never waits on a prompt, nor on an editor: `GIT_EDITOR` is git's own no-op `:`, and so
 //! is `GIT_SEQUENCE_EDITOR` unless [`Invocation::sequence_editor`] says otherwise. `SSH_ASKPASS`
 //! names `cairn-askpass` with `SSH_ASKPASS_REQUIRE=force`, so neither does `ssh` (ADR 0008). Maintenance stays at git's

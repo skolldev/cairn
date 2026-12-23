@@ -10,7 +10,7 @@ use cairn_repo::{
 };
 use cairn_write::{Git, Invocation, JobClass};
 use common::writing::Sandbox;
-use common::{Harness, git};
+use common::{Harness, git, open};
 
 /// `tracked` is a directory now, with a file git has never seen in it, and a change to `edited`
 /// keeps git from switching to `other`.
@@ -644,4 +644,46 @@ fn nothing_is_thrown_away_without_a_copy_until_it_was_named_and_agreed_to() {
     ));
     let lost = job.too_large_to_keep().unwrap();
     assert_eq!((lost.files.len(), lost.more), (20, 3));
+}
+
+/// Clicking on an old commit of a partial clone fetches its files. That may take the credentials
+/// a helper has, but never open its window.
+#[test]
+fn a_read_that_fetches_what_a_partial_clone_left_out_asks_nobody() {
+    let s = Sandbox::with(|source| {
+        std::fs::write(source.join("a"), "1\n").unwrap();
+        git(source, &["add", "-A"]);
+        git(source, &["commit", "--quiet", "-m", "first"]);
+        git(source, &["config", "uploadpack.allowFilter", "true"]);
+    });
+    let head = Oid::from_hex(s.git(&["rev-parse", "HEAD"]).trim());
+    let clone = s.dir.path().join("partial");
+    let (from, to) = (common::slash(&s.repo), common::slash(&clone));
+    let from = format!("file:///{}", from.trim_start_matches('/'));
+    let filter = "--filter=blob:none";
+    s.git(&["clone", "--quiet", "--no-checkout", filter, &from, &to]);
+    let server = common::network::Server::private("octo", "secret", head.as_str());
+    let asked = s.dir.path().join("asked");
+    let helper = format!(
+        "!f() {{ git config credential.interactive >> '{0}' || echo unset >> '{0}'; }}; f",
+        common::slash(&asked)
+    );
+    git(&clone, &["remote", "set-url", "origin", &server.url()]);
+    git(&clone, &["config", "credential.helper", &helper]);
+
+    let harness = Harness::start();
+    open(&harness, &clone);
+    harness.service.send(Intent::ShowDiff(Some(DiffRequest {
+        source: DiffSource::Commit(head),
+        path: RepoPath::new("a"),
+        from: None,
+        context: 3,
+        ignore_whitespace: false,
+        unlimited: false,
+    })));
+    let seen = harness.drain_until(|s| matches!(s, Snapshot::Diff(d) if d.result.is_err()));
+    drop(seen);
+    let asked = std::fs::read_to_string(&asked).expect("the helper was asked");
+    // Seen red: `unset`, with which Git Credential Manager opens a window.
+    assert!(asked.lines().all(|line| line == "false"), "{asked}");
 }

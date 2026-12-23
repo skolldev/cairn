@@ -301,7 +301,9 @@ impl Git {
             .arg(&invocation.repo)
             .args(["-c", "core.longpaths=true", "--no-pager"]);
         if invocation.class == JobClass::Read {
-            cmd.arg("--no-optional-locks");
+            // In a partial clone a read fetches what isn't there, and Git Credential Manager would
+            // open a window for that, out of nowhere.
+            cmd.args(["--no-optional-locks", "-c", "credential.interactive=false"]);
         }
         if let Some(editor) = invocation.sequence_editor {
             cmd.env("GIT_SEQUENCE_EDITOR", editor);

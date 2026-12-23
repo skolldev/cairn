@@ -221,7 +221,9 @@ pub fn push(push: &PushRequest) -> String {
             },
         ]),
         PushRequest::Tag { remote, tag } => words(["push", remote, &format!("refs/tags/{tag}")]),
-        PushRequest::DeleteBranch { remote, branch, .. } => words(["push", remote, "--delete", branch]),
+        PushRequest::DeleteBranch { remote, branch, .. } => {
+            words(["push", remote, "--delete", branch])
+        }
         PushRequest::DeleteTag { remote, tag } => {
             words(["push", remote, "--delete", &format!("refs/tags/{tag}")])
         }
