@@ -217,7 +217,7 @@ impl DiffView {
             return;
         }
         let same_file = match (&file, &self.open) {
-            (Some(new), Some(old)) => new.path == old.path && new.source == old.source,
+            (Some(new), Some(old)) => is_same_file(old, new),
             _ => false,
         };
         self.open = file;
@@ -287,9 +287,7 @@ impl DiffView {
     /// Whether what is on screen is the open file, and not what was open before it.
     fn is_current(&self) -> bool {
         match (&self.shown, &self.open) {
-            (Some(shown), Some(open)) => {
-                shown.request.path == open.path && shown.request.source == open.source
-            }
+            (Some(shown), Some(open)) => is_same_file(&shown.request, open),
             _ => false,
         }
     }
@@ -1000,6 +998,13 @@ impl DiffView {
         }
         had
     }
+}
+
+/// Whether two requests are about the same file and the same sides of it. An untracked file is the
+/// same one once some of it is staged.
+fn is_same_file(before: &DiffRequest, now: &DiffRequest) -> bool {
+    let staged = before.source == DiffSource::Untracked && now.source == DiffSource::Unstaged;
+    before.path == now.path && (before.source == now.source || staged)
 }
 
 /// See [`DiffView::place`].

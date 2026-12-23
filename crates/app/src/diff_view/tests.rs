@@ -238,6 +238,66 @@ fn discarding_asks_first_and_then_changes_the_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn lines_of_a_file_that_changed_meanwhile_are_not_staged_and_the_new_diff_shows(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let row = app.gutter(1);
+    app.click_at(row, Modifiers::default());
+    let content = std::fs::read_to_string(repo.join("file.txt")).unwrap();
+    // The window hasn't heard of this when the key is pressed.
+    std::fs::write(repo.join("file.txt"), content.replace("six", "sechs")).unwrap();
+    app.press("s");
+    app.until("git was not asked", |app| {
+        let jobs = app.jobs_seen();
+        jobs.iter().any(|(_, state)| {
+            matches!(state, JobState::Done(Err(error)) if error.contains("has changed since"))
+        })
+    });
+    app.until_diff("the new diff shows", |view| {
+        view.document().is_some_and(|document| {
+            let mut lines = document.rows.iter().flat_map(|row| row.lines());
+            lines.any(|at| document.line(at).content == b"sechs\n")
+        })
+    });
+    assert_eq!(git(&repo, &["diff", "--cached"]), "");
+    // And from this one it works.
+    app.press("s");
+    app.until_diff("the hunk is staged", |view| {
+        view.document()
+            .is_some_and(|document| document.parts.len() == 1)
+    });
+    assert!(git(&repo, &["diff", "--cached"]).contains("+sechs"));
+}
+
+#[gpui::test]
+fn a_line_of_an_untracked_file_is_staged_and_the_rest_is_left_unstaged(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_commit(dir.path(), "new");
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    std::fs::write(repo.join("a new file.txt"), "one\r\ntwo\r\nthree").unwrap();
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Untracked, "a new file.txt");
+    let row = app.row("two");
+    let at = app.gutter(row);
+    app.click_at(at, Modifiers::default());
+    app.press("enter");
+    // Seen red with the request left as it was: an untracked file is all new, always.
+    app.until_diff("the rest is left", |view| {
+        view.document().is_some_and(|document| document.added == 2)
+    });
+    assert_eq!(app.changes(), ["+one", "+three"]);
+    assert_eq!(git(&repo, &["show", ":a new file.txt"]), "two\r\n");
+    app.press("enter");
+    app.until_diff("another line or two are staged", |view| {
+        view.document().is_none_or(|document| document.added < 2)
+    });
+}
+
+#[gpui::test]
 fn an_answer_to_another_question_is_ignored(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let repo = changed(dir.path());

@@ -322,13 +322,41 @@ impl DiffView {
         cx.notify();
     }
 
-    /// Lines that couldn't be staged can be chosen again. The error itself is shown with the
-    /// other Jobs'.
+    /// Follows the Jobs that stage. Lines that couldn't be staged can be chosen again, and the
+    /// error is shown where every Job's is.
     pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) {
-        let applies = matches!(&job.kind, JobKind::Write(LocalWrite::ApplyPart { .. }));
-        if applies && matches!(job.state, JobState::Done(Err(_))) && self.applying.take().is_some()
-        {
-            cx.notify();
+        let JobKind::Write(write) = &job.kind else {
+            return;
+        };
+        match &job.state {
+            JobState::Done(Err(_)) if matches!(write, LocalWrite::ApplyPart { .. }) => {
+                if self.applying.take().is_some() {
+                    cx.notify();
+                }
+            }
+            JobState::Done(Ok(())) => self.now_tracked(write, cx),
+            _ => {}
+        }
+    }
+
+    /// Once some of an untracked file is staged, what is left of it is an unstaged change.
+    fn now_tracked(&mut self, write: &LocalWrite, cx: &mut Context<Self>) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        let staged = match write {
+            LocalWrite::ApplyPart { request, to, .. } => {
+                *to == PatchTarget::Stage && request.path == open.path
+            }
+            LocalWrite::Stage(paths) => paths.contains(&open.path),
+            LocalWrite::StageAll => true,
+            _ => false,
+        };
+        if staged && open.source == DiffSource::Untracked {
+            let mut request = open.clone();
+            request.source = DiffSource::Unstaged;
+            self.selection
+                .update(cx, |selection, cx| selection.request(request, cx));
         }
     }
 
