@@ -509,6 +509,11 @@ impl Read<'_> {
         let dir = Scratch::new().map_err(|e| format!("couldn't make a directory: {e}"))?;
         let mut args: Vec<std::ffi::OsString> = ["merge-file", "-p", "-q"].map(Into::into).into();
         args.push(format!("--marker-size={}", merge.marker_size()).into());
+        let version = Git::shared().map_err(|e| e.to_string())?.version();
+        if (version.major, version.minor) >= (2, 44) {
+            // As `git merge` compares, so that the conflicts are the same ones.
+            args.push("--diff-algorithm=histogram".into());
+        }
         let label = |wanted| label(merge.file.content(), wanted, merge.marker_size());
         for label in [
             label(Marker::Start).unwrap_or_else(|| "HEAD".to_owned()),
