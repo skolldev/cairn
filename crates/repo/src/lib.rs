@@ -44,6 +44,7 @@ pub use cairn_diff::merge;
 pub use cairn_diff::{
     DiffBody, DiffLine, FileDiff, Highlights, Hunk, LineKind, Span, TextDiff, Token,
 };
+pub use cairn_read::repository_around;
 
 pub use conflict::{
     Conflict, ConflictAnswer, ConflictKind, ConflictSeen, SideName, SideRole, Stage, Whole,

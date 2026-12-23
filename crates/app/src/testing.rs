@@ -16,6 +16,8 @@ use gpui::{
 
 use crate::jobs::Banner;
 use crate::recent::RecentRepos;
+use crate::session::SessionFile;
+use crate::tabs::{Launch, Tabs};
 use crate::workspace::Workspace;
 
 /// Points git at an empty home, once per test binary, so a developer's config can't change
@@ -139,6 +141,8 @@ pub fn slow_remote(repo: &Path, dir: &Path, block: &str) {
 /// The real window, whose exit hook sets a flag instead of ending the test process.
 pub struct App<'a> {
     pub cx: &'a mut VisualTestContext,
+    pub tabs: Entity<Tabs>,
+    /// The tab on screen, as of the last wait, click or frame.
     pub workspace: Entity<Workspace>,
     pub exited: Rc<Cell<bool>>,
 }
@@ -154,6 +158,18 @@ pub fn open_with_recent<'a>(
     repo: Option<&Path>,
     recent: Option<PathBuf>,
 ) -> App<'a> {
+    open_with(cx, repo, recent, None)
+}
+
+/// The window as a launch opens it, with its recent list and its session in these files.
+pub fn open_with<'a>(
+    cx: &'a mut TestAppContext,
+    repo: Option<&Path>,
+    recent: Option<PathBuf>,
+    session: Option<PathBuf>,
+) -> App<'a> {
+    // An exit waits for the files it has asked for, so a launch after one finds them.
+    crate::app_data::flush();
     // Real git runs on the service's threads, so the executor must wait for them.
     cx.executor().allow_parking();
     cx.update(|cx| {
@@ -163,24 +179,24 @@ pub fn open_with_recent<'a>(
     let exit = exited.clone();
     let path = repo.map(Path::to_path_buf);
     let made = Rc::new(std::cell::RefCell::new(None));
-    let workspace = made.clone();
+    let tabs = made.clone();
     // Under the same root as the real window, which draws dialogs, menus and notifications.
     let (_, cx) = cx.add_window_view(move |window, cx| {
-        let workspace = cx.new(|cx| {
-            Workspace::new(
-                path,
-                RecentRepos::load(recent),
-                Rc::new(move |_| exit.set(true)),
-                window,
-                cx,
-            )
-        });
-        *made.borrow_mut() = Some(workspace.clone());
-        gpui_component::Root::new(workspace, window, cx)
+        let launch = Launch {
+            path,
+            recent: RecentRepos::load(recent),
+            session: SessionFile::load(session),
+            exit: Rc::new(move |_| exit.set(true)),
+        };
+        let tabs = cx.new(|cx| Tabs::new(launch, window, cx));
+        *made.borrow_mut() = Some(tabs.clone());
+        gpui_component::Root::new(tabs, window, cx)
     });
-    let workspace = workspace.borrow_mut().take().expect("the window was made");
+    let tabs = tabs.borrow_mut().take().expect("the window was made");
+    let workspace = tabs.read_with(cx, |tabs, _| tabs.active().clone());
     App {
         cx,
+        tabs,
         workspace,
         exited,
     }
@@ -195,6 +211,7 @@ impl App<'_> {
             // runs on the executor's clock.
             self.cx.executor().advance_clock(Duration::from_millis(100));
             self.cx.run_until_parked();
+            self.look();
             if done(self) {
                 return;
             }
@@ -203,7 +220,23 @@ impl App<'_> {
         }
     }
 
-    /// Opens `repo` as the window does: the Open button, the command line or a recent entry.
+    /// Looks which tab is on screen now.
+    fn look(&mut self) {
+        self.workspace = self
+            .tabs
+            .read_with(self.cx, |tabs, _| tabs.active().clone());
+    }
+
+    /// Opens `repo` as the window does: the Open button, a dropped folder or a recent entry.
+    pub fn open_in_window(&mut self, repo: &Path) {
+        let repo = repo.to_path_buf();
+        self.tabs.update_in(self.cx, |tabs, window, cx| {
+            tabs.open(repo, window, cx);
+        });
+        self.look();
+    }
+
+    /// Opens `repo` in the tab on screen, whatever is open there.
     pub fn open_repo(&mut self, repo: &Path) {
         let repo = repo.to_path_buf();
         self.workspace
@@ -236,7 +269,8 @@ impl App<'_> {
     /// The recent repositories, as the window lists them.
     pub fn recent(&mut self) -> Vec<PathBuf> {
         self.workspace.read_with(self.cx, |workspace, cx| {
-            workspace.recent.read(cx).entries().to_vec()
+            let recent = workspace.recent.read(cx);
+            recent.entries().iter().map(|r| r.path.clone()).collect()
         })
     }
 
@@ -247,6 +281,7 @@ impl App<'_> {
             window.draw(cx).clear(cx);
         });
         self.cx.run_until_parked();
+        self.look();
     }
 
     /// The bounds of the element drawn with `selector` in the last frame.

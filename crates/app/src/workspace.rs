@@ -1,35 +1,70 @@
-//! The window: the toolbar, the sidebar, the graph or an open file's diff in the middle, and the
-//! panel of the working tree or the selected commit on the right.
+//! One tab of the window: a repository with the Repo service of its own, the sidebar, the graph
+//! or an open file's diff in the middle, and the panel of the working tree or the selected
+//! commit on the right. Without a repository it is the welcome page.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+#[cfg(debug_assertions)]
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
-use cairn_repo::{Intent, RepoService};
+use cairn_repo::{GraphOptions, Intent, JobKind, RefName, RepoService, repository_around};
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable as _, IntoElement, ParentElement,
-    PathPromptOptions, Render, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement,
+    Render, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
-use gpui_component::{h_resizable, resizable_panel};
+use gpui_component::{h_resizable, resizable_panel, v_resizable};
 
-use crate::actions;
+use crate::actions::{self, Needs};
+use crate::banner;
 use crate::bridge::{self, Bridge};
 use crate::commit_panel::CommitPanel;
 use crate::details_panel::DetailsPanel;
 use crate::diff_view::DiffView;
-use crate::fetch;
 use crate::graph_view::GraphView;
-use crate::jobs::{JobsView, StashAndSwitch, StopJob};
+use crate::jobs::failure::FailurePanel;
+use crate::jobs::log::LogPanel;
+use crate::jobs::{AskForToken, DeleteAnyway, JobEnded, JobsView, SendIntent, StopJob};
 use crate::operations::Operations;
-use crate::quit::QuitView;
-use crate::recent::{OpenRecent, Place, RecentRepos, RecentView};
+use crate::quit::{self, QuitView, TabId};
+use crate::recent::{RecentView, repo_name};
 use crate::refs_view::{RefsView, ShowCounts, SwitchTo, SwitchToRemote};
 use crate::repo_model::RepoModel;
 use crate::selection::{Selected, Selection};
 use crate::settings::Settings;
+use crate::settings_view::accounts::{self, ShownTokens};
+use crate::tabs::Tabs;
 use crate::theme::ActivePalette;
+use crate::welcome;
+
+fn minutes(count: u32) -> Duration {
+    Duration::from_secs(u64::from(count) * 60)
+}
+
+/// What a tab shares with the rest of the window.
+#[derive(Clone)]
+pub struct Host {
+    pub tab: TabId,
+    pub tabs: WeakEntity<Tabs>,
+    pub quit: Entity<QuitView>,
+    pub recent: Entity<RecentView>,
+}
+
+/// Why the repository asked for didn't open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenFailure {
+    /// The disk hasn't answered yet.
+    Looking,
+    /// There is nothing at the path.
+    Missing,
+    /// It is a folder, in no repository.
+    NoRepository,
+    /// There is a repository, and git's error says what is wrong with it.
+    Unreadable,
+}
 
 pub struct Workspace {
+    pub host: Host,
     pub service: Arc<RepoService>,
     pub operations: Operations,
     pub repo: Entity<RepoModel>,
@@ -41,12 +76,26 @@ pub struct Workspace {
     pub diff: Entity<DiffView>,
     pub quit: Entity<QuitView>,
     pub jobs: Entity<JobsView>,
+    /// The accounts with a token, once the Accounts page has asked.
+    pub tokens: Entity<ShownTokens>,
     pub recent: Entity<RecentView>,
-    /// An Open has been sent. Until then, the window shows the empty state.
-    opened: bool,
+    failure: Entity<FailurePanel>,
+    log: Entity<LogPanel>,
+    /// The path the newest Open named. Until there is one, the tab shows the welcome page.
+    path: Option<PathBuf>,
+    open_failure: Option<OpenFailure>,
+    /// The local branches the sidebar shows, and those last asked to be counted.
+    visible: Vec<RefName>,
+    counted: Vec<RefName>,
+    /// The graph last asked for. Its `only` names refs of this repository, so it is the tab's own.
+    graph_shown: GraphOptions,
+    /// The tab is the one on screen.
+    active: bool,
+    /// How often the service was last asked to fetch by itself, in minutes.
+    fetched_every: Option<u32>,
     /// Holds focus when nothing inside the window does, so that the window's shortcuts
     /// still reach it: with nothing focused, GPUI dispatches keys to no element.
-    focus: gpui::FocusHandle,
+    focus: FocusHandle,
     _bridge: Entity<Bridge>,
     _subscriptions: Vec<Subscription>,
     #[cfg(debug_assertions)]
@@ -57,17 +106,22 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(
+        host: Host,
         path: Option<PathBuf>,
-        recent: RecentRepos,
-        exit: Rc<dyn Fn(&mut App)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         // A bounded channel of one: wakes that arrive before the bridge runs coalesce.
         let (wake, woken) = async_channel::bounded(1);
-        let service = Arc::new(RepoService::start(move || {
+        let wake = move || {
             let _ = wake.try_send(());
-        }));
+        };
+        let service = Arc::new(match accounts::tokens(cx) {
+            Some(tokens) => RepoService::start_with_tokens(wake, tokens),
+            None => RepoService::start(wake),
+        });
+        let (quit, recent) = (host.quit.clone(), host.recent.clone());
+        quit.update(cx, |quit, _| quit.add(host.tab, service.clone()));
         let repo = cx.new(|_| RepoModel::default());
         let operations = Operations::new(service.clone(), repo.clone());
         let selection = cx.new(|_| Selection::new(service.clone()));
@@ -77,13 +131,11 @@ impl Workspace {
             cx.new(|cx| CommitPanel::new(operations.clone(), selection.clone(), window, cx));
         let details = cx.new(|cx| DetailsPanel::new(operations.clone(), selection.clone(), cx));
         let diff = cx.new(|cx| DiffView::new(operations.clone(), selection.clone(), window, cx));
-        let quit = cx.new(|_| QuitView::new(service.clone(), exit));
-        let jobs = cx.new(|_| JobsView::default());
-        let recent = cx.new(|_| RecentView::new(recent, path.clone()));
+        let jobs = cx.new(|cx| JobsView::new(repo.clone(), cx));
+        let tokens = cx.new(|_| None);
+        let failure = cx.new(|cx| FailurePanel::new(jobs.clone(), cx));
+        let log = cx.new(|cx| LogPanel::new(jobs.clone(), cx));
         let subscriptions = vec![
-            cx.subscribe(&recent, |workspace, _, OpenRecent(path), cx| {
-                workspace.open(path.clone(), cx);
-            }),
             cx.subscribe(&refs, |workspace, _, SwitchTo(branch), _| {
                 workspace.service.send(Intent::Switch(branch.clone()));
             }),
@@ -92,14 +144,45 @@ impl Workspace {
                     .service
                     .send(Intent::SwitchToRemote(remote.clone()));
             }),
-            cx.subscribe(&refs, |workspace, _, ShowCounts(branches), _| {
-                workspace.service.send(Intent::ShowCounts(branches.clone()));
+            cx.subscribe(&refs, |workspace, _, ShowCounts(branches), cx| {
+                workspace.visible = branches.clone();
+                workspace.show_counts(cx);
             }),
-            cx.subscribe(&jobs, |workspace, _, StashAndSwitch(intent), _| {
+            cx.subscribe(&jobs, |workspace, _, SendIntent(intent), _| {
                 workspace.service.send(intent.clone());
             }),
             cx.subscribe(&jobs, |workspace, _, StopJob(id), _| {
                 workspace.service.send(Intent::Stop(*id));
+            }),
+            cx.subscribe_in(
+                &jobs,
+                window,
+                |workspace, _, AskForToken(url), window, cx| {
+                    let (tabs, url) = (workspace.host.tabs.clone(), url.clone());
+                    // Deferred, because the page looks at this workspace.
+                    window.defer(cx, move |window, cx| {
+                        let _ = tabs.update(cx, |tabs, cx| tabs.ask_for_token(url, window, cx));
+                    });
+                },
+            ),
+            cx.subscribe_in(
+                &jobs,
+                window,
+                |workspace, _, DeleteAnyway(name), window, cx| {
+                    workspace.operations.force_delete_branch(name, window, cx);
+                },
+            ),
+            cx.subscribe_in(&jobs, window, |workspace, _, JobEnded(job), window, cx| {
+                workspace.job_ended(job, window, cx);
+            }),
+            cx.observe_global::<Settings>(Self::follow_settings),
+            cx.observe(&jobs, |_, _, cx| cx.notify()),
+            cx.observe(&quit, |_, _, cx| cx.notify()),
+            cx.observe(&recent, |_, _, cx| cx.notify()),
+            cx.observe(&repo, |workspace, _, cx| {
+                workspace.show_counts(cx);
+                workspace.look_at_failure(cx);
+                cx.notify();
             }),
             cx.observe_in(&selection, window, |workspace, _, window, cx| {
                 workspace.settle_focus(window, cx);
@@ -117,23 +200,12 @@ impl Workspace {
                 }
             }),
         ];
-        // The window stays open until the Repo service says it has quit, and the bridge then
-        // exits the app. Deferred, so that a question isn't asked inside the platform's callback.
-        window.on_window_should_close(cx, {
-            let quit = quit.clone();
-            move |window, cx| {
-                let quit = quit.clone();
-                window.defer(cx, move |window, cx| {
-                    quit.update(cx, |view, cx| view.close_requested(window, cx));
-                });
-                false
-            }
-        });
         let bridge = cx.new(|cx| {
             Bridge::new(
                 service.clone(),
                 woken,
                 bridge::Views {
+                    tab: host.tab,
                     operations: operations.clone(),
                     refs: refs.clone(),
                     status: commit_panel.clone(),
@@ -141,6 +213,7 @@ impl Workspace {
                     jobs: jobs.clone(),
                     recent: recent.clone(),
                     repo: repo.clone(),
+                    tokens: tokens.clone(),
                     graph: graph.clone(),
                     details: details.clone(),
                     diff: diff.clone(),
@@ -149,16 +222,21 @@ impl Workspace {
                 cx,
             )
         });
-        let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        service.send(Intent::ShowGraph(Settings::get(cx).graph.clone()));
-        let opened = path.is_some();
-        if let Some(path) = path {
-            service.send(Intent::Open(path));
+        let fetched_every = Settings::get(cx).auto_fetch_minutes;
+        service.send(Intent::AutoFetch(fetched_every.map(minutes)));
+        let graph_shown = GraphOptions {
+            only: Vec::new(),
+            ..Settings::get(cx).graph.clone()
+        };
+        service.send(Intent::ShowGraph(graph_shown.clone()));
+        if let Some(path) = &path {
+            recent.update(cx, |recent, _| recent.opening(host.tab, path.clone()));
+            service.send(Intent::Open(path.clone()));
         }
         #[cfg(feature = "measure")]
         crate::measure::mark(cairn_budget::probe::Mark::Service);
         Self {
+            host,
             service,
             operations,
             repo,
@@ -170,9 +248,18 @@ impl Workspace {
             diff,
             quit,
             jobs,
+            tokens,
             recent,
-            opened,
-            focus,
+            failure,
+            log,
+            path,
+            open_failure: None,
+            visible: Vec::new(),
+            counted: Vec::new(),
+            graph_shown,
+            active: true,
+            fetched_every,
+            focus: cx.focus_handle(),
             _bridge: bridge,
             _subscriptions: subscriptions,
             #[cfg(debug_assertions)]
@@ -182,37 +269,22 @@ impl Workspace {
         }
     }
 
-    fn choose_repo(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = chosen.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |workspace, cx| workspace.open(path, cx));
-            }
-        })
-        .detach();
-    }
-
-    /// Fetches every remote, while a repository is open and no fetch is queued or running.
-    fn fetch(&mut self, cx: &mut Context<Self>) {
-        if !self.opened || self.jobs.read(cx).fetching() {
-            return;
-        }
-        self.jobs.update(cx, |jobs, _| jobs.record_fetch_sent());
-        self.service.send(Intent::Fetch);
-    }
-
-    /// Opens the repository at `path`. It joins the recent list only once it has opened.
+    /// Opens the repository at `path` in this tab. It joins the recent list only once it has
+    /// opened.
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.opened = true;
+        self.path = Some(path.clone());
+        self.open_failure = None;
+        self.visible.clear();
+        self.counted.clear();
+        self.graph_shown.only.clear();
+        if self.active {
+            Settings::update(cx, |settings| settings.graph.only.clear());
+        }
+        self.service
+            .send(Intent::ShowGraph(self.graph_shown.clone()));
+        let tab = self.host.tab;
         self.recent
-            .update(cx, |recent, _| recent.opening(path.clone()));
+            .update(cx, |recent, _| recent.opening(tab, path.clone()));
         self.refs.update(cx, |refs, _| refs.opening());
         self.repo.update(cx, |repo, cx| repo.opening(cx));
         self.selection
@@ -222,11 +294,210 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The path the newest Open named.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Whether another repository can open in this tab without taking one away.
+    pub fn is_free(&self) -> bool {
+        self.path.is_none() || self.open_failure.is_some()
+    }
+
+    /// Whether a repository is open, so that commands about one do something.
+    fn has_repo(&self) -> bool {
+        self.path.is_some() && self.open_failure.is_none()
+    }
+
+    /// The tab came on screen, or left it.
+    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        self.active = active;
+        if active {
+            let only = self.graph_shown.only.clone();
+            Settings::update(cx, |settings| settings.graph.only = only);
+            self.service.send(Intent::Recheck);
+        }
+    }
+
+    /// Takes the focus, unless something in the tab has it, and passes it on to the graph.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
+        self.settle_focus(window, cx);
+    }
+
+    /// The settings changed: fetches as often as they say, and draws the graph they ask for.
+    fn follow_settings(&mut self, cx: &mut Context<Self>) {
+        let every = Settings::get(cx).auto_fetch_minutes;
+        if every != self.fetched_every {
+            self.fetched_every = every;
+            self.service.send(Intent::AutoFetch(every.map(minutes)));
+        }
+        let mut wanted = Settings::get(cx).graph.clone();
+        if !self.active {
+            wanted.only = self.graph_shown.only.clone();
+        }
+        if wanted != self.graph_shown {
+            self.graph_shown = wanted.clone();
+            self.service.send(Intent::ShowGraph(wanted));
+        }
+    }
+
+    /// Counts the branches on screen, and always HEAD's, for the numbers on Pull and Push.
+    fn show_counts(&mut self, cx: &mut Context<Self>) {
+        let mut wanted = self.visible.clone();
+        if let Some(head) = self.repo.read(cx).head_entry()
+            && head.upstream.is_some()
+            && !wanted.contains(&head.name)
+        {
+            wanted.push(head.name.clone());
+        }
+        if wanted != self.counted {
+            self.counted = wanted.clone();
+            self.service.send(Intent::ShowCounts(wanted));
+        }
+    }
+
+    /// An Open failed: finds out what is there, to say so in better words than git's, and to
+    /// open the repository a subfolder is in.
+    fn look_at_failure(&mut self, cx: &mut Context<Self>) {
+        if self.open_failure.is_some() || self.repo.read(cx).open_error().is_none() {
+            return;
+        }
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.open_failure = Some(OpenFailure::Looking);
+        let asked = path.clone();
+        let found = cx.background_executor().spawn(async move {
+            if matches!(path.try_exists(), Ok(false)) {
+                return Err(OpenFailure::Missing);
+            }
+            match repository_around(&path) {
+                None => Err(OpenFailure::NoRepository),
+                Some(root) => Ok(root),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.path.as_ref() != Some(&asked)
+                    || this.open_failure != Some(OpenFailure::Looking)
+                {
+                    return;
+                }
+                match found {
+                    // Only from inside it: the root itself has just failed to open.
+                    Ok(root) if asked.starts_with(&root) && asked != root => this.open(root, cx),
+                    Ok(_) => this.open_failure = Some(OpenFailure::Unreadable),
+                    Err(failure) => this.open_failure = Some(failure),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn job_ended(
+        &mut self,
+        job: &cairn_repo::JobSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if job.state != cairn_repo::JobState::Done(Ok(())) {
+            return;
+        }
+        let made = match &job.kind {
+            JobKind::Clone { into, .. } => into.clone(),
+            JobKind::Init { path } => path.clone(),
+            _ => return,
+        };
+        let tabs = self.host.tabs.clone();
+        // Deferred: the tabs may put the repository in this very tab.
+        window.defer(cx, move |window, cx| {
+            let _ = tabs.update(cx, |tabs, cx| tabs.open(made, window, cx));
+        });
+    }
+
+    /// Why a command can't do anything here now, or `None` if it can.
+    pub fn refuses(&self, needs: Needs, cx: &App) -> Option<&'static str> {
+        if needs == Needs::Nothing {
+            return None;
+        }
+        if !self.has_repo() {
+            return Some("Open a repository first");
+        }
+        let repo = self.repo.read(cx);
+        match needs {
+            Needs::Nothing | Needs::Repository => None,
+            Needs::Branch if repo.refs().is_none() => Some("Still reading the repository"),
+            Needs::Branch if repo.branch().is_none() => {
+                Some("HEAD is detached: switch to a branch first")
+            }
+            Needs::Branch => repo
+                .head_entry()
+                .is_none()
+                .then_some("The branch has no commits yet"),
+            Needs::Stash => repo
+                .refs()
+                .is_none_or(|refs| refs.stashes.is_empty())
+                .then_some("There is no stash"),
+            Needs::InProgress => repo
+                .in_progress()
+                .is_none()
+                .then_some("Nothing is in progress"),
+        }
+    }
+
+    fn allows(&self, needs: Needs, cx: &App) -> bool {
+        self.refuses(needs, cx).is_none()
+    }
+
+    /// Fetches every remote, while a repository is open and no fetch is queued or running.
+    pub fn fetch(&mut self, cx: &mut Context<Self>) {
+        if !self.allows(Needs::Repository, cx) || self.jobs.read(cx).fetching() {
+            return;
+        }
+        self.jobs.update(cx, |jobs, _| jobs.record_fetch_sent());
+        self.service.send(Intent::Fetch);
+    }
+
+    pub fn pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.allows(Needs::Branch, cx) {
+            self.operations.pull(window, cx);
+        }
+    }
+
+    pub fn push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.allows(Needs::Branch, cx) {
+            self.operations.push(window, cx);
+        }
+    }
+
+    pub fn create_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.allows(Needs::Repository, cx) {
+            self.operations.create_branch(None, window, cx);
+        }
+    }
+
+    pub fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.allows(Needs::Repository, cx) {
+            self.operations.stash(window, cx);
+        }
+    }
+
+    pub fn pop_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.allows(Needs::Stash, cx) {
+            self.operations.pop_newest_stash(window, cx);
+        }
+    }
+
     /// Gives the keyboard to the graph when nothing else has it, and takes it back while an open
     /// diff is in the graph's place: keys sent to an element that isn't drawn reach nothing.
     fn settle_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let graph = self.graph.focus_handle(cx);
-        let shows_graph = self.opened && self.selection.read(cx).file().is_none();
+        let shows_graph = self.has_repo() && self.selection.read(cx).file().is_none();
         if shows_graph && self.focus.is_focused(window) {
             window.focus(&graph, cx);
         } else if !shows_graph && graph.contains_focused(window, cx) {
@@ -245,53 +516,6 @@ impl Workspace {
         self.graph.update(cx, command);
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = cx.palette().clone();
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .bg(palette.panel)
-            .border_b_1()
-            .border_color(palette.border)
-            .child(
-                div()
-                    .id("open")
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(palette.button)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_repo(cx)))
-                    .child("Open repository…"),
-            )
-            .child(
-                div()
-                    .id("open-recent")
-                    .debug_selector(|| "open-recent".to_owned())
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(palette.button)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.recent.update(cx, |recent, cx| recent.toggle_menu(cx))
-                    }))
-                    .child(if self.recent.read(cx).menu_open() {
-                        "Open Recent ▴"
-                    } else {
-                        "Open Recent ▾"
-                    }),
-            )
-            .child(fetch::button(
-                self.opened,
-                cx.listener(|this, _, _, cx| this.fetch(cx)),
-            ))
-            .into_any_element()
-    }
-
     /// The panels of an open repository.
     fn panels(&self, cx: &mut Context<Self>) -> AnyElement {
         let settings = Settings::get(cx);
@@ -306,45 +530,58 @@ impl Workspace {
             Selected::WorkingTree => self.commit_panel.clone().into_any_element(),
             Selected::Commit(_) => self.details.clone().into_any_element(),
         };
+        let panels = h_resizable("panels")
+            .on_resize(|state, _, cx| {
+                let sizes = state.read(cx).sizes().clone();
+                if let [sidebar, _, details] = sizes[..] {
+                    Settings::update(cx, |settings| {
+                        settings.sidebar_width = f32::from(sidebar).round();
+                        settings.details_width = f32::from(details).round();
+                    });
+                }
+            })
+            .child(
+                resizable_panel()
+                    .size(px(sidebar))
+                    .size_range(px(160.)..px(600.))
+                    .child(self.refs.clone()),
+            )
+            .child(resizable_panel().child(middle))
+            .child(
+                resizable_panel()
+                    .size(px(details))
+                    .size_range(px(240.)..px(800.))
+                    .child(right),
+            );
+        let area = self.area(panels.into_any_element());
+        let log_open = self.jobs.read(cx).log_open();
+        // Always the same split, so that opening the log leaves the panels' widths alone.
         div()
             .flex_1()
             .min_h_0()
             .child(
-                h_resizable("panels")
+                v_resizable("with-log")
+                    .child(resizable_panel().child(area))
                     .child(
                         resizable_panel()
-                            .size(px(sidebar))
-                            .size_range(px(160.)..px(600.))
-                            .child(self.refs.clone()),
-                    )
-                    .child(resizable_panel().child(middle))
-                    .child(
-                        resizable_panel()
-                            .size(px(details))
-                            .size_range(px(240.)..px(800.))
-                            .child(right),
+                            .visible(log_open)
+                            .size(px(240.))
+                            .size_range(px(200.)..px(600.))
+                            .child(self.log.clone()),
                     ),
             )
             .into_any_element()
     }
 
-    /// Nothing open yet, so the recent repositories are the way in.
-    fn empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let list = self.recent.update(cx, |recent, cx| {
-            recent.list(Place::Empty, cx).into_any_element()
-        });
+    /// `main` with the failure over its lower edge, so that neither hides the git log.
+    fn area(&self, main: AnyElement) -> gpui::Div {
         div()
-            .flex_1()
-            .min_h_0()
+            .relative()
+            .size_full()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
-            .child(div().text_color(cx.palette().muted).child(
-                "No repository open. Pass a path on the command line, use Open, or choose a recent one.",
-            ))
-            .child(list)
-            .into_any_element()
+            .child(main)
+            .child(self.failure.clone())
     }
 }
 
@@ -354,20 +591,69 @@ impl Render for Workspace {
         if let Some(clock) = &self.frame_clock {
             clock.begin();
         }
-        let header = self.header(cx);
-        let content = if self.opened {
-            self.panels(cx)
-        } else {
-            self.empty(cx)
+        let content = match (&self.path, self.open_failure) {
+            (None, _) => {
+                let page = welcome::page(self, cx);
+                self.area(page).flex_1().min_h_0().into_any_element()
+            }
+            (Some(path), Some(failure)) => {
+                let page = welcome::failed(self, &path.clone(), failure, cx);
+                self.area(page).flex_1().min_h_0().into_any_element()
+            }
+            (Some(_), None) => self.panels(cx),
         };
+        let closing = self
+            .quit
+            .read(cx)
+            .closing_waits_on(self.host.tab)
+            .cloned()
+            .map(|job| {
+                quit::waiting_strip(
+                    "Waiting for git to finish before closing this tab…",
+                    &job,
+                    cx,
+                )
+            });
+        let in_progress = self
+            .has_repo()
+            .then(|| banner::in_progress(self, cx))
+            .flatten();
         let palette = cx.palette().clone();
         #[allow(unused_mut)]
         let mut root = div()
             .key_context("Cairn")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &actions::Fetch, _, cx| this.fetch(cx)))
-            .on_action(cx.listener(|this, _: &actions::OpenRepository, _, cx| {
-                this.choose_repo(cx);
+            .on_action(cx.listener(|this, _: &actions::Pull, window, cx| this.pull(window, cx)))
+            .on_action(cx.listener(|this, _: &actions::Push, window, cx| this.push(window, cx)))
+            .on_action(cx.listener(|this, _: &actions::CreateBranch, window, cx| {
+                this.create_branch(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::StashChanges, window, cx| {
+                this.stash(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::PopStash, window, cx| this.pop_stash(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &actions::ContinueOperation, _, cx| {
+                banner::go_on(this, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::SkipStep, _, cx| banner::skip(this, cx)))
+            .on_action(
+                cx.listener(|this, _: &actions::AbortOperation, window, cx| {
+                    banner::abort(this, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::ToggleGitLog, _, cx| {
+                this.jobs.update(cx, |jobs, cx| jobs.toggle_log(cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::DismissFailure, _, cx| {
+                this.jobs.update(cx, |jobs, cx| jobs.dismiss_failure(cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::RevealRepository, _, cx| {
+                if let Some(path) = this.path.as_ref().filter(|_| this.has_repo()) {
+                    cx.reveal_path(path);
+                }
             }))
             .on_action(cx.listener(|this, _: &actions::FindCommit, window, cx| {
                 this.in_graph(cx, |graph, cx| graph.find_commit(window, cx));
@@ -386,9 +672,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::SelectPrevious, _, cx| {
                 this.in_graph(cx, |graph, cx| graph.move_selection(-1, cx));
             }))
+            // Escape takes away what is on top first.
             .on_action(cx.listener(|this, _: &actions::CloseFile, _, cx| {
-                this.selection
-                    .update(cx, |selection, cx| selection.close_file(cx));
+                if !this.jobs.update(cx, |jobs, cx| jobs.dismiss_failure(cx)) {
+                    this.selection
+                        .update(cx, |selection, cx| selection.close_file(cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &actions::Commit, _, cx| {
                 // The message it would commit has to be in view.
@@ -414,17 +703,15 @@ impl Render for Workspace {
                 }),
             )
             .size_full()
+            .min_h_0()
             .relative()
             .flex()
             .flex_col()
             .bg(palette.background)
-            .text_color(palette.text)
-            .text_size(px(13.))
-            .child(header)
-            .child(self.recent.clone())
-            .child(self.quit.clone())
-            .child(self.jobs.clone())
-            .child(content);
+            .children(closing)
+            .children(in_progress)
+            .child(content)
+            .child(self.jobs.clone());
         #[cfg(debug_assertions)]
         if let Some(clock) = &self.frame_clock {
             root = root.child(clock.overlay()).child(clock.end_marker());
@@ -441,5 +728,15 @@ impl Render for Workspace {
             );
         }
         root
+    }
+}
+
+impl Workspace {
+    /// What to call the tab.
+    pub fn name(&self) -> gpui::SharedString {
+        match &self.path {
+            Some(path) => repo_name(path),
+            None => "New tab".into(),
+        }
     }
 }

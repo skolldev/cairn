@@ -69,7 +69,7 @@ fn refs_shown(app: &mut App, workdir: &Path) -> bool {
 fn earlier_launches(store: &Path, entries: &[PathBuf]) {
     let mut repos = super::RecentRepos::load(Some(store.to_path_buf()));
     for entry in entries.iter().rev() {
-        repos.record(entry);
+        repos.record(entry.clone());
     }
 }
 

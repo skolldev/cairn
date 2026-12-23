@@ -19,6 +19,7 @@ use super::lanes::{Colors, Grid, Node, Picture, Shape, columns, paint, width};
 use super::scroll::ROW;
 use super::{GraphView, date, search};
 use crate::icons::IconName;
+use crate::settings::Settings;
 use crate::theme::{ActivePalette, Palette};
 use crate::when;
 
@@ -173,6 +174,9 @@ impl GraphView {
                     let left = view.scroll.viewport().left();
                     let limit = f32::from(event.event.position.x - left);
                     view.lanes.set_limit(Some(limit));
+                    // As it is to be at the next launch too.
+                    let limit = limit.max(1.).round();
+                    Settings::update(cx, |settings| settings.lanes_width = Some(limit));
                     cx.notify();
                 }),
             )
@@ -439,6 +443,7 @@ impl GraphView {
             .on_click(cx.listener(|view, event: &gpui::ClickEvent, _, cx| {
                 if event.click_count() == 2 {
                     view.lanes.set_limit(None);
+                    Settings::update(cx, |settings| settings.lanes_width = None);
                     cx.notify();
                 }
             }))

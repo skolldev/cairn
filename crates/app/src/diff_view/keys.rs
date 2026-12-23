@@ -1,0 +1,113 @@
+//! What the keyboard does while the diff has focus, and the default keys. None of them needs a
+//! modifier, so they are bound here and not app-wide.
+
+use std::rc::Rc;
+
+use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, actions};
+
+use crate::actions::{CloseFile, ToggleDiffLayout, ToggleWhitespace};
+
+actions!(
+    file_diff,
+    [
+        LineDown,
+        LineUp,
+        SelectDown,
+        SelectUp,
+        ToggleLine,
+        NextChange,
+        PreviousChange,
+        PageDown,
+        PageUp,
+        FirstLine,
+        LastLine,
+        ScrollLeft,
+        ScrollRight,
+        /// Stages what is selected, or else the hunk the current line is in.
+        StageSelection,
+        UnstageSelection,
+        /// Stages or unstages, whichever the open diff is for.
+        MoveSelection,
+        DiscardSelection,
+        CopySelection,
+        SelectAllText,
+        MoreContext,
+        LessContext,
+        ToggleWrap,
+        OpenInEditor,
+    ]
+);
+
+/// The key context of the diff.
+pub const CONTEXT: &str = "Diff";
+
+/// A command of the diff, for a list of shortcuts, and its default keys.
+pub struct Command {
+    pub title: &'static str,
+    /// `secondary` is Cmd on macOS and Ctrl elsewhere.
+    pub keys: &'static [&'static str],
+    pub action: fn() -> Box<dyn Action>,
+}
+
+macro_rules! command {
+    ($action:ident, $title:literal, [$($key:literal),*]) => {
+        Command {
+            title: $title,
+            keys: &[$($key),*],
+            action: || Box::new($action),
+        }
+    };
+}
+
+#[rustfmt::skip]
+pub const COMMANDS: &[Command] = &[
+    command!(NextChange, "Next change", ["n", "secondary-down"]),
+    command!(PreviousChange, "Previous change", ["p", "secondary-up"]),
+    command!(LineDown, "Next line", ["j", "down"]),
+    command!(LineUp, "Previous line", ["k", "up"]),
+    command!(SelectDown, "Select down", ["shift-j", "shift-down"]),
+    command!(SelectUp, "Select up", ["shift-k", "shift-up"]),
+    command!(ToggleLine, "Select this line", ["space"]),
+    command!(MoveSelection, "Stage or unstage", ["enter"]),
+    command!(StageSelection, "Stage lines or hunk", ["s"]),
+    command!(UnstageSelection, "Unstage lines or hunk", ["u"]),
+    command!(DiscardSelection, "Discard lines or hunk", ["backspace", "delete"]),
+    command!(CopySelection, "Copy", ["secondary-c"]),
+    command!(SelectAllText, "Select all", ["secondary-a"]),
+    command!(PageDown, "Page down", ["pagedown"]),
+    command!(PageUp, "Page up", ["pageup"]),
+    command!(FirstLine, "First line", ["home", "g"]),
+    command!(LastLine, "Last line", ["end", "shift-g"]),
+    command!(ScrollLeft, "Scroll left", ["left"]),
+    command!(ScrollRight, "Scroll right", ["right"]),
+    command!(MoreContext, "More context", ["=", "+"]),
+    command!(LessContext, "Less context", ["-"]),
+    command!(ToggleDiffLayout, "Side by side", ["v"]),
+    command!(ToggleWhitespace, "Ignore whitespace changes", ["w"]),
+    command!(ToggleWrap, "Wrap long lines", ["z", "alt-z"]),
+    command!(OpenInEditor, "Open in editor", ["e"]),
+    command!(CloseFile, "Close", []),
+];
+
+/// What a command is called.
+pub fn title(action: &dyn Action) -> &'static str {
+    let command = COMMANDS
+        .iter()
+        .find(|command| (command.action)().partial_eq(action));
+    command.map_or("", |command| command.title)
+}
+
+/// Binds the keys, for the diff alone.
+pub fn bind(cx: &mut App) {
+    let context = KeyBindingContextPredicate::parse(CONTEXT).expect("a valid context");
+    let context = Some(Rc::new(context));
+    let mut bindings = Vec::new();
+    for command in COMMANDS {
+        for keys in command.keys {
+            let action = (command.action)();
+            let binding = KeyBinding::load(keys, action, context.clone(), false, None, cx);
+            bindings.push(binding.expect("a valid key"));
+        }
+    }
+    cx.bind_keys(bindings);
+}

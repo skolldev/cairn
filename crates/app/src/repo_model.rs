@@ -21,6 +21,9 @@ pub struct RepoModel {
     unstaged: Option<Arc<ChangesSnapshot>>,
     untracked: Option<Arc<UntrackedSnapshot>>,
     graph: Option<Arc<GraphSnapshot>>,
+    /// Its refs have been read since the Open, so an error now is a failed refresh, not a
+    /// failed Open.
+    opened: bool,
 }
 
 /// How many files have uncommitted changes, of each kind.
@@ -34,6 +37,7 @@ pub struct Changes {
 
 impl RepoModel {
     pub fn set_refs(&mut self, refs: Arc<RefsSnapshot>, cx: &mut Context<Self>) {
+        self.opened |= refs.result.is_ok();
         self.refs = Some(refs);
         cx.notify();
     }
@@ -91,6 +95,17 @@ impl RepoModel {
 
     pub fn state(&self) -> Option<&RepoState> {
         self.state.as_ref()?.result.as_ref().ok()
+    }
+
+    /// Why the repository didn't open. `None` once it has, whatever a later read says.
+    pub fn open_error(&self) -> Option<&str> {
+        let refs = self.refs.as_ref().filter(|_| !self.opened)?;
+        refs.result.as_ref().err().map(String::as_str)
+    }
+
+    /// The branch HEAD is on, unless it has no commits yet.
+    pub fn head_entry(&self) -> Option<&RefEntry> {
+        self.local(self.branch()?)
     }
 
     /// The short name of the branch HEAD is on.
@@ -234,6 +249,17 @@ impl RepoModel {
             // A file in conflict can be listed on both sides.
             conflicted: ours.max(theirs),
         })
+    }
+
+    /// Files whose conflicts wait to be resolved.
+    pub fn conflicts(&self) -> usize {
+        self.changes().map_or(0, |changes| changes.conflicted)
+    }
+
+    /// Whether anything tracked differs from HEAD.
+    pub fn has_changes(&self) -> bool {
+        self.changes()
+            .is_some_and(|c| c.staged + c.unstaged + c.conflicted > 0)
     }
 
     /// The tracked files with uncommitted changes, staged or not. `None` until they were read.
