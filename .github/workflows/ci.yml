@@ -57,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: shellcheck (preinstalled on the runner)
-        run: shellcheck scripts/*.sh scripts/hooks/*
+        run: shellcheck scripts/*.sh scripts/hooks/* packaging/macos/*.sh
       - name: Guard self-test (deliberate violations must fail)
         run: ./scripts/test-check-test-gates.sh
       - name: No check-then-create gates in tests
