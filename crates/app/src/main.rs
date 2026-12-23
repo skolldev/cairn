@@ -26,6 +26,7 @@ mod icons;
 mod jobs;
 #[cfg(feature = "measure")]
 mod measure;
+mod open_file;
 mod operations;
 mod quit;
 mod reach;

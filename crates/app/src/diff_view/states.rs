@@ -1,8 +1,7 @@
 //! What stands in place of lines when there are none to show, and why.
 
-use std::path::Path;
-
 use crate::icons::IconName;
+use crate::open_file;
 use cairn_repo::{DiffBody, DiffSource, FileDiff, LineKind, LocalWrite, TextDiff};
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*,
@@ -334,9 +333,7 @@ impl DiffView {
             .into_any_element()
     }
 
-    /// Opens the file in the program the system has for it. Only what is sure to be text: a
-    /// repository can hold anything, and the system runs a script as readily as it opens one. The
-    /// rest is shown in its folder.
+    /// Opens the file in the program the system has for it, if it is sure to be text.
     pub(super) fn open_in_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(open), Some(workdir)) = (&self.open, self.operations.repo().read(cx).workdir())
         else {
@@ -354,10 +351,8 @@ impl DiffView {
                 if !there {
                     let gone = format!("{name} isn't in the working tree.");
                     window.push_notification(Notification::info(gone), cx);
-                } else if is_text(&path) {
-                    cx.open_with_system(&path);
                 } else {
-                    cx.reveal_path(&path);
+                    open_file::open(&path, cx);
                 }
             });
         })
@@ -408,18 +403,6 @@ fn submodule(text: &TextDiff) -> State {
     );
     state.exact = (!exact.is_empty()).then(|| exact.into());
     state
-}
-
-/// Whether the system can only open such a file, and never run it.
-fn is_text(path: &Path) -> bool {
-    const TEXT: &[&str] = &[
-        "adoc", "c", "cc", "conf", "cpp", "cs", "css", "csv", "cxx", "dart", "go", "gradle", "h",
-        "hpp", "ini", "java", "json", "jsonc", "jsx", "kt", "less", "lock", "log", "markdown",
-        "md", "mm", "proto", "rs", "rst", "sass", "scala", "scss", "sql", "svelte", "swift",
-        "toml", "ts", "tsx", "txt", "vue", "yaml", "yml", "zig",
-    ];
-    let extension = path.extension().and_then(|extension| extension.to_str());
-    extension.is_some_and(|extension| TEXT.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
 /// A size as people read it.

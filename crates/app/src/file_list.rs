@@ -1008,7 +1008,7 @@ pub fn path_menu(menu: PopupMenu, workdir: Option<&Path>, files: &[FileItem]) ->
             .disabled(!few)
             .on_click(move |_, _, cx| {
                 for path in &on_disk {
-                    cx.open_with_system(path);
+                    crate::open_file::open(path, cx);
                 }
             }),
     )
