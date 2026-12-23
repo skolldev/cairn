@@ -2,8 +2,11 @@
 
 mod branches;
 mod commit;
+mod discard;
 mod index;
 mod integrate;
+mod kept;
+mod paths;
 mod remotes;
 mod stash;
 mod tags;
@@ -12,7 +15,9 @@ use std::path::Path;
 
 use cairn_write::{Git, Invocation, JobClass, Output, StartGate};
 
-use crate::{LocalWrite, Refresh};
+pub(crate) use kept::kept;
+
+use crate::{LocalWrite, PatchTarget, Refresh, Touched};
 
 /// What a Local write Job runs git with: where, the gate a Force quit closes, and where git's
 /// output goes as it is written.
@@ -92,7 +97,33 @@ impl Write<'_> {
 impl LocalWrite {
     /// Which Slots it can change.
     pub(crate) fn refresh(&self) -> Refresh {
-        Refresh::RefsAndStatus
+        match self {
+            // The worktree stays as it is, so only the entries the index changed can move
+            // between the lists. The paths are read too, in case the lists were out of date.
+            LocalWrite::Stage(paths) | LocalWrite::Unstage(paths) => Refresh::Index(Touched {
+                paths: paths
+                    .iter()
+                    .map(|path| path.as_bytes())
+                    .map(|path| path.strip_suffix(b"/").unwrap_or(path).to_vec())
+                    .collect(),
+                excludes: false,
+            }),
+            LocalWrite::StageAll
+            | LocalWrite::UnstageAll
+            | LocalWrite::ApplyPatch {
+                to: PatchTarget::Stage | PatchTarget::Unstage,
+                ..
+            } => Refresh::Index(Touched::default()),
+            LocalWrite::Discard(_)
+            | LocalWrite::RestoreDiscarded(_)
+            | LocalWrite::ApplyPatch {
+                to: PatchTarget::Discard,
+                ..
+            } => Refresh::Status,
+            LocalWrite::StashDrop(_) => Refresh::Refs,
+            // Some change any file, and so can a commit's hooks.
+            _ => Refresh::RefsAndStatus,
+        }
     }
 
     pub(crate) fn run(&self, write: &mut Write) -> Result<(), String> {
@@ -102,7 +133,8 @@ impl LocalWrite {
             LocalWrite::Unstage(paths) => index::unstage(write, paths),
             LocalWrite::UnstageAll => index::unstage_all(write),
             LocalWrite::ApplyPatch { patch, to } => index::apply(write, patch, *to),
-            LocalWrite::Discard(paths) => index::discard(write, paths),
+            LocalWrite::Discard(paths) => discard::discard(write, paths),
+            LocalWrite::RestoreDiscarded(copy) => kept::restore(write, copy),
             LocalWrite::Commit(request) => commit::commit(write, request),
             LocalWrite::SwitchDetached(id) => branches::switch_detached(write, id),
             LocalWrite::CreateBranch { name, at, switch } => {
