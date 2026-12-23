@@ -10,7 +10,7 @@ use crate::Intent;
 use crate::SwitchTarget;
 use crate::{
     CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions, LocalWrite, Oid,
-    PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery, switch,
+    PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery, switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -171,6 +171,25 @@ impl JobSnapshot {
             to,
             untracked: refusal.untracked,
         })
+    }
+
+    /// Undoes what this Job discarded, if it has ended and kept a copy.
+    pub fn restore_discarded(&self) -> Option<Intent> {
+        let discards = matches!(
+            self.kind,
+            JobKind::Write(
+                LocalWrite::Discard(_)
+                    | LocalWrite::ApplyPart {
+                        to: PatchTarget::Discard,
+                        ..
+                    }
+            )
+        );
+        if !discards || !matches!(self.state, JobState::Done(_)) {
+            return None;
+        }
+        let copy = writes::kept(&self.output)?;
+        Some(Intent::Write(LocalWrite::RestoreDiscarded(copy)))
     }
 }
 
