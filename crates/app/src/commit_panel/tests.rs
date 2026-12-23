@@ -59,6 +59,14 @@ fn head_message(repo: &Path) -> String {
     git(repo, &["log", "-1", "--format=%B"]).trim().to_owned()
 }
 
+/// The window with `repo` open and its refs read. Each Slot answers on its own, and until the refs
+/// are there the panel neither commits nor knows whose draft it holds.
+fn opened<'a>(cx: &'a mut TestAppContext, repo: &Path) -> App<'a> {
+    let mut app = open(cx, Some(repo));
+    app.until_shown("sidebar:refs/heads/main");
+    app
+}
+
 impl App<'_> {
     /// Waits until `selector` is drawn.
     fn until_shown(&mut self, selector: &str) {
@@ -134,7 +142,7 @@ impl App<'_> {
 #[gpui::test]
 fn space_stages_a_file_and_goes_on_to_the_next(cx: &mut TestAppContext) {
     let f = changed(&["a.txt", "b/b.txt", "c.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Unstaged:3");
 
     app.click("status:M:a.txt");
@@ -160,7 +168,7 @@ fn space_stages_a_file_and_goes_on_to_the_next(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_last_file_of_a_list_gives_way_to_the_one_before_it(cx: &mut TestAppContext) {
     let f = changed(&["a.txt", "b.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Unstaged:2");
 
     app.click("status:M:a.txt");
@@ -172,7 +180,7 @@ fn the_last_file_of_a_list_gives_way_to_the_one_before_it(cx: &mut TestAppContex
 #[gpui::test]
 fn a_shift_click_selects_a_range_and_stages_all_of_it(cx: &mut TestAppContext) {
     let f = changed(&["a.txt", "b.txt", "c.txt", "d.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Unstaged:4");
 
     app.click("status:M:b.txt");
@@ -191,7 +199,7 @@ fn a_shift_click_selects_a_range_and_stages_all_of_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn shift_and_the_arrows_grow_and_shrink_the_selection(cx: &mut TestAppContext) {
     let f = changed(&["a.txt", "b.txt", "c.txt", "d.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Unstaged:4");
 
     app.click("status:M:b.txt");
@@ -204,7 +212,7 @@ fn select_all_stays_within_its_list(cx: &mut TestAppContext) {
     let f = changed(&["a.txt", "b.txt", "c.txt"]);
     git(&f.repo, &["add", "a.txt"]);
     std::fs::write(f.repo.join("new file.txt"), "new\n").unwrap();
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Unstaged:3");
 
     app.click("status:M:b.txt");
@@ -220,7 +228,7 @@ fn select_all_stays_within_its_list(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_rows_button_acts_on_that_row_alone(cx: &mut TestAppContext) {
     let f = changed(&["a.txt", "b.txt", "c.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Unstaged:3");
 
     app.click("status:M:a.txt");
@@ -237,7 +245,7 @@ fn a_rows_button_acts_on_that_row_alone(cx: &mut TestAppContext) {
 fn unstaging_a_rename_takes_back_both_of_its_paths(cx: &mut TestAppContext) {
     let f = changed(&[]);
     git(&f.repo, &["mv", "file.txt", "moved.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("status:R:moved.txt");
 
     app.click("status:R:moved.txt");
@@ -249,7 +257,7 @@ fn unstaging_a_rename_takes_back_both_of_its_paths(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_file_staged_elsewhere_closes_its_diff(cx: &mut TestAppContext) {
     let f = changed(&["a.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Unstaged:1");
     app.click("status:M:a.txt");
     assert!(app.shown("unstaged:open:a.txt"));
@@ -262,7 +270,7 @@ fn a_file_staged_elsewhere_closes_its_diff(cx: &mut TestAppContext) {
 #[gpui::test]
 fn folders_stage_what_is_in_them(cx: &mut TestAppContext) {
     let f = changed(&["src/ui/a.txt", "src/ui/b.txt", "src/c.txt", "z.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Unstaged:4");
 
     app.click("tree");
@@ -278,7 +286,7 @@ fn folders_stage_what_is_in_them(cx: &mut TestAppContext) {
 fn the_shortcut_commits_and_clears_the_message(cx: &mut TestAppContext) {
     let f = changed(&["a.txt", "b.txt"]);
     git(&f.repo, &["add", "a.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Unstaged:1");
     app.until_shown("commit:button:Commit 1 file to main");
 
@@ -307,7 +315,7 @@ fn a_hook_that_refuses_leaves_the_message_and_shows_its_words(cx: &mut TestAppCo
     let f = changed(&["a.txt"]);
     git(&f.repo, &["add", "a.txt"]);
     hook(&f.repo, "commit-msg", "echo 'name a ticket' >&2\nexit 1\n");
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Staged:1");
     app.until_shown("count:Unstaged:0");
 
@@ -333,7 +341,7 @@ fn a_hook_that_refuses_leaves_the_message_and_shows_its_words(cx: &mut TestAppCo
 #[gpui::test]
 fn with_nothing_staged_only_the_button_stages_everything(cx: &mut TestAppContext) {
     let f = changed(&["a.txt", "b.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("commit:button:Stage all and commit");
 
     app.type_message("Say two");
@@ -351,7 +359,7 @@ fn with_nothing_staged_only_the_button_stages_everything(cx: &mut TestAppContext
 fn an_empty_message_commits_nothing(cx: &mut TestAppContext) {
     let f = changed(&["a.txt"]);
     git(&f.repo, &["add", "a.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Unstaged:0");
     app.until_shown("commit:button:Commit 1 file to main");
 
@@ -366,7 +374,7 @@ fn an_empty_message_commits_nothing(cx: &mut TestAppContext) {
 fn an_amend_starts_from_the_last_message_and_gives_the_draft_back(cx: &mut TestAppContext) {
     let f = changed(&["a.txt"]);
     git(&f.repo, &["add", "a.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Staged:1");
     app.until_shown("count:Unstaged:0");
 
@@ -393,7 +401,7 @@ fn an_amend_starts_from_the_last_message_and_gives_the_draft_back(cx: &mut TestA
 fn each_repository_keeps_its_draft(cx: &mut TestAppContext) {
     let one = changed(&["a.txt"]);
     let two = changed(&["b.txt"]);
-    let mut app = open(cx, Some(&one.repo));
+    let mut app = opened(cx, &one.repo);
     app.until_shown("status:M:a.txt");
     app.type_message("About a");
 
@@ -420,7 +428,7 @@ fn what_is_typed_while_git_commits_is_kept(cx: &mut TestAppContext) {
     let f = changed(&["a.txt"]);
     git(&f.repo, &["add", "a.txt"]);
     let release = slow_commit(&f);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Staged:1");
     app.until_shown("count:Unstaged:0");
 
@@ -444,7 +452,7 @@ fn a_commit_that_ends_after_its_repository_was_left_clears_that_draft(cx: &mut T
     let two = changed(&["b.txt"]);
     git(&one.repo, &["add", "a.txt"]);
     let release = slow_commit(&one);
-    let mut app = open(cx, Some(&one.repo));
+    let mut app = opened(cx, &one.repo);
     app.until_shown("count:Staged:1");
     app.until_shown("count:Unstaged:0");
     app.type_message("About a");
@@ -453,6 +461,7 @@ fn a_commit_that_ends_after_its_repository_was_left_clears_that_draft(cx: &mut T
 
     app.open_repo(&two.repo);
     app.until_shown("status:M:b.txt");
+    app.until("the other draft is empty", |app| app.message().is_empty());
     app.type_message("About b");
     release.release();
     app.until("the commit is done", |app| {
@@ -468,7 +477,7 @@ fn a_commit_that_ends_after_its_repository_was_left_clears_that_draft(cx: &mut T
 #[gpui::test]
 fn files_dragged_to_the_other_list_are_staged(cx: &mut TestAppContext) {
     let f = changed(&["a.txt", "b.txt", "c.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Unstaged:3");
 
     app.click("status:M:a.txt");
@@ -490,7 +499,7 @@ fn files_dragged_to_the_other_list_are_staged(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_pasted_message_has_no_carriage_returns(cx: &mut TestAppContext) {
     let f = changed(&["a.txt"]);
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("status:M:a.txt");
     app.cx
         .write_to_clipboard(gpui::ClipboardItem::new_string("One\r\n\r\nTwo\r\n".into()));
@@ -525,7 +534,7 @@ fn conflicted() -> Fixture {
 #[gpui::test]
 fn conflicts_have_their_own_section_and_stage_all_leaves_them(cx: &mut TestAppContext) {
     let f = conflicted();
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("count:Conflicts:1");
     app.until_shown("count:Unstaged:1");
 
@@ -546,7 +555,7 @@ fn conflicts_have_their_own_section_and_stage_all_leaves_them(cx: &mut TestAppCo
 #[gpui::test]
 fn a_resolved_merge_commits_with_gits_message(cx: &mut TestAppContext) {
     let f = conflicted();
-    let mut app = open(cx, Some(&f.repo));
+    let mut app = opened(cx, &f.repo);
     app.until_shown("take-theirs:file.txt");
     app.until("git's message is there", |app| {
         app.message().starts_with("Merge branch 'theirs'")
