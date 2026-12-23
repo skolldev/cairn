@@ -197,6 +197,24 @@ fn a_name_git_refuses_or_has_is_refused_in_the_dialog(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_reset_agreed_to_before_another_commit_was_made_does_not_lose_it(cx: &mut TestAppContext) {
+    let f = fixture();
+    let first = Oid::from_hex(rev(&f.repo, "main"));
+    f.commit("two");
+    let mut app = f.open(cx);
+    app.operate(|operations, window, cx| operations.reset(first, ResetMode::Hard, window, cx));
+    assert!(app.shown("dialog:note:1 commit on no other branch or tag will be lost."));
+
+    f.commit("three");
+    let three = rev(&f.repo, "main");
+    app.click("dialog:submit");
+    app.until_jobs_end();
+    // Seen red: a plain write went back past both.
+    assert_eq!(rev(&f.repo, "main"), three);
+    assert!(app.shown("job:failed"));
+}
+
+#[gpui::test]
 fn enter_never_deletes_a_branch_with_commits_of_its_own(cx: &mut TestAppContext) {
     let f = fixture();
     f.branch_with_work("spike");

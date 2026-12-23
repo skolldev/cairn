@@ -8,6 +8,7 @@ mod integrate;
 mod kept;
 mod paths;
 mod remotes;
+mod seen;
 pub(crate) mod stash;
 mod tags;
 

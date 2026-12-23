@@ -307,6 +307,10 @@ impl RepoService {
                 let span = tracing::info_span!("intent", kind = "write");
                 self.write_jobs.queue_write(write, span, None);
             }
+            Intent::WriteIfStill { seen, write } => {
+                let span = tracing::info_span!("intent", kind = "write_if_still");
+                self.write_jobs.queue_write_if_still(seen, write, span);
+            }
             Intent::ShowGraph(options) => {
                 let span = tracing::info_span!("intent", kind = "show_graph", options = ?options);
                 self.reads.show_graph(options, &span);

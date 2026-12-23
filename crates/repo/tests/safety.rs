@@ -244,3 +244,61 @@ fn a_hook_that_never_stops_talking_keeps_its_first_and_last_words() {
         assert!(said.len() < 300_000, "{}", said.len());
     }
 }
+
+/// The dialog said what goes, and then a commit was made, or another branch switched to, in a
+/// terminal or by a Job queued before this one.
+#[test]
+fn a_write_agreed_to_for_one_place_never_happens_in_another() {
+    let mut s = Sandbox::new(&[("a", "1\n")]);
+    let first = Oid::from_hex(s.git(&["rev-parse", "HEAD"]).trim());
+    s.git(&["branch", "other"]);
+    let on = |name: &str, target: &Oid| Head::Branch {
+        name: RefName::new(format!("refs/heads/{name}")),
+        target: Some(target.clone()),
+    };
+    let reset = LocalWrite::Reset {
+        to: first.clone(),
+        mode: ResetMode::Hard,
+    };
+    let delete = LocalWrite::DeleteBranch {
+        name: "other".to_owned(),
+        force: true,
+    };
+    let was = vec![Seen::Head(on("main", &first))];
+    let other = vec![Seen::Ref(RefName::new("refs/heads/other"), first.clone())];
+    s.git(&["commit", "--quiet", "--allow-empty", "-m", "since"]);
+    let since = Oid::from_hex(s.git(&["rev-parse", "HEAD"]).trim());
+    s.git(&["branch", "--force", "other", "main"]);
+
+    let mut write = |seen: &[Seen], write: &LocalWrite| {
+        let job = s.send(Intent::WriteIfStill {
+            seen: seen.to_vec(),
+            write: write.clone(),
+        });
+        assert_eq!(job.kind, JobKind::Write(write.clone()));
+        let at = |name| s.git(&["for-each-ref", "--format=%(objectname)", name]);
+        let ends = |name| at(name).trim() == since.as_str();
+        let untouched = ends("refs/heads/main") && ends("refs/heads/other");
+        (job.state == JobState::Done(Ok(())), untouched)
+    };
+    // Seen red: without the check, each of these lost the commit.
+    assert_eq!(write(&was, &reset), (false, true));
+    assert_eq!(write(&other, &delete), (false, true));
+    let main = Some(RefName::new("refs/heads/main"));
+    for elsewhere in [
+        Seen::Head(on("other", &since)),
+        Seen::Head(Head::Detached {
+            target: since.clone(),
+        }),
+        Seen::OnBranch(None),
+    ] {
+        assert_eq!(write(&[elsewhere], &reset), (false, true));
+    }
+
+    let still = [
+        Seen::Head(on("main", &since)),
+        Seen::OnBranch(main),
+        Seen::Ref(RefName::new("refs/heads/other"), since.clone()),
+    ];
+    assert_eq!(write(&still, &reset), (true, false));
+}

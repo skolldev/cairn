@@ -381,7 +381,7 @@ impl CommitBox {
             // An Intent goes to the open repository, so the commit isn't made in another.
             Some(Ok(())) if sent.staging => {
                 if open {
-                    self.send(sent.request, false);
+                    self.send(sent.request, false, cx);
                 }
             }
             Some(Ok(())) => {
@@ -412,7 +412,7 @@ impl CommitBox {
         cx.notify();
     }
 
-    fn send(&mut self, request: CommitRequest, staging: bool) {
+    fn send(&mut self, request: CommitRequest, staging: bool, cx: &App) {
         let sent = Sent {
             request,
             staging,
@@ -421,7 +421,12 @@ impl CommitBox {
             output: None,
         };
         if let JobKind::Write(write) = sent.kind() {
-            self.operations.write(write);
+            // An amend is of one commit, and a pull under way can bring another.
+            let seen = match &write {
+                LocalWrite::Commit(request) if request.amend => self.operations.head_seen(cx),
+                _ => Vec::new(),
+            };
+            self.operations.write_if_still(seen, write);
         }
         self.draft.sent = Some(sent);
     }
@@ -500,7 +505,7 @@ impl CommitBox {
                 sign_off: self.draft.sign_off,
             };
             self.draft.failure = None;
-            self.send(request, offer.stage_all);
+            self.send(request, offer.stage_all, cx);
         }
         cx.notify();
     }

@@ -1,6 +1,6 @@
 //! Branches and tags: making, naming and deleting them.
 
-use cairn_repo::{Intent, JobKind, LocalWrite, Oid, PushRequest, RefEntry, RefName};
+use cairn_repo::{Intent, JobKind, LocalWrite, Oid, PushRequest, RefEntry, RefName, Seen};
 use gpui::{App, Window};
 
 use super::dialogs::{Answers, Form, Verdict};
@@ -304,10 +304,13 @@ impl Operations {
             force,
         };
         let (name, target) = (name.to_owned(), target.clone());
+        // What was said to be lost, and what is offered back, is what the branch had then.
+        let full = RefName::new(format!("refs/heads/{name}"));
+        let seen = vec![Seen::Ref(full, target.clone())];
         self.after(JobKind::Write(write.clone()), move |this, window, cx| {
             this.offer_undelete(&name, target, window, cx);
         });
-        self.write(write);
+        self.write_if_still(seen, write);
     }
 
     /// git wouldn't delete it: it has commits nothing it was compared with has.

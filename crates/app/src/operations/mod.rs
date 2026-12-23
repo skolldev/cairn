@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use cairn_repo::{Intent, LocalWrite, PushRequest, RepoService};
+use cairn_repo::{Head, Intent, LocalWrite, PushRequest, RepoService, Seen};
 use gpui::{App, Entity, SharedString, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
@@ -55,6 +55,31 @@ impl Operations {
 
     pub fn write(&self, write: LocalWrite) {
         self.send(Intent::Write(write));
+    }
+
+    /// The write, unless what the user decided it on has moved since.
+    pub fn write_if_still(&self, seen: Vec<Seen>, write: LocalWrite) {
+        self.send(Intent::WriteIfStill { seen, write });
+    }
+
+    /// HEAD as the window shows it, for a write that would lose something else from anywhere
+    /// but there.
+    pub fn head_seen(&self, cx: &App) -> Vec<Seen> {
+        let refs = self.repo.read(cx).refs();
+        refs.map(|refs| Seen::Head(refs.head.clone()))
+            .into_iter()
+            .collect()
+    }
+
+    /// The branch HEAD is on as the window shows it, for a write that goes to that one.
+    fn branch_seen(&self, cx: &App) -> Vec<Seen> {
+        let refs = self.repo.read(cx).refs();
+        refs.map(|refs| match &refs.head {
+            Head::Branch { name, .. } => Seen::OnBranch(Some(name.clone())),
+            Head::Detached { .. } => Seen::OnBranch(None),
+        })
+        .into_iter()
+        .collect()
     }
 
     fn push_now(&self, push: PushRequest) {

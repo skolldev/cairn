@@ -13,7 +13,7 @@ use crate::tokens::Accounts;
 use crate::writes::Write;
 use crate::{
     JobId, JobKind, JobSnapshot, JobState, LocalWrite, Outbox, PullMode, Reads, RefName, Refresh,
-    switch,
+    Seen, switch,
 };
 
 /// What every new Job needs, shared with Jobs that start a Job of their own.
@@ -142,17 +142,41 @@ impl Writes {
         span: tracing::Span,
         follows: Option<JobId>,
     ) {
+        self.queue_checked(Vec::new(), write, span, follows);
+    }
+
+    /// Queues `write` as the WriteIfStill Intent does.
+    pub(crate) fn queue_write_if_still(
+        &self,
+        seen: Vec<Seen>,
+        write: LocalWrite,
+        span: tracing::Span,
+    ) {
+        self.queue_checked(seen, write, span, None);
+    }
+
+    fn queue_checked(
+        &self,
+        seen: Vec<Seen>,
+        write: LocalWrite,
+        span: tracing::Span,
+        follows: Option<JobId>,
+    ) {
         let refresh = write.refresh();
         self.queue(
             JobKind::Write(write.without_credentials()),
             span,
             follows,
             move |workdir, gate, output| {
-                write.run(&mut Write {
+                let mut run = Write {
                     workdir,
                     gate,
                     output,
-                })
+                };
+                for seen in &seen {
+                    seen.check(&run)?;
+                }
+                write.run(&mut run)
             },
             refresh,
             None,
