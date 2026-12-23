@@ -348,10 +348,8 @@ fn both_sides_of_a_diff_have_the_colours_of_their_whole_file() {
     let files = repo.unstaged();
     let file = &files[0];
     let all = |file: &FileDiff, old: &str, new: &str| {
-        let mut highlighter = DiffHighlighter::new(file, old, new).unwrap();
-        let mut highlights = highlighter.hunks(text(file), &go_on).unwrap();
-        highlighter.rest(&mut highlights, &go_on);
-        highlights
+        let highlighter = DiffHighlighter::new(file, old, new).unwrap();
+        highlighter.all(text(file), &go_on).unwrap()
     };
     let highlights = all(file, &old, &new);
     let name = path("a.rs");
@@ -385,6 +383,11 @@ fn both_sides_of_a_diff_have_the_colours_of_their_whole_file() {
 
     let mut stopped = DiffHighlighter::new(file, old.as_str(), new.as_str()).unwrap();
     assert_eq!(stopped.hunks(text(file), &|| true), None);
+    // Stopped only once the hunks are done, which isn't all of it.
+    let late = DiffHighlighter::new(&files[1], "", "fn a() {}\n".repeat(9)).unwrap();
+    let asked = Cell::new(0);
+    let stop = || asked.replace(asked.get() + 1) > 4;
+    assert_eq!(late.all(text(&files[1]), &stop), None);
 }
 
 #[test]

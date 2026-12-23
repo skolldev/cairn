@@ -256,7 +256,8 @@ const DECLARATIONS: &[&[u8]] = &[
 ];
 
 /// Highlights both sides of a file's diff: [`first`](Self::first) for what is on screen, then
-/// [`hunks`](Self::hunks) to be sure, then [`rest`](Self::rest) for the lines below.
+/// [`all`](Self::all) to be sure. In a long file, [`hunks`](Self::hunks) is sure sooner, and
+/// leaves the lines below them for [`rest`](Self::rest).
 pub struct DiffHighlighter {
     old: Option<Highlighter>,
     new: Option<Highlighter>,
@@ -351,6 +352,18 @@ impl DiffHighlighter {
         let done = finish(&mut self.old, old_end, &mut highlights.old)
             & finish(&mut self.new, new_end, &mut highlights.new);
         done.then_some(highlights)
+    }
+
+    /// The colours of every line of both sides: [`hunks`](Self::hunks) and then
+    /// [`rest`](Self::rest). `None` if `stop` returned `true`.
+    pub fn all(mut self, diff: &TextDiff, stop: &dyn Fn() -> bool) -> Option<Highlights> {
+        let mut highlights = self.hunks(diff, stop)?;
+        self.rest(&mut highlights, stop);
+        let done = |side: &Option<Highlighter>| {
+            let side = side.as_ref();
+            side.is_none_or(|side| side.line == side.file.len())
+        };
+        (done(&self.old) && done(&self.new)).then_some(highlights)
     }
 
     /// Adds the lines below the last hunk to what [`hunks`](Self::hunks) returned, for a view that
