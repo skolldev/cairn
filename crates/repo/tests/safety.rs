@@ -2,11 +2,12 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use cairn_repo::{Intent, JobState, LocalWrite, Oid, ResetMode, Snapshot, SwitchTarget};
-use common::Harness;
-use common::writing::Sandbox;
+use cairn_repo::{Intent, JobState, LocalWrite, Oid, RepoPath, ResetMode, Snapshot, SwitchTarget};
+use cairn_write::{Git, Invocation, JobClass};
+use common::writing::{Sandbox, put};
+use common::{Harness, git};
 
 /// `tracked` is a directory now, with a file git has never seen in it, and a change to `edited`
 /// keeps git from switching to `other`.
@@ -129,4 +130,51 @@ fn nothing_read_from_the_repository_before_an_open_comes_after_it() {
     });
     // Seen red: without `Outbox::opened`, all six Slots answered for `one`.
     assert!(seen.is_empty(), "{seen:?}");
+}
+
+/// The UI thread sends it, and an index can be large, and a disk slow or gone.
+#[test]
+fn an_open_never_makes_its_sender_wait_for_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("large");
+    git(dir.path(), &["init", "--quiet", repo.to_str().unwrap()]);
+    let empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+    let entries: String = (0..40_000)
+        .map(|n| format!("100644 {empty}\tdirectory{}/file{n}\n", n / 100))
+        .collect();
+    let index = Invocation::new(JobClass::LocalWrite, &repo)
+        .args(["update-index", "--index-info"])
+        .stdin(entries);
+    let made = Git::shared().unwrap().run(&index).unwrap();
+    assert!(made.status.success(), "{}", made.stderr_text());
+
+    let harness = Harness::start();
+    let asked = Instant::now();
+    harness.service.send(Intent::Open(repo));
+    let sent = asked.elapsed();
+    // Seen red: reading the index in `send` took 600 ms here.
+    assert!(sent < Duration::from_millis(100), "{sent:?}");
+    harness.drain_until(|s| matches!(s, Snapshot::Refs(_)));
+}
+
+/// As on a drive that is plugged in after Cairn opened what is on it.
+#[test]
+fn a_repository_that_could_not_be_watched_is_watched_once_it_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    common::assert_filesystem_events_available(dir.path());
+    let repo = dir.path().join("later");
+    let harness = Harness::start();
+    let untracked = |s: &Snapshot| match s {
+        Snapshot::Untracked(u) => Some(u.result.clone()),
+        _ => None,
+    };
+    harness.service.send(Intent::Open(repo.clone()));
+    harness.drain_until(|s| untracked(s).is_some_and(|u| u.is_err()));
+
+    git(dir.path(), &["init", "--quiet", repo.to_str().unwrap()]);
+    harness.service.send(Intent::Recheck);
+    harness.drain_until(|s| untracked(s).is_some_and(|u| u.is_ok()));
+    std::fs::write(repo.join("new"), "").unwrap();
+    // Seen red: without the second try at watching, nothing said so.
+    harness.drain_until(|s| untracked(s) == Some(Ok(vec![RepoPath::new("new")])));
 }

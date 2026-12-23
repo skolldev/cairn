@@ -103,7 +103,8 @@ pub enum Intent {
     /// Recheck: the user is looking again, as when the window gains focus. Reads again, in
     /// full, every Slot whose last Snapshot was an error, and nothing else (ADR 0009). It
     /// queues behind a running read as a refresh does. Counts never publish an error: a
-    /// failed count is tried again by the next count.
+    /// failed count is tried again by the next count. Where the repository couldn't be watched,
+    /// as on a disk that wasn't there yet, it reads everything and tries that again too.
     Recheck,
 }
 

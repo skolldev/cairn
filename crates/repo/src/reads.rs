@@ -126,8 +126,19 @@ impl Reads {
         }
     }
 
-    /// Reads everything an Open shows.
-    pub(crate) fn refresh(&self, path: &Path, asked: Asked) {
+    /// Reads everything an Open of `path` shows, unless another has come since.
+    pub(crate) fn first(&self, path: &Path, span: &tracing::Span) {
+        // Held across the submits, as `close` requires.
+        let open = self.open.lock().unwrap();
+        if open.as_deref() != Some(path) {
+            return;
+        }
+        let _entered = span.enter();
+        let asked = Asked {
+            running: Running::Supersede,
+            cause: "open",
+            span,
+        };
         self.refresh_refs(path, asked);
         self.refresh_status(path, asked);
         self.submit_state(path, asked);
