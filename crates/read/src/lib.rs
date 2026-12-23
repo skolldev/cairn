@@ -14,6 +14,7 @@
 //! CLI (#13), so an index-vs-worktree pass here would only repeat their work.
 
 mod commits;
+mod config;
 mod content;
 mod excludes;
 mod history;
@@ -85,6 +86,16 @@ impl Repo {
     /// config. The same as [`git_dir`](Self::git_dir) except in a linked worktree.
     pub fn common_dir(&self) -> PathBuf {
         self.0.to_thread_local().common_dir().to_path_buf()
+    }
+
+    /// The value git uses for this key, such as `user.name`: the last one set.
+    pub fn config(&self, key: &str) -> Option<String> {
+        config::value(&self.0.to_thread_local(), key)
+    }
+
+    /// Each remote with a URL, by name, and the first URL it has, which git fetches from.
+    pub fn remotes(&self) -> Vec<(String, String)> {
+        config::remotes(&self.0.to_thread_local())
     }
 
     /// Every ref Cairn shows: local and remote branches, tags, stashes and HEAD.

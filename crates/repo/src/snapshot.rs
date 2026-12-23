@@ -8,6 +8,7 @@ use cairn_graph::Layout;
 
 use crate::Intent;
 use crate::SwitchTarget;
+use crate::writes::branches;
 use crate::{
     CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions, LocalWrite, Oid,
     PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery, switch, writes,
@@ -164,6 +165,15 @@ impl JobSnapshot {
         let to = match &self.kind {
             JobKind::Switch { branch } => SwitchTarget::Branch(branch.clone()),
             JobKind::SwitchToRemote { remote } => SwitchTarget::Remote(remote.clone()),
+            JobKind::Write(LocalWrite::SwitchDetached(id)) => SwitchTarget::Detached(id.clone()),
+            JobKind::Write(LocalWrite::CreateBranch {
+                name,
+                at,
+                switch: true,
+            }) => SwitchTarget::New {
+                name: name.clone(),
+                at: at.clone(),
+            },
             _ => return None,
         };
         let refusal = switch::refusal(error)?;
@@ -190,6 +200,18 @@ impl JobSnapshot {
         }
         let copy = writes::kept(&self.output)?;
         Some(Intent::Write(LocalWrite::RestoreDiscarded(copy)))
+    }
+
+    /// The branch git refused to delete only because it isn't merged. Deleting it with `force`
+    /// loses its commits, so offer that behind a confirmation.
+    pub fn unmerged_branch(&self) -> Option<&str> {
+        match (&self.kind, &self.state) {
+            (
+                JobKind::Write(LocalWrite::DeleteBranch { name, force: false }),
+                JobState::Done(Err(error)),
+            ) => branches::is_unmerged(error, name).then_some(name),
+            _ => None,
+        }
     }
 }
 
