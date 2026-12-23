@@ -71,7 +71,7 @@ fn a_push_is_reported_as_running_and_updates_the_remote() {
     let tip = f.commit_to_push();
     let harness = Harness::start();
     let _release = Release(&f.release);
-    open(&harness, &f.repo);
+    let opened = open(&harness, &f.repo);
 
     harness.service.send(Intent::Push(PushRequest::Configured));
     let mut seen = Seen::default();
@@ -88,6 +88,15 @@ fn a_push_is_reported_as_running_and_updates_the_remote() {
     assert_eq!(job.state, JobState::Done(Ok(())), "{job:?}");
     // Seen red: a Job that runs anything but `git push` leaves the remote without it.
     assert_eq!(git(&f.remote, &["rev-parse", "refs/heads/pushed"]), tip);
+    // The refs shown follow, and with them the counts.
+    seen.until(&harness, |s| {
+        s.refs_after(opened.refs).is_some_and(|refs| {
+            let remote = &refs.result.as_ref().unwrap().remote;
+            remote.iter().any(|r| {
+                r.name.as_str() == "refs/remotes/origin/pushed" && r.target.as_str() == tip.trim()
+            })
+        })
+    });
 }
 
 #[test]

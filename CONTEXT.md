@@ -38,6 +38,10 @@ One purpose a Read Job serves, such as "file list for the selected commit". A Sl
 **Network Job**:
 A Job that talks to a remote. It stops only when the user asks.
 
+**Automatic fetch**:
+A fetch that the Repo service starts by itself every so often, when the user has turned that on. It asks nobody anything, and starts only while there is no other Network Job.
+_Avoid_: Background fetch, polling
+
 **Local write Job**:
 A Job that changes the local repository. Once started it always runs to completion.
 _Avoid_: Write (alone, because a push also writes)
