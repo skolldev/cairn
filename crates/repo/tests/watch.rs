@@ -113,13 +113,19 @@ fn quick_refreshes_of_one_slot_publish_only_newer_generations_and_never_a_stoppe
     // `Reads::submit` removed, this goes red at 0.3s but stays green at 0.02s.
     common::install_slow_clean_filter(&repo, dir.path(), "sleep 0.3\n");
     let harness = Harness::start();
-    // A fresh service numbers the Unstaged Slot's reads 1, 2, 3, ... one per Open. The
-    // watcher may add refreshes of its own, so later generations can be larger.
+    // A fresh service numbers the Unstaged Slot's reads 1, 2, 3, ... one per Open that has
+    // started its reads, as its State read, which takes no time, shows. The watcher may add
+    // refreshes of its own, so later generations can be larger.
     const OPENS: u64 = 20;
-    for _ in 0..OPENS {
-        harness.service.send(Intent::Open(repo.clone()));
-    }
     let mut seen = Seen::default();
+    for open in 1..=OPENS {
+        harness.service.send(Intent::Open(repo.clone()));
+        seen.until(&harness, |seen| {
+            let is_read =
+                |s: &Snapshot| matches!(s, Snapshot::State(s) if s.generation.get() >= open);
+            seen.all.iter().any(is_read)
+        });
+    }
     seen.until(&harness, |seen| {
         unstaged(&seen.all)
             .iter()
