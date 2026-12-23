@@ -79,7 +79,7 @@ fn tips(repo: &gix::Repository) -> Result<Vec<gix::ObjectId>, ReadError> {
 
 /// HEAD's commit, unless its branch is unborn. Any other failure is an error, for the Repo
 /// service to retry through git.
-fn head(repo: &gix::Repository) -> Result<Option<gix::ObjectId>, ReadError> {
+pub(crate) fn head(repo: &gix::Repository) -> Result<Option<gix::ObjectId>, ReadError> {
     let mut head = repo.head().map_err(err)?;
     let id = head.try_peel_to_id().map_err(err)?;
     Ok(id.map(|id| id.detach()))
