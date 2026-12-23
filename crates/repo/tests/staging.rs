@@ -558,7 +558,8 @@ fn chosen_lines_are_staged_unstaged_and_discarded_and_the_others_stay() {
     assert_eq!(staged(&s), "a\none\nb\nc\n");
     s.status();
 
-    // `three` is unstaged still, which isn't an edit made since.
+    // `three` is unstaged still, which isn't an edit made since. Seen red: with only the copy
+    // from before the discard to go by.
     let undo = job.restore_discarded().expect("a copy was kept");
     assert_eq!(s.send(undo.clone()).state, JobState::Done(Ok(())));
     assert_eq!(s.read("sp ace.txt"), edited);
