@@ -244,6 +244,8 @@ fn classify_path(
         {
             Some(Refresh::State)
         }
+        // This worktree's own config, such as its `user.email`.
+        ("config.worktree", None) if dir == Dir::Own => Some(Refresh::State),
         // Excludes and `status.showUntrackedFiles` change Untracked; config can also rename
         // a remote.
         ("info", Some(exclude)) if exclude == "exclude" => Some(Refresh::Status),
