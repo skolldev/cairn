@@ -1,0 +1,95 @@
+//! What the user can do to a branch, a commit, a tag, a stash or a file: the dialogs that ask for
+//! a name or a yes, the context menus, and the Intents they end in. Every panel that offers one
+//! of these goes through here, so an operation asks the same question wherever it starts.
+
+mod command;
+mod dialogs;
+mod follow_up;
+mod history;
+mod menus;
+mod names;
+mod refs;
+mod remotes;
+mod stashes;
+mod sync;
+#[cfg(test)]
+mod tests;
+mod web;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use cairn_repo::{Intent, LocalWrite, PushRequest, RepoService};
+use gpui::{App, Entity, SharedString, Window};
+use gpui_component::WindowExt as _;
+use gpui_component::notification::Notification;
+
+use crate::repo_model::RepoModel;
+use follow_up::FollowUps;
+
+/// Cheap to clone: each panel holds its own.
+#[derive(Clone)]
+pub struct Operations {
+    service: Arc<RepoService>,
+    repo: Entity<RepoModel>,
+    follow_ups: Rc<RefCell<FollowUps>>,
+}
+
+impl Operations {
+    pub fn new(service: Arc<RepoService>, repo: Entity<RepoModel>) -> Self {
+        Self {
+            service,
+            repo,
+            follow_ups: Rc::default(),
+        }
+    }
+
+    pub fn repo(&self) -> &Entity<RepoModel> {
+        &self.repo
+    }
+
+    pub fn send(&self, intent: Intent) {
+        self.service.send(intent);
+    }
+
+    pub fn write(&self, write: LocalWrite) {
+        self.send(Intent::Write(write));
+    }
+
+    fn push_now(&self, push: PushRequest) {
+        self.send(Intent::Push(push));
+    }
+
+    /// Says why something the user asked for can't happen, when no dialog is open to say it.
+    fn tell(&self, message: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+        struct Told;
+        window.push_notification(Notification::info(message).id::<Told>(), cx);
+    }
+
+    /// Why nothing that moves HEAD can start: git is in the middle of something else.
+    fn busy(&self, cx: &App) -> Option<String> {
+        let in_progress = self.repo.read(cx).in_progress()?;
+        Some(format!(
+            "Finish or abort the {} in progress first",
+            in_progress.command()
+        ))
+    }
+}
+
+/// "1 commit", "2 commits".
+fn count(n: usize, thing: &str) -> String {
+    if n == 1 {
+        return format!("1 {thing}");
+    }
+    match thing.strip_suffix("ch") {
+        Some(stem) => format!("{n} {stem}ches"),
+        None => format!("{n} {thing}s"),
+    }
+}
+
+/// A full commit id shortened, and anything else as it is.
+fn shown(name: &str) -> &str {
+    let id = name.len() >= 40 && name.bytes().all(|b| b.is_ascii_hexdigit());
+    if id { &name[..7] } else { name }
+}

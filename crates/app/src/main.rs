@@ -16,6 +16,7 @@ mod fetch;
 #[cfg(debug_assertions)]
 mod frame_overlay;
 mod graph_view;
+mod icons;
 mod jobs;
 #[cfg(feature = "measure")]
 mod measure;
@@ -48,6 +49,7 @@ fn init(cx: &mut App) {
     settings::init(cx);
     theme::apply(true, cx);
     actions::bind_keys(cx);
+    refs_view::bind_keys(cx);
 }
 
 fn init_tracing() {
@@ -93,7 +95,7 @@ fn main() {
     measure::install_frame_source();
     let path = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(icons::Icons)
         .run(move |cx: &mut App| {
             #[cfg(feature = "measure")]
             measure::mark(cairn_budget::probe::Mark::Launched);

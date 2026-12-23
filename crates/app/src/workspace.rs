@@ -71,7 +71,7 @@ impl Workspace {
         let repo = cx.new(|_| RepoModel::default());
         let operations = Operations::new(service.clone(), repo.clone());
         let selection = cx.new(|_| Selection::new(service.clone()));
-        let refs = cx.new(|cx| RefsView::new(window, cx));
+        let refs = cx.new(|cx| RefsView::new(operations.clone(), selection.clone(), window, cx));
         let graph = cx.new(|cx| GraphView::new(operations.clone(), selection.clone(), window, cx));
         let commit_panel =
             cx.new(|cx| CommitPanel::new(operations.clone(), selection.clone(), window, cx));
@@ -128,6 +128,7 @@ impl Workspace {
                 service.clone(),
                 woken,
                 bridge::Views {
+                    operations: operations.clone(),
                     refs: refs.clone(),
                     status: commit_panel.clone(),
                     quit: quit.clone(),

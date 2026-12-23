@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use cairn_repo::{DiffRequest, DiffSource, Intent, Oid, RepoPath, RepoService};
-use gpui::Context;
+use gpui::{Context, EventEmitter};
 
 use crate::settings::Settings;
 
@@ -15,6 +15,12 @@ pub enum Selected {
     WorkingTree,
     Commit(Oid),
 }
+
+/// The user went to a commit from outside the graph, as by clicking a branch in the sidebar: the
+/// graph scrolls to its row.
+pub struct Reveal(pub Oid);
+
+impl EventEmitter<Reveal> for Selection {}
 
 pub struct Selection {
     service: Arc<RepoService>,
@@ -51,6 +57,13 @@ impl Selection {
         self.selected = selected;
         self.close_file(cx);
         cx.notify();
+    }
+
+    /// Selects a commit and has the graph scroll to it, though it was selected already.
+    pub fn reveal(&mut self, commit: Oid, cx: &mut Context<Self>) {
+        self.select(Selected::Commit(commit.clone()), cx);
+        self.close_file(cx);
+        cx.emit(Reveal(commit));
     }
 
     /// Opens a file's diff, as the settings say to show it.

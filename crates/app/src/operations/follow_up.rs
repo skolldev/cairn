@@ -1,0 +1,254 @@
+//! What comes after a Job the user asked for: the step that had to wait for it, a way back from
+//! what it did, or a way on when git refused.
+
+use std::rc::Rc;
+
+use cairn_repo::{JobId, JobKind, JobSnapshot, JobState, LocalWrite, Oid, PullMode, PushRequest};
+use gpui::{App, IntoElement, RenderOnce, SharedString, Window, prelude::*};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::notification::Notification;
+use gpui_component::{Sizable as _, WindowExt as _, h_flex};
+
+use super::{Operations, count};
+
+type Then = Box<dyn FnOnce(&Operations, &mut Window, &mut App)>;
+
+#[derive(Default)]
+pub struct FollowUps {
+    /// What to do once a Job of this kind has ended well. Dropped if it fails.
+    waiting: Vec<(JobKind, Then)>,
+    /// The newest Jobs that were followed up, since each can publish its end only once but
+    /// the window reads every Snapshot.
+    ended: Vec<JobId>,
+    /// The branches deleted since the user last asked for it, and where they were.
+    deleted: Vec<(String, Oid)>,
+}
+
+/// Notifications that offer a way on: a new one replaces the last.
+struct WayOn;
+
+impl Operations {
+    /// Runs `then` once the next Job of this kind has ended well, and never if it fails.
+    pub(super) fn after(
+        &self,
+        kind: JobKind,
+        then: impl FnOnce(&Operations, &mut Window, &mut App) + 'static,
+    ) {
+        let mut follow_ups = self.follow_ups.borrow_mut();
+        follow_ups.waiting.push((kind, Box::new(then)));
+    }
+
+    /// Every Job Snapshot passes through here.
+    pub fn job_changed(&self, job: &JobSnapshot, window: &mut Window, cx: &mut App) {
+        let ended = match &job.state {
+            JobState::Queued | JobState::Running => return,
+            JobState::Done(result) => Some(result),
+            JobState::Stopped => None,
+        };
+        let then = {
+            let mut follow_ups = self.follow_ups.borrow_mut();
+            if follow_ups.ended.contains(&job.id) {
+                return;
+            }
+            follow_ups.ended.push(job.id);
+            if follow_ups.ended.len() > 64 {
+                follow_ups.ended.remove(0);
+            }
+            let waiting = follow_ups
+                .waiting
+                .iter()
+                .position(|(kind, _)| *kind == job.kind);
+            waiting.map(|at| follow_ups.waiting.remove(at).1)
+        };
+        match ended {
+            Some(Ok(())) => {
+                if let Some(then) = then {
+                    then(self, window, cx);
+                }
+            }
+            Some(Err(error)) => self.refused(&job.kind, error, window, cx),
+            None => {}
+        }
+    }
+
+    fn refused(&self, kind: &JobKind, error: &str, window: &mut Window, cx: &mut App) {
+        match kind {
+            JobKind::Write(LocalWrite::DeleteBranch { name, force: false })
+                if error.contains("not fully merged") && !window.has_active_dialog(cx) =>
+            {
+                self.force_delete_branch(name, window, cx);
+            }
+            JobKind::Push(push) if rejected(error) => self.push_rejected(push, window, cx),
+            JobKind::Write(LocalWrite::IntegrateUpstream(PullMode::FastForwardOnly))
+                if diverged(error) =>
+            {
+                self.pull_diverged(window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// The remote has commits the branch doesn't: take them in, or replace them.
+    fn push_rejected(&self, push: &PushRequest, window: &mut Window, cx: &mut App) {
+        let repo = self.repo.read(cx);
+        let Some(current) = repo.branch().map(str::to_owned) else {
+            return;
+        };
+        let branch = match push {
+            PushRequest::Configured => current.clone(),
+            PushRequest::Branch { branch, .. } => branch.clone(),
+            _ => return,
+        };
+        let there = self.push_target(&branch, push, cx);
+        let Some((remote, to)) = there else {
+            return;
+        };
+        let title = format!("{remote}/{to} has commits {branch} doesn't");
+        let pull = self.clone();
+        let force = self.clone();
+        // Only the branch that is checked out can be pulled.
+        let pulls = branch == current && repo.local(&branch).is_some_and(|b| b.upstream.is_some());
+        let force_branch = branch.clone();
+        self.offer(
+            title,
+            "The push was rejected. Pull them in first, or replace them with yours.",
+            pulls.then(|| offer_button("Pull", true, move |window, cx| pull.pull(window, cx))),
+            offer_button("Force with lease…", false, move |window, cx| {
+                force.force_push(&force_branch, &remote, &to, window, cx);
+            }),
+            window,
+            cx,
+        );
+    }
+
+    /// Both sides have commits the other doesn't, which a fast-forward can't join.
+    fn pull_diverged(&self, window: &mut Window, cx: &mut App) {
+        let repo = self.repo.read(cx);
+        let branch = repo.head_name();
+        let upstream = repo
+            .branch()
+            .and_then(|name| repo.local(name)?.upstream.as_ref())
+            .map_or("its upstream".to_owned(), |up| up.name.short().to_owned());
+        let integrate = |mode| {
+            let this = self.clone();
+            move |_: &mut Window, _: &mut App| this.integrate(mode)
+        };
+        self.offer(
+            format!("{branch} and {upstream} have both moved on"),
+            "A fast-forward can't join them. Merge them, or put your commits on top.",
+            Some(offer_button("Merge", false, integrate(PullMode::Merge))),
+            offer_button("Rebase", false, integrate(PullMode::Rebase)),
+            window,
+            cx,
+        );
+    }
+
+    /// A new deletion begins: the branches of the last one can't be brought back from here on.
+    pub(super) fn forget_deleted(&self) {
+        self.follow_ups.borrow_mut().deleted.clear();
+    }
+
+    /// Says a branch was deleted, together with those deleted with it, and offers them back.
+    pub(super) fn offer_undelete(&self, name: &str, at: Oid, window: &mut Window, cx: &mut App) {
+        let deleted = {
+            let mut follow_ups = self.follow_ups.borrow_mut();
+            follow_ups.deleted.push((name.to_owned(), at));
+            follow_ups.deleted.clone()
+        };
+        let (message, label) = match &deleted[..] {
+            [(name, at)] => (
+                format!("Deleted {name}, which was at {}.", at.short(7)),
+                "Restore branch",
+            ),
+            _ => (
+                format!("Deleted {}.", count(deleted.len(), "branch")),
+                "Restore branches",
+            ),
+        };
+        let undo = self.clone();
+        let restore = offer_button(label, false, move |_, _| {
+            for (name, at) in &deleted {
+                undo.write(LocalWrite::CreateBranch {
+                    name: name.clone(),
+                    at: Some(at.to_string()),
+                    switch: false,
+                });
+            }
+        });
+        let note = Notification::success(message)
+            .id::<WayOn>()
+            .content(move |_, _, _| h_flex().pt_2().child(restore.clone()).into_any_element());
+        window.push_notification(note, cx);
+    }
+
+    fn offer(
+        &self,
+        title: impl Into<SharedString>,
+        message: &'static str,
+        first: Option<Offer>,
+        second: Offer,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let note = Notification::warning(message)
+            .id::<WayOn>()
+            .title(title)
+            .autohide(false)
+            .content(move |_, _, _| {
+                h_flex()
+                    .pt_2()
+                    .gap_2()
+                    .children(first.clone())
+                    .child(second.clone())
+                    .into_any_element()
+            });
+        window.push_notification(note, cx);
+    }
+}
+
+/// A button in a notification, which it closes.
+#[derive(Clone, IntoElement)]
+struct Offer {
+    label: &'static str,
+    primary: bool,
+    act: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+fn offer_button(
+    label: &'static str,
+    primary: bool,
+    act: impl Fn(&mut Window, &mut App) + 'static,
+) -> Offer {
+    Offer {
+        label,
+        primary,
+        act: Rc::new(act),
+    }
+}
+
+impl RenderOnce for Offer {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let label = self.label;
+        Button::new(label)
+            .debug_selector(move || format!("offer:{label}"))
+            .label(label)
+            .small()
+            .when(self.primary, |button| button.primary())
+            .on_click(move |_, window, cx| {
+                window.remove_notification::<WayOn>(cx);
+                (self.act)(window, cx);
+            })
+    }
+}
+
+/// Whether git's error is a remote refusing to lose commits, or a lease that no longer holds.
+fn rejected(error: &str) -> bool {
+    error.contains("[rejected]")
+        && ["non-fast-forward", "fetch first", "stale info"]
+            .iter()
+            .any(|reason| error.contains(reason))
+}
+
+fn diverged(error: &str) -> bool {
+    error.contains("Not possible to fast-forward") || error.contains("Diverging branches")
+}

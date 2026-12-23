@@ -1,0 +1,351 @@
+//! What moves HEAD's branch or adds to it: merge, rebase, cherry-pick, revert and reset. And
+//! discarding changes, which like a hard reset can't be undone.
+
+use cairn_repo::{Intent, JobKind, LocalWrite, MergeMode, Oid, RefEntry, RepoPath, ResetMode};
+use gpui::{App, SharedString, Window};
+
+use super::dialogs::{Answers, Form, Verdict};
+use super::{Operations, command, count, shown};
+
+const MERGES: [MergeMode; 4] = [
+    MergeMode::Default,
+    MergeMode::NoFastForward,
+    MergeMode::Squash,
+    MergeMode::FastForwardOnly,
+];
+
+const RESETS: [ResetMode; 3] = [ResetMode::Soft, ResetMode::Mixed, ResetMode::Hard];
+
+impl Operations {
+    /// Asks how, and merges this branch, tag or commit into HEAD.
+    pub fn merge(&self, what: &str, window: &mut Window, cx: &mut App) {
+        let into = self.repo.read(cx).head_name();
+        let write = {
+            let what = what.to_owned();
+            move |answers: &Answers| LocalWrite::Merge {
+                what: what.clone(),
+                mode: MERGES[answers.choice("mode")],
+            }
+        };
+        let this = self.clone();
+        let check = {
+            let (this, write) = (this.clone(), write.clone());
+            move |answers: &Answers, cx: &App| {
+                Verdict::ready(match MERGES[answers.choice("mode")] {
+                    MergeMode::Squash => "Squash",
+                    MergeMode::FastForwardOnly => "Fast-forward",
+                    _ => "Merge",
+                })
+                .refusal(this.busy(cx))
+                .command(command::write(&write(answers)))
+            }
+        };
+        Form::new(format!("Merge {} into {into}", shown(what)))
+            .choice(
+                "mode",
+                options([
+                    (
+                        "Merge",
+                        "Fast-forward if it can, and make a merge commit otherwise",
+                    ),
+                    ("No fast-forward", "Always make a merge commit"),
+                    (
+                        "Squash",
+                        "Stage all of its changes as one, for you to commit",
+                    ),
+                    (
+                        "Fast-forward only",
+                        "Move the branch up, or fail if it has commits of its own",
+                    ),
+                ]),
+                0,
+            )
+            .check(check)
+            .open(&self.repo, window, cx, move |answers, _, _| {
+                this.write(write(answers));
+            });
+    }
+
+    /// Moves HEAD's branch up to this branch, tag or commit, and fails if that would take more
+    /// than moving it.
+    pub fn fast_forward(&self, to: &str) {
+        self.write(LocalWrite::Merge {
+            what: to.to_owned(),
+            mode: MergeMode::FastForwardOnly,
+        });
+    }
+
+    /// Asks first, and rebases HEAD's branch onto this branch, tag or commit.
+    pub fn rebase(&self, onto: &str, window: &mut Window, cx: &mut App) {
+        let repo = self.repo.read(cx);
+        let branch = repo.head_name();
+        let pushed = repo
+            .branch()
+            .and_then(|name| repo.local(name)?.upstream.as_ref())
+            .filter(|up| up.target.is_some())
+            .map(|up| up.name.short().to_owned());
+        let write = LocalWrite::Rebase {
+            onto: onto.to_owned(),
+        };
+        let about = format!(
+            "The commits of {branch} that {} doesn't have are made again on top of it, with new \
+             ids.",
+            shown(onto)
+        );
+        let this = self.clone();
+        let check = {
+            let (this, write) = (this.clone(), write.clone());
+            move |_: &Answers, cx: &App| {
+                let mut verdict = Verdict::ready("Rebase")
+                    .refusal(this.busy(cx))
+                    .command(command::write(&write));
+                if let Some(upstream) = &pushed {
+                    verdict = verdict.note(format!(
+                        "If some of them are on {upstream} already, the next push has to replace \
+                         them there."
+                    ));
+                }
+                verdict
+            }
+        };
+        Form::new(format!("Rebase {branch} onto {}", shown(onto)))
+            .about(about)
+            .check(check)
+            .open(&self.repo, window, cx, move |_, _, _| {
+                this.write(write.clone());
+            });
+    }
+
+    /// Asks first, and applies these commits to HEAD, oldest first.
+    pub fn cherry_pick(&self, commits: Vec<Oid>, window: &mut Window, cx: &mut App) {
+        let onto = self.repo.read(cx).head_name();
+        let title = format!("Cherry-pick {} onto {onto}", named(&commits));
+        let about = if commits.len() == 1 {
+            "A new commit makes the same changes there."
+        } else {
+            "New commits make the same changes there, oldest first."
+        };
+        let write = LocalWrite::CherryPick(commits);
+        self.ask_commit(title, about, "Cherry-pick", write, window, cx);
+    }
+
+    /// Asks first, and undoes these commits with new ones, newest first.
+    pub fn revert(&self, commits: Vec<Oid>, window: &mut Window, cx: &mut App) {
+        let on = self.repo.read(cx).head_name();
+        let title = format!("Revert {} on {on}", named(&commits));
+        let about = if commits.len() == 1 {
+            "A new commit takes its changes back. The commit itself stays."
+        } else {
+            "New commits take their changes back, newest first. The commits themselves stay."
+        };
+        let write = LocalWrite::Revert(commits);
+        self.ask_commit(title, about, "Revert", write, window, cx);
+    }
+
+    fn ask_commit(
+        &self,
+        title: String,
+        about: &'static str,
+        button: &'static str,
+        write: LocalWrite,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let this = self.clone();
+        let check = {
+            let (this, write) = (this.clone(), write.clone());
+            move |_: &Answers, cx: &App| {
+                Verdict::ready(button)
+                    .refusal(this.busy(cx))
+                    .command(command::write(&write))
+            }
+        };
+        Form::new(title)
+            .about(about)
+            .check(check)
+            .open(&self.repo, window, cx, move |_, _, _| {
+                this.write(write.clone());
+            });
+    }
+
+    /// Asks which kind of reset, starting with `mode`, and says what a hard one loses.
+    pub fn reset(&self, to: Oid, mode: ResetMode, window: &mut Window, cx: &mut App) {
+        let repo = self.repo.read(cx);
+        let branch = repo.head_name();
+        let left = self.left_behind(&to, cx);
+        let write = {
+            let to = to.clone();
+            move |answers: &Answers| LocalWrite::Reset {
+                to: to.clone(),
+                mode: RESETS[answers.choice("mode")],
+            }
+        };
+        let this = self.clone();
+        let check = {
+            let (this, write, branch) = (this.clone(), write.clone(), branch.clone());
+            move |answers: &Answers, cx: &App| {
+                let write = write(answers);
+                let mode = RESETS[answers.choice("mode")];
+                let mut verdict = Verdict::ready("Reset").command(command::write(&write));
+                // A hard reset is git's own way out of a merge; the others refuse in one.
+                if mode != ResetMode::Hard {
+                    if let Some(n) = left.filter(|n| *n > 0) {
+                        verdict = verdict.note(format!(
+                            "{} leave {branch}. Their changes stay with you.",
+                            count(n, "commit")
+                        ));
+                    }
+                    return verdict.refusal(this.busy(cx).filter(|_| mode == ResetMode::Soft));
+                }
+                verdict = Verdict::ready("Reset and lose changes")
+                    .danger()
+                    .command(command::write(&write));
+                match this.repo.read(cx).uncommitted() {
+                    Some(changed) if changed.is_empty() => {
+                        verdict = verdict.note("You have no uncommitted changes to lose.");
+                    }
+                    Some(changed) => {
+                        verdict = verdict
+                            .list(changed.iter().map(|path| path.to_string()))
+                            .lose(format!(
+                                "Uncommitted changes in {} will be lost for good.",
+                                count(changed.len(), "file")
+                            ));
+                    }
+                    None => {
+                        verdict = verdict.lose("Uncommitted changes will be lost for good.");
+                    }
+                }
+                match left {
+                    Some(0) => verdict,
+                    Some(n) => verdict.lose(format!(
+                        "{} on no other branch or tag will be lost.",
+                        count(n, "commit")
+                    )),
+                    None => verdict.warn(format!(
+                        "Commits that only {branch} has and that this leaves out will be lost."
+                    )),
+                }
+            }
+        };
+        let chosen = RESETS.iter().position(|m| *m == mode).unwrap_or(1);
+        Form::new(format!("Reset {branch} to {}", to.short(7)))
+            .choice(
+                "mode",
+                options([
+                    ("Soft", "Move the branch, and keep every change staged"),
+                    (
+                        "Mixed",
+                        "Move the branch, and keep every change, but unstaged",
+                    ),
+                    (
+                        "Hard",
+                        "Move the branch, and make every file as it is in that commit",
+                    ),
+                ]),
+                chosen,
+            )
+            .check(check)
+            .open(&self.repo, window, cx, move |answers, _, _| {
+                this.write(write(answers));
+            });
+    }
+
+    /// Asks first, then throws away these files' unstaged changes.
+    pub fn discard(&self, paths: Vec<RepoPath>, window: &mut Window, cx: &mut App) {
+        if paths.is_empty() {
+            return;
+        }
+        let untracked = self.repo.read(cx).untracked();
+        let deleted = paths.iter().filter(|path| untracked.contains(path)).count();
+        let changed = paths.len() - deleted;
+        let title = match &paths[..] {
+            [path] if deleted == 1 => format!("Delete {}", file_name(path)),
+            [path] => format!("Discard changes in {}", file_name(path)),
+            _ => format!("Discard changes in {}", count(paths.len(), "file")),
+        };
+        let list: Vec<String> = paths.iter().map(ToString::to_string).collect();
+        let check = move |_: &Answers, _: &App| {
+            let mut verdict = Verdict::ready(match (changed, deleted) {
+                (0, 1) => "Delete file".to_owned(),
+                (0, n) => format!("Delete {}", count(n, "file")),
+                _ => "Discard changes".to_owned(),
+            })
+            .danger()
+            .list(list.clone());
+            if changed > 0 {
+                verdict = verdict.lose(
+                    "Their unstaged changes will be lost for good. What is staged stays staged.",
+                );
+            }
+            if deleted > 0 {
+                let which = if deleted == 1 {
+                    "1 file git doesn't track will be deleted.".to_owned()
+                } else {
+                    format!("{deleted} files git doesn't track will be deleted.")
+                };
+                verdict = verdict.lose(which);
+            }
+            verdict
+        };
+        let this = self.clone();
+        Form::new(title)
+            .check(check)
+            .open(&self.repo, window, cx, move |_, _, _| {
+                this.write(LocalWrite::Discard(paths.clone()));
+            });
+    }
+
+    /// Switches to a branch, and does `then` once that has worked: the way to do something to a
+    /// branch that isn't checked out.
+    pub(super) fn on_branch(
+        &self,
+        branch: &str,
+        then: impl FnOnce(&Operations, &mut Window, &mut App) + 'static,
+    ) {
+        let kind = JobKind::Switch {
+            branch: branch.to_owned(),
+        };
+        self.after(kind, then);
+        self.send(Intent::Switch(branch.to_owned()));
+    }
+
+    /// How many commits this branch has that nothing else has: no other branch, tag or stash,
+    /// here or on a remote. `None` when the graph can't tell.
+    pub(super) fn only_on(&self, branch: &RefEntry, cx: &App) -> Option<usize> {
+        let _ = (branch, cx);
+        None
+    }
+
+    /// The local branches whose every commit HEAD has too, but for the one it is on and those a
+    /// remote has as its default. `None` when the graph can't tell yet.
+    pub(super) fn merged(&self, cx: &App) -> Option<Vec<String>> {
+        let _ = cx;
+        None
+    }
+
+    /// How many commits nothing has any more once HEAD's branch is reset to `to`.
+    fn left_behind(&self, to: &Oid, cx: &App) -> Option<usize> {
+        let _ = (to, cx);
+        None
+    }
+}
+
+fn options<const N: usize>(
+    options: [(&'static str, &'static str); N],
+) -> [(SharedString, SharedString); N] {
+    options.map(|(label, does)| (label.into(), does.into()))
+}
+
+fn named(commits: &[Oid]) -> String {
+    match commits {
+        [one] => one.short(7).to_owned(),
+        _ => count(commits.len(), "commit"),
+    }
+}
+
+fn file_name(path: &RepoPath) -> String {
+    let path = path.to_string();
+    let name = path.trim_end_matches('/');
+    name.rsplit('/').next().unwrap_or(name).to_owned()
+}
