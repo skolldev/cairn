@@ -23,8 +23,9 @@ DisableDirPage=auto
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.18362
-; A running Cairn is asked to close, which waits for the git commands that change a repository.
-CloseApplications=yes
+; Setup would close a running Cairn as Windows does when it shuts down, and GPUI then exits at
+; once, even while git is changing a repository. So the user closes it: see CairnIsRunning.
+CloseApplications=no
 RestartApplications=no
 ChangesEnvironment=yes
 SetupIconFile=..\..\assets\icon\cairn.ico
@@ -61,6 +62,36 @@ Filename: "{app}\cairn.exe"; Description: "{cm:LaunchProgram,Cairn}"; Flags: now
 [Code]
 const
   EnvironmentKey = 'Environment';
+  CloseCairn = 'Cairn is running. Close it, and then try again.';
+
+{ Windows lets nobody write to a program that is running. }
+function CairnIsRunning(): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := False;
+  if FileExists(ExpandConstant('{app}\cairn.exe')) then
+  try
+    Stream := TFileStream.Create(ExpandConstant('{app}\cairn.exe'), fmOpenReadWrite or fmShareDenyNone);
+    Stream.Free;
+  except
+    Result := True;
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if CairnIsRunning() then
+    Result := CloseCairn;
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := not CairnIsRunning();
+  if not Result then
+    SuppressibleMsgBox(CloseCairn, mbError, MB_OK, IDOK);
+end;
 
 { The user's PATH without Cairn's folder, and whether it was there. Every other entry keeps its
   spelling and place. }

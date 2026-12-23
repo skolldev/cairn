@@ -2,7 +2,7 @@
 
 Cairn runs the git you already have, version 2.37 or newer. On Windows that's [Git for Windows](https://git-scm.com/download/win). On macOS, a git from Homebrew or the Xcode Command Line Tools (`xcode-select --install`) will do.
 
-Get Cairn from the [releases page](https://github.com/skolldev/cairn/releases). It never looks for updates by itself: to update, install the newer version over the old one.
+Get Cairn from the [releases page](https://github.com/skolldev/cairn/releases). It never looks for updates by itself: to update, close Cairn and install the newer version over the old one.
 
 ## Windows
 
