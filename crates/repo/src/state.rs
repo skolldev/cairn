@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use cairn_write::Output;
 
+use crate::credentials::without_credentials;
 use crate::scheduler::JobContext;
 use crate::{InProgress, Oid, Remote, RepoState, fallback};
 
@@ -319,22 +320,10 @@ fn line_starting(text: &str, prefix: &str) -> Option<usize> {
 }
 
 fn remote(name: String, url: &str) -> Remote {
+    let shown = without_credentials(url);
     Remote {
         name,
-        url: without_password(url),
-    }
-}
-
-/// `https://user:secret@host/path` without `:secret`. The `user@host:path` form of an SSH URL
-/// holds none.
-fn without_password(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let user = rest[..host_end].rfind('@').map(|at| &rest[..at]);
-    match user.and_then(|user| user.split_once(':').map(|(name, _)| (name, user.len()))) {
-        Some((name, end)) => format!("{scheme}://{name}{}", &rest[end..]),
-        None => url.to_owned(),
+        hides_sign_in: shown != url,
+        url: shown,
     }
 }

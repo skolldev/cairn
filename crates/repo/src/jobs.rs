@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use cairn_write::{StartGate, Stop};
 
+use crate::credentials::{hide, hide_live};
 use crate::network::{self, Ended, Transfer};
 use crate::scheduler::QueueHandle;
 use crate::tokens::Accounts;
@@ -144,7 +145,7 @@ impl Writes {
     ) {
         let refresh = write.refresh();
         self.queue(
-            JobKind::Write(write.clone()),
+            JobKind::Write(write.shown()),
             span,
             follows,
             move |workdir, gate, output| {
@@ -451,14 +452,23 @@ pub(crate) struct JobPublisher {
 }
 
 impl JobPublisher {
+    /// Publishes where the Job stands, without any credentials that git, a hook or a remote wrote
+    /// into its output or its error.
     pub(crate) fn publish(&self, state: JobState, output: &str) {
+        let (state, output) = match state {
+            JobState::Done(Err(error)) => {
+                (JobState::Done(Err(hide(&error).into_owned())), hide(output))
+            }
+            JobState::Running => (state, hide_live(output)),
+            _ => (state, hide(output)),
+        };
         self.outbox.publish_job(Arc::new(JobSnapshot {
             id: self.id,
             kind: self.kind.clone(),
             workdir: self.workdir.clone(),
             state,
-            output: output.to_owned(),
-            progress: last_line(output),
+            progress: last_line(&output),
+            output: output.into_owned(),
             span: self.span.clone(),
             follows: self.follows,
             automatic: self.automatic,

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use cairn_diff::Selection;
 
+use crate::credentials::without_credentials;
 use crate::{ChangeKind, DiffRequest, FileChange, FileDiff, Oid, RefName, RepoPath};
 
 /// One change to the local repository. Paths are never empty.
@@ -140,6 +141,9 @@ pub enum LocalWrite {
     StashDrop(StashRef),
     AddRemote {
         name: String,
+        /// The Job's Snapshot shows it without any username or password, as [`SetRemoteUrl`]'s.
+        ///
+        /// [`SetRemoteUrl`]: Self::SetRemoteUrl
         url: String,
     },
     RenameRemote {
@@ -167,6 +171,21 @@ impl LocalWrite {
             }
         }
         Self::Unstage(paths)
+    }
+
+    /// This write as a Job's Snapshot names it, with no credentials in a URL.
+    pub(crate) fn shown(&self) -> Self {
+        match self {
+            Self::AddRemote { name, url } => Self::AddRemote {
+                name: name.clone(),
+                url: without_credentials(url),
+            },
+            Self::SetRemoteUrl { name, url } => Self::SetRemoteUrl {
+                name: name.clone(),
+                url: without_credentials(url),
+            },
+            other => other.clone(),
+        }
     }
 }
 

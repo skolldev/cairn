@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use cairn_write::StartGate;
 
 use crate::auto_fetch::AutoFetch;
+use crate::credentials::without_credentials;
 use crate::jobs::{Jobs, Network, Next, Writes};
 use crate::outbox::Pending;
 use crate::queries::read_history;
 use crate::reads::{Asked, Shown};
 use crate::scheduler::{JobQueue, Lane, Qos, Running, Slot};
-use crate::tokens::{self, Accounts, without_credentials};
+use crate::tokens::{self, Accounts};
 use crate::{
     Intent, JobKind, LocalWrite, Oid, Outbox, Reads, Refresh, Snapshot, SwitchTarget, Tokens,
     ahead_behind, fallback, graph, narrow, network, stash, watch,

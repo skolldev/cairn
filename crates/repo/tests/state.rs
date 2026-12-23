@@ -260,12 +260,12 @@ fn assert_the_remotes(state: &RepoState) {
     assert_eq!(
         remotes,
         [
-            ("Alps", "https://ada@example.invalid/alps.git"),
+            ("Alps", "https://example.invalid/alps.git"),
             ("a/b.c", "ssh://git@example.invalid:2222/a@b.git"),
             ("at", "https://example.invalid/a:b@c"),
             ("scp", "git@example.invalid:ada/x.git"),
-            ("token", "https://@example.invalid"),
-            ("zoo", "https://ada@example.invalid/zoo.git"),
+            ("token", "https://example.invalid"),
+            ("zoo", "https://example.invalid/zoo.git"),
         ]
     );
 }

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::credentials::hide;
 use crate::outbox::{Latest, Pending};
 use crate::queries::{read_refs, read_staged, read_unstaged, read_untracked};
 use crate::scheduler::{JobContext, Running, Slot};
@@ -432,7 +433,7 @@ impl Reads {
         let path = path.to_path_buf();
         let span = asked.span.clone();
         slot.submit(asked.running, asked.cause, move |job| {
-            let result = read(&path, job);
+            let result = read(&path, job).map_err(|error| hide(&error).into_owned());
             if !job.is_current() {
                 tracing::debug!("superseded while running; result dropped");
                 return;
@@ -478,7 +479,8 @@ impl Reads {
                     }),
                 );
             };
-            publish(read(&path, job, &mut |answer| publish(Ok(answer))));
+            let result = read(&path, job, &mut |answer| publish(Ok(answer)));
+            publish(result.map_err(|error| hide(&error).into_owned()));
         });
     }
 }

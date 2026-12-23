@@ -8,6 +8,7 @@
 mod ahead_behind;
 mod auto_fetch;
 mod commits;
+mod credentials;
 mod diff;
 mod fallback;
 mod graph;

@@ -49,8 +49,11 @@ impl InProgress {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Remote {
     pub name: String,
-    /// `remote.<name>.url`, with any password in it removed.
+    /// `remote.<name>.url` without what signs in to it: a password, and over http(s) the user name
+    /// too, which can be a token.
     pub url: String,
+    /// Something was left out of `url`. A new URL replaces that too.
+    pub hides_sign_in: bool,
 }
 
 /// The repository's state beyond its refs and files.
