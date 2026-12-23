@@ -8,16 +8,19 @@ Cairn is young: its layout still changes, and there may be no release yet.
 
 ## What it does
 
-- **Sidebar:** local branches, remote branches, tags and stashes. Double-click a branch to switch to it.
-- **Commit graph:** every branch's history in lanes, with the working tree as the top row.
+- **Sidebar:** local branches, remote branches, tags, stashes, worktrees and submodules. Double-click a branch to switch to it, or drag it onto another to merge or rebase.
+- **Commit graph:** every branch's history in lanes, with the working tree as the top row. Search it by message, author or id, and compare any two commits or branches.
 - **Staging:** by file, hunk or single line, beside the commit message.
 - **Diffs:** unified or side by side, with syntax highlighting. They match what `git diff` shows. A changed picture is shown as it was and as it is.
 - **Everyday git:** commit, branch, merge, rebase, cherry-pick, stash and tag. A merge or rebase that stops on a conflict is resolved right there, with both sides above and the result below, or in your `git mergetool`.
+- **Interactive rebase:** reorder, reword, squash, edit and drop commits, with the outcome shown as you go.
+- **History and blame:** a file's versions side by side with what changed, and blame that can go back to before a change.
+- **Undo:** takes back the last commit, merge, rebase, reset, discard or deleted branch, including what you did in a terminal.
 - **Remotes:** fetch, pull and push, with the credential helper and SSH keys git already uses, or a token for GitHub and Azure DevOps.
 
 What you change in a terminal shows up in Cairn by itself, so the two work side by side.
 
-It has no pull requests, no interactive rebase and no submodule management.
+It has no pull requests or issues: it opens your remote's own pages for those.
 
 ## Speed is the goal
 

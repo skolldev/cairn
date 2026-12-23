@@ -15,7 +15,7 @@ Rust workspace of eight crates. Only `app` depends on the UI framework.
 - UI: gpui-component 1.1.0, pinned exactly, which pins Zed's own `gpui` 0.3.0. Rust 1.100.0.
 - Reads: gix, pinned to an exact revision, on background threads, returned as immutable snapshots. Cases gix can't handle fall back to the `git` CLI.
 - Writes: the `git` CLI, as Jobs. Local write Jobs always run to completion; Network Jobs stop only when the user asks.
-- Diff and highlighting: `gix-diff`'s imara-diff, using the repo's `diff.algorithm`, and syntect. Cache: redb. Watching: notify. Async: no tokio in the MVP. Jobs run on threads owned by the `repo` crate, and GPUI executors are for UI-side async only.
+- Diffs: git's own patch output, parsed (ADR 0010). Highlighting: Cairn's own readers for the everyday languages, and syntect for the rest (ADR 0014). No cache (ADR 0013). Watching: notify. Async: no tokio in the MVP. Jobs run on threads owned by the `repo` crate, and GPUI executors are for UI-side async only.
 - Kill switch: if GPUI text input, scrolling or focus block for more than two weeks in Phase 0, GPUI is a no-go and every crate except `app` is kept. Tauri 2 + Angular must pass the same spikes first. It probably can't meet launch or 8 ms scrolling on macOS, so adopting it would mean accepting different budgets.
 
 Full plan: `Git Client (GPUI + gix) Project Plan.md`.
@@ -52,7 +52,7 @@ When speed, absence of bloat and git fidelity conflict, speed wins. A feature th
 **MVP scope**
 
 - Sidebar: local branches, remote branches, tags and stashes. Double-click checks out, and a remote branch becomes a tracking branch.
-- Commit graph: lanes, ref badges, a WIP row on top, instant scrolling through 100k+ commits.
+- Commit graph: lanes, ref badges, the working tree as the first row, instant scrolling through 100k+ commits.
 - Commit and WIP panel: changed files, hunk- and line-level staging, commit message box.
 - Diff viewer: unified and side-by-side, with syntax highlighting.
 - Network: fetch, pull and push, with token auth for GitHub and Azure DevOps.
@@ -69,7 +69,9 @@ When speed, absence of bloat and git fidelity conflict, speed wins. A feature th
 - Minimum git version is 2.37.
 - Windows parity is required. Every phase gate and budget applies to both OSes, and GPUI failing on Windows is a no-go for GPUI.
 
-**Not in the MVP:** PRs, issue trackers, provider avatars, an interactive rebase UI, drag-and-drop merge or rebase, and submodule or LFS management UI.
+**Beyond the MVP, built since:** an interactive rebase editor (ADR 0016), undo, file history and blame, comparing commits, worktrees, submodules, repository tabs and a command palette.
+
+**Not in Cairn:** PRs, issue trackers, provider avatars, and LFS management.
 
 **Never:** AI commit messages, AI anything, telemetry, accounts.
 
@@ -83,12 +85,12 @@ When speed, absence of bloat and git fidelity conflict, speed wins. A feature th
 
 - Working name: Cairn (lowercase `cairn` in the repo).
 - "No AI, no telemetry, no accounts" is a permanent product commitment and the stated reason the project exists.
-- No logo, voice guide or identity assets exist yet.
+- The app icon is `assets/icon/cairn.svg`: a stack of stones. No voice guide exists yet.
 
 ## Evidence on Hand
 
 - `Git Client (GPUI + gix) Project Plan.md` holds the scope, architecture, phases, budgets and risks.
-- No product code or users exist yet. Phase 0 spikes measured the framework and gix, but most Budgets are still unproven. Never present a Budget as a measured result of Cairn, or as a proven win over GitKraken or Sublime Merge.
+- The product is built, and nobody has used it for daily work yet. The gate, two weeks of real work on both macOS and Windows, is still ahead. Most Budgets are still unproven. Never present a Budget as a measured result of Cairn, or as a proven win over GitKraken or Sublime Merge.
 - No testimonials, screenshots, licence, pricing or adoption figures exist. Do not invent them.
 
 ## Product Principles
