@@ -242,7 +242,7 @@ fn rebase(
             Ok(())
         }
         // It is done, but for the changes git had put away.
-        Err(error) if error.contains(super::STILL_STASHED) => {
+        Err(error) if super::still_stashed(&error) => {
             tips.offer_undo(write);
             Err(error)
         }

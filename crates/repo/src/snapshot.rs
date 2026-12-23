@@ -339,6 +339,12 @@ impl JobSnapshot {
             .or(rebased)
     }
 
+    /// Whether the changes git put away for this Job are still in the newest stash, because they
+    /// no longer fit the files.
+    pub fn still_stashed(&self) -> bool {
+        writes::still_stashed(&self.output)
+    }
+
     /// Undoes what this Job discarded or wrote over, if it has ended and kept a copy.
     /// For a hard reset, only the untracked files it replaced.
     pub fn restore_discarded(&self) -> Option<Intent> {

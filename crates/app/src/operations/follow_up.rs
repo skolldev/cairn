@@ -248,7 +248,7 @@ impl Operations {
                 count(emptied, "commit")
             );
         }
-        let kept = job.output.contains("Your changes are safe in the stash");
+        let kept = job.still_stashed();
         if kept {
             message += " Your uncommitted changes don't fit any more, and are in the newest stash.";
         }

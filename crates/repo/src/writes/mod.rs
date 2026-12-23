@@ -38,9 +38,13 @@ pub(crate) struct Write<'a> {
     pub(crate) without_copy: bool,
 }
 
-/// What git says when it couldn't put them back. It counts as success all the same, though the
-/// user's changes are no longer in their files.
-const STILL_STASHED: &str = "Your changes are safe in the stash.";
+/// Whether git says that it couldn't put the changes it had stashed back. It counts as success all
+/// the same, though the user's changes are still in the stash. From 2.55 on, git leaves the
+/// conflicts in the files and says so in other words.
+pub(crate) fn still_stashed(said: &str) -> bool {
+    said.contains("changes are safe in the stash")
+        || said.contains("Your local changes are stashed, however applying them")
+}
 
 impl<'a> Write<'a> {
     pub(crate) fn new(
@@ -110,7 +114,7 @@ impl<'a> Write<'a> {
             .run_streaming(&invocation.through(self.gate), &mut *self.output)
             .map_err(|e| e.to_string())?;
         let stderr = out.stderr_text();
-        if out.status.success() && !stderr.contains(STILL_STASHED) {
+        if out.status.success() && !still_stashed(&stderr) {
             return Ok(out);
         }
         // Some commands explain a failure on stdout, such as a merge's conflicts and a commit
