@@ -96,7 +96,7 @@ fn covers(spec: &[u8], path: &[u8]) -> bool {
 }
 
 /// Bytes as an argument. Paths come from the filesystem, so they're Unicode on Windows.
-fn os(bytes: Vec<u8>) -> Option<std::ffi::OsString> {
+pub(crate) fn os(bytes: Vec<u8>) -> Option<std::ffi::OsString> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt as _;

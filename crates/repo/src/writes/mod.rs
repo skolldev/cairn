@@ -1,6 +1,6 @@
 //! The Local write Jobs: how each [`LocalWrite`] runs git.
 
-mod branches;
+pub(crate) mod branches;
 mod commit;
 mod index;
 mod integrate;
@@ -92,7 +92,22 @@ impl Write<'_> {
 impl LocalWrite {
     /// Which Slots it can change.
     pub(crate) fn refresh(&self) -> Refresh {
-        Refresh::RefsAndStatus
+        match self {
+            LocalWrite::CreateBranch { switch: false, .. }
+            | LocalWrite::RenameBranch { .. }
+            | LocalWrite::DeleteBranch { .. }
+            | LocalWrite::SetUpstream { .. }
+            | LocalWrite::CreateTag { .. }
+            | LocalWrite::DeleteTag(_)
+            // These take the remote's branches along.
+            | LocalWrite::RenameRemote { .. }
+            | LocalWrite::RemoveRemote(_) => Refresh::Refs,
+            LocalWrite::AddRemote { .. } | LocalWrite::SetRemoteUrl { .. } => Refresh::State,
+            LocalWrite::MarkResolved(_)
+            | LocalWrite::TakeSide { .. }
+            | LocalWrite::OpenMergetool(_) => Refresh::Status,
+            _ => Refresh::RefsAndStatus,
+        }
     }
 
     pub(crate) fn run(&self, write: &mut Write) -> Result<(), String> {
