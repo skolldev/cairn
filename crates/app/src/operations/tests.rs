@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cairn_repo::{JobState, Oid, ResetMode};
+use cairn_repo::{JobState, Oid, RepoPath, ResetMode};
 use gpui::{KeyUpEvent, Keystroke, TestAppContext};
 
 use crate::testing::{App, git, hermetic, open, repo_with_commit};
@@ -551,4 +551,30 @@ fn a_remote_is_added_and_shows_before_anything_was_fetched_from_it(cx: &mut Test
         git(&f.repo, &["remote", "get-url", "backup"]).trim(),
         "https://example.invalid/tool.git"
     );
+}
+
+#[gpui::test]
+fn a_discard_asks_first_and_can_be_undone(cx: &mut TestAppContext) {
+    let f = fixture();
+    let file = f.repo.join("file.txt");
+    std::fs::write(&file, "changed\n").unwrap();
+    let mut app = f.open(cx);
+    let discard = |app: &mut App| {
+        app.operate(|operations, window, cx| {
+            operations.discard(vec![RepoPath::new("file.txt")], window, cx);
+        });
+    };
+    let text = || std::fs::read_to_string(&file).unwrap();
+    discard(&mut app);
+    app.keys("enter");
+    assert!(app.jobs_seen().is_empty(), "Enter discarded it");
+    discard(&mut app);
+    app.click("dialog:submit");
+    app.until("the way back is offered", |app| {
+        app.draw();
+        app.shown("offer:Undo discard")
+    });
+    assert_eq!(text(), "one\n");
+    app.click("offer:Undo discard");
+    app.until("the change is back", |_| text() == "changed\n");
 }

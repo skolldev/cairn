@@ -3,7 +3,9 @@
 
 use std::rc::Rc;
 
-use cairn_repo::{JobId, JobKind, JobSnapshot, JobState, LocalWrite, Oid, PullMode, PushRequest};
+use cairn_repo::{
+    Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite, Oid, PullMode, PushRequest,
+};
 use gpui::{App, IntoElement, RenderOnce, SharedString, Window, prelude::*};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::Notification;
@@ -64,6 +66,9 @@ impl Operations {
         // Another repository can be open by now, and none of this is about that one.
         if self.repo.read(cx).workdir() != Some(job.workdir.as_path()) {
             return;
+        }
+        if let Some(restore) = job.restore_discarded() {
+            self.offer_undiscard(restore, window, cx);
         }
         match ended {
             Some(Ok(())) => {
@@ -189,6 +194,20 @@ impl Operations {
             }
         });
         show(Notification::success(message), [restore], window, cx);
+    }
+
+    /// Offers back what a Job threw away: it kept a copy.
+    fn offer_undiscard(&self, restore: Intent, window: &mut Window, cx: &mut App) {
+        let this = self.clone();
+        let undo = offer_button("Undo discard", false, move |_, _| {
+            this.send(restore.clone());
+        });
+        show(
+            Notification::success("Cairn kept a copy of what was discarded.").autohide(false),
+            [undo],
+            window,
+            cx,
+        );
     }
 
     /// A branch is on a remote for the first time: most often a pull request is next.

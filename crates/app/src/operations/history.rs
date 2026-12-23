@@ -1,5 +1,5 @@
 //! What moves HEAD's branch or adds to it: merge, rebase, cherry-pick, revert and reset. And
-//! discarding changes, which like a hard reset can't be undone.
+//! discarding changes, which goes with them for what it can lose.
 
 use cairn_repo::{
     Head, Intent, JobKind, LocalWrite, MergeMode, Oid, RefEntry, RefName, RepoPath, ResetMode,
@@ -254,7 +254,8 @@ impl Operations {
             });
     }
 
-    /// Asks first, then throws away these files' unstaged changes.
+    /// Asks first, then throws away these files' unstaged changes. The Job keeps a copy, which
+    /// is offered back.
     pub fn discard(&self, paths: Vec<RepoPath>, window: &mut Window, cx: &mut App) {
         if paths.is_empty() {
             return;
@@ -277,9 +278,8 @@ impl Operations {
             .danger()
             .list(list.clone());
             if changed > 0 {
-                verdict = verdict.lose(
-                    "Their unstaged changes will be lost for good. What is staged stays staged.",
-                );
+                verdict =
+                    verdict.lose("The files go back to what is staged, or to the last commit.");
             }
             if deleted > 0 {
                 let which = if deleted == 1 {
@@ -289,7 +289,7 @@ impl Operations {
                 };
                 verdict = verdict.lose(which);
             }
-            verdict
+            verdict.note("Cairn keeps a copy of all but very large files, and offers it back.")
         };
         let this = self.clone();
         Form::new(title)
