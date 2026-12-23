@@ -11,9 +11,9 @@ use crate::SwitchTarget;
 use crate::network::{self, PushRejection};
 use crate::writes::branches;
 use crate::{
-    AuthFailure, CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions,
-    LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery,
-    TokensSnapshot, switch, writes,
+    AuthFailure, CommitDetails, CommitSummary, ConflictAnswer, DiffRequest, FileChange, FileDiff,
+    GraphOptions, LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState,
+    SearchQuery, TokensSnapshot, switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -53,6 +53,9 @@ pub enum Snapshot {
     /// The diff [`Intent::ShowDiff`] asked for. A generation can publish twice: first the diff,
     /// and then the same diff with its colours.
     Diff(Arc<DiffSnapshot>),
+    /// The conflicted file [`Intent::ShowConflict`] named. A generation can publish twice, the
+    /// second time with what git makes of the file.
+    Conflict(Arc<ConflictSnapshot>),
     /// What the repository is in the middle of, its remotes and its user.
     State(Arc<StateSnapshot>),
     /// The hits of [`Intent::Search`], published as they are found, as the graph is.
@@ -286,6 +289,7 @@ pub type GraphSnapshot = SlotSnapshot<History>;
 pub type CommitsSnapshot = SlotSnapshot<Vec<CommitSummary>>;
 pub type CommitSnapshot = SlotSnapshot<CommitDetails>;
 pub type DiffSnapshot = SlotSnapshot<DiffAnswer>;
+pub type ConflictSnapshot = SlotSnapshot<ConflictAnswer>;
 pub type StateSnapshot = SlotSnapshot<RepoState>;
 pub type SearchSnapshot = SlotSnapshot<SearchResults>;
 

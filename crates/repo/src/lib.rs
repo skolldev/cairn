@@ -8,6 +8,7 @@
 mod ahead_behind;
 mod auto_fetch;
 mod commits;
+mod conflict;
 mod diff;
 mod fallback;
 mod graph;
@@ -39,22 +40,26 @@ pub use cairn_core::{
     ChangeKind, CommitDetails, CommitFile, CommitSummary, FileChange, Head, InProgress, LineStats,
     Oid, RefEntry, RefName, Refs, Remote, RepoPath, RepoState, Signature, Stash, Upstream,
 };
+pub use cairn_diff::merge;
 pub use cairn_diff::{
     DiffBody, DiffLine, FileDiff, Highlights, Hunk, LineKind, Span, TextDiff, Token,
 };
 
+pub use conflict::{
+    Conflict, ConflictAnswer, ConflictKind, ConflictSeen, SideName, SideRole, Stage, Whole,
+};
 pub use intent::{DiffRequest, DiffSource, GraphOptions, Intent, SearchQuery, SwitchTarget};
 pub use local_write::{
-    CommitRequest, LocalWrite, MergeMode, PatchTarget, PullMode, PushRequest, ResetMode, Side,
-    StashRef,
+    CommitRequest, LocalWrite, MergeMode, PatchTarget, PullMode, PushRequest, ReopenConflict,
+    ResetMode, ResolveConflict, Side, StashRef,
 };
 pub use network::PushRejection;
 pub use service::RepoService;
 pub use snapshot::{
-    ChangesSnapshot, CommitSnapshot, CommitsSnapshot, Count, Counts, CountsSnapshot, DiffAnswer,
-    DiffSnapshot, Generation, GraphSnapshot, History, JobId, JobKind, JobSnapshot, JobState,
-    RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot,
-    UntrackedSnapshot,
+    ChangesSnapshot, CommitSnapshot, CommitsSnapshot, ConflictSnapshot, Count, Counts,
+    CountsSnapshot, DiffAnswer, DiffSnapshot, Generation, GraphSnapshot, History, JobId, JobKind,
+    JobSnapshot, JobState, RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot,
+    StateSnapshot, UntrackedSnapshot,
 };
 pub use tokens::{Tokens, TokensSnapshot};
 

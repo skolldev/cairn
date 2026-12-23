@@ -84,6 +84,7 @@ impl RepoService {
             commits_slot: Slot::new("commits", &interactive),
             commit_slot: Slot::new("commit", &interactive),
             diff_slot: Slot::new("diff", &interactive),
+            conflict_slot: Slot::new("conflict", &interactive),
             history_slot: Slot::new("history", &background),
             search_slot: Slot::new("search", &background),
             grapher: graph::Grapher::new(&background, outbox.clone()),
@@ -336,6 +337,10 @@ impl RepoService {
                 let span = tracing::info_span!("intent", kind = "show_diff");
                 self.reads.show_diff(request, &span);
             }
+            Intent::ShowConflict(path) => {
+                let span = tracing::info_span!("intent", kind = "show_conflict");
+                self.reads.show_conflict(path, &span);
+            }
             Intent::Search(query) => {
                 let span = tracing::info_span!("intent", kind = "search");
                 self.reads.search(query, &span);
@@ -451,6 +456,7 @@ impl RepoService {
             pending.commits.take().map(Snapshot::Commits),
             pending.commit.take().map(Snapshot::Commit),
             pending.diff.take().map(Snapshot::Diff),
+            pending.conflict.take().map(Snapshot::Conflict),
             pending.search.take().map(Snapshot::Search),
         ];
         let tokens = pending.tokens.take().map(Snapshot::Tokens);
