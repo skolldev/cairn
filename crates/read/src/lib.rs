@@ -20,12 +20,14 @@ mod excludes;
 mod history;
 mod index;
 mod refs;
+mod submodules;
 mod untracked;
 mod walk;
 
 pub use excludes::Excludes;
 pub use history::WalkOptions;
 pub use index::{Index, IndexChanges};
+pub use submodules::ModuleConfig;
 
 use std::fmt;
 use std::ops::ControlFlow;
@@ -96,6 +98,11 @@ impl Repo {
     /// Each remote with a URL, by name, and the first URL it has, which git fetches from.
     pub fn remotes(&self) -> Vec<(String, String)> {
         config::remotes(&self.0.to_thread_local())
+    }
+
+    /// The submodules `.gitmodules` in the worktree names, or the index's when it isn't there.
+    pub fn submodules(&self) -> Result<Vec<ModuleConfig>, ReadError> {
+        submodules::read(&self.0.to_thread_local())
     }
 
     /// Every ref Cairn shows: local and remote branches, tags, stashes and HEAD.
