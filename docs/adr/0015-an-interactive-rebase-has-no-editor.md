@@ -25,5 +25,5 @@ The copy's parent is a stand-in commit with the files of the real one. With the 
 ## Consequences
 
 - `post-rewrite` hooks and `notes.rewriteRef` see the copy's id in place of the original's for a commit with a new message, so notes on it aren't carried over.
-- A rebase starts with three to eight short git runs, a few more for each new message.
+- A rebase starts after about half a dozen short git runs, and four more for each new message.
 - The copies stay in the object database until a `git gc` two weeks later or more.

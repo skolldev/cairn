@@ -18,7 +18,9 @@ use cairn_write::{Invocation, JobClass};
 use super::Write;
 use crate::rebase::{self, InRange, Range};
 use crate::state::{Ask, Reading};
-use crate::{MovedRef, Oid, RebaseAction, RebasePlan, RebaseStep, RebaseUndo, RefName};
+use crate::{
+    CommitSummary, MovedRef, Oid, RebaseAction, RebasePlan, RebaseStep, RebaseUndo, RefName,
+};
 
 /// Where the prepared list waits for git, in the worktree's own git dir: the commit HEAD must be
 /// at, and then the list.
@@ -168,10 +170,14 @@ fn rebase(
     };
     let list = List::new(range, plan, &branches)?;
     let mut messages = HashMap::new();
+    let committer = match list.messages[..] {
+        [] => String::new(),
+        _ => said(write, &["var", "GIT_COMMITTER_IDENT"])?,
+    };
     for (commit, message) in &list.messages {
         let message = approved(write, git_dir, commit, message)?;
-        if message.trim_end() != commit.message {
-            let copy = copy_with_message(write, commit, &message)?;
+        if message != commit.message {
+            let copy = copy_with_message(write, &committer, commit, &message)?;
             let subject = message.lines().next().unwrap_or_default().to_owned();
             messages.insert(&commit.summary.id, (copy, subject));
         }
@@ -500,7 +506,7 @@ fn approved(
     }
     let file = git_dir.join("COMMIT_EDITMSG");
     let failed = |e: std::io::Error| format!("couldn't use {}: {e}", file.display());
-    std::fs::write(&file, tidy(write, message.as_bytes())?).map_err(failed)?;
+    std::fs::write(&file, tidy(message) + "\n").map_err(failed)?;
     let path = file.to_string_lossy().replace('\\', "/");
     write
         .git(["hook", "run", "--ignore-missing", "commit-msg", "--", &path])
@@ -510,53 +516,71 @@ fn approved(
                 commit.summary.id.short(10)
             )
         })?;
-    let left = tidy(write, &std::fs::read(&file).map_err(failed)?)?;
+    let left = std::fs::read(&file).map_err(failed)?;
+    let left = tidy(&String::from_utf8_lossy(&left));
     if left.is_empty() {
         return Err(NO_MESSAGE.to_owned());
     }
-    Ok(String::from_utf8_lossy(&left).into_owned())
+    Ok(left)
 }
 
-/// Without space at the ends of lines or blank lines too many, as `git commit` keeps a message no
-/// editor showed: lines that start with `#` are part of it.
-fn tidy(write: &mut Write, message: &[u8]) -> Result<Vec<u8>, String> {
-    Ok(write.git_with_stdin(["stripspace"], message)?.stdout)
+/// Without space at the ends of lines, blank lines too many or a line break at the end, as `git
+/// commit` keeps a message no editor showed: lines that start with `#` are part of it.
+fn tidy(message: &str) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    for line in message.lines().map(str::trim_end) {
+        if !line.is_empty() || lines.last().is_some_and(|last| !last.is_empty()) {
+            lines.push(line);
+        }
+    }
+    lines.join("\n").trim_end().to_owned()
 }
 
 /// Writes `commit` again with another message and returns the copy, which no ref names. Its
 /// parent is a stand-in with the files of the real one: `git rebase` takes a commit that is in its
 /// place already as it is, and this one has yet to be signed and to get its committer.
-fn copy_with_message(write: &mut Write, commit: &InRange, message: &str) -> Result<Oid, String> {
-    let id = &commit.summary.id;
-    let author = said(
-        write,
-        &[
-            "show",
-            "--no-patch",
-            "--no-show-signature",
-            "--encoding=UTF-8",
-            "--date=raw",
-            "--format=%an <%ae> %ad",
-            id.as_str(),
-        ],
-    )?;
-    let committer = said(write, &["var", "GIT_COMMITTER_IDENT"])?;
-    let tree = said(write, &["rev-parse", "--verify", &format!("{id}^{{tree}}")])?;
-    let before = match commit.summary.parents.first() {
+fn copy_with_message(
+    write: &mut Write,
+    committer: &str,
+    commit: &InRange,
+    message: &str,
+) -> Result<Oid, String> {
+    let CommitSummary {
+        id,
+        parents,
+        author,
+        ..
+    } = &commit.summary;
+    let trees = match parents.first() {
         Some(parent) => {
-            let tree = format!("{parent}^{{tree}}");
-            said(write, &["rev-parse", "--verify", &tree])?
+            let trees = [id, parent].map(|commit| format!("{commit}^{{tree}}"));
+            said(write, &["rev-parse", &trees[0], &trees[1]])?
         }
-        None => object(write, "tree", b"")?,
+        None => {
+            let tree = said(write, &["rev-parse", &format!("{id}^{{tree}}")])?;
+            tree + "\n" + &object(write, "tree", b"")?
+        }
     };
+    let (tree, before) = trees
+        .split_once('\n')
+        .ok_or("git rev-parse left out a tree")?;
     let stand_in = format!(
         "tree {before}\nauthor {committer}\ncommitter {committer}\n\n\
          The commit before {id}, for a rebase in Cairn\n"
     );
     let stand_in = object(write, "commit", stand_in.as_bytes())?;
+    let (sign, zone) = (author.offset < 0, author.offset.unsigned_abs() / 60);
+    let author = format!(
+        "{} <{}> {} {}{:02}{:02}",
+        author.name,
+        author.email,
+        author.time,
+        if sign { '-' } else { '+' },
+        zone / 60,
+        zone % 60
+    );
     let copy = format!(
-        "tree {tree}\nparent {stand_in}\nauthor {author}\ncommitter {committer}\n\n{}\n",
-        message.trim_end()
+        "tree {tree}\nparent {stand_in}\nauthor {author}\ncommitter {committer}\n\n{message}\n"
     );
     object(write, "commit", copy.as_bytes()).map(Oid::from_hex)
 }
