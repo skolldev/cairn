@@ -10,7 +10,8 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use cairn_repo::{Helper, Intent, JobKind, JobSnapshot, PushRequest, Tokens};
+use cairn_auth::Helper;
+use cairn_repo::{Intent, JobKind, JobSnapshot, PushRequest, Tokens};
 use cairn_write::{Git, Invocation, JobClass};
 
 use super::{Harness, Seen, git, is_ended};

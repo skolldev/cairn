@@ -248,8 +248,14 @@ impl RepoService {
             }
             // These need no open repository, whose absence keeps every other Job from starting
             // once a Quit has begun.
-            Intent::Clone { .. } | Intent::Init(_) | Intent::AddToken { .. } if *quitting => {
-                tracing::debug!("quitting; no Job starts");
+            Intent::Clone { .. }
+            | Intent::Init(_)
+            | Intent::ShowTokens
+            | Intent::AddToken { .. }
+            | Intent::RemoveToken(_)
+                if *quitting =>
+            {
+                tracing::debug!("quitting; ignored");
             }
             Intent::Clone { url, into } => {
                 // Without the URL, which can hold a password.

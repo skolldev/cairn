@@ -165,6 +165,17 @@ fn a_token_lets_every_network_job_in_and_shows_nowhere() {
     });
     assert_eq!(listed, Some(vec![(host, TokenStatus::Rejected)]));
 
+    // Nor in the error of a clone whose URL holds it.
+    let into = team.dir.path().join("refused");
+    let kind = JobKind::Clone {
+        url: url.clone(),
+        into: into.clone(),
+    };
+    let url = url.replace("://", &format!("://octo:{TOKEN}@"));
+    let refused = run(&harness, Intent::Clone { url, into }, &kind);
+    assert!(refused.auth_failure().is_some(), "{refused:?}");
+    jobs.push(refused);
+
     let shown = format!("{jobs:?}");
     let log = String::from_utf8_lossy(&traced.lock().unwrap()).into_owned();
     // The controls: the Jobs hold git's output, and the log their spans.

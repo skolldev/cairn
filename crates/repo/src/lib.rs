@@ -32,8 +32,8 @@ mod watch;
 mod writes;
 
 pub use cairn_auth::{
-    Account, AccountError, AuthFailure, AuthFailureKind, Helper, SavedToken, Secret, SecretError,
-    TokenStatus, TokenStore,
+    Account, AccountError, AuthFailure, AuthFailureKind, SavedToken, Secret, SecretError,
+    TokenStatus,
 };
 pub use cairn_core::{
     ChangeKind, CommitDetails, CommitFile, CommitSummary, FileChange, Head, InProgress, LineStats,
