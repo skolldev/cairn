@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{Account, JobId, LocalWrite, Oid, PullMode, PushRequest, RefName, RepoPath, Secret};
+use crate::{
+    Account, Head, JobId, LocalWrite, Oid, PullMode, PushRequest, RefName, RepoPath, Secret,
+};
 #[cfg(doc)]
 use crate::{JobSnapshot, Snapshot};
 
@@ -71,6 +73,10 @@ pub enum Intent {
     RemoveToken(Account),
     /// Change the open repository, as one Local write Job.
     Write(LocalWrite),
+    /// [`Write`](Self::Write), but only if all of this is still so once the Job runs. Otherwise it
+    /// fails and changes nothing. For a write whose loss the user was told of and agreed to: a
+    /// terminal, or a Job queued before this one, can have moved HEAD or the branch since.
+    WriteIfStill { seen: Vec<Seen>, write: LocalWrite },
     /// Show the graph of these refs, from now on and in every repository opened later.
     /// [`Snapshot::Graph`] answers now, and again whenever the refs move.
     ShowGraph(GraphOptions),
@@ -135,8 +141,21 @@ pub enum Intent {
     /// Recheck: the user is looking again, as when the window gains focus. Reads again, in
     /// full, every Slot whose last Snapshot was an error, and nothing else (ADR 0009). It
     /// queues behind a running read as a refresh does. Counts never publish an error: a
-    /// failed count is tried again by the next count.
+    /// failed count is tried again by the next count. Where the repository couldn't be watched,
+    /// as on a disk that wasn't there yet, it reads everything and tries that again too.
     Recheck,
+}
+
+/// Where something was when the user decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seen {
+    /// HEAD: the branch it was on, and the commit.
+    Head(Head),
+    /// The branch HEAD was on, by its full name, wherever that is now. `None` when it was
+    /// detached.
+    OnBranch(Option<RefName>),
+    /// A ref, and what it named.
+    Ref(RefName, Oid),
 }
 
 /// What a switch goes to: the second Job of a Stash and switch.

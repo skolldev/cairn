@@ -95,7 +95,8 @@ fn copy(
             }
             Err(e) => return Err(failed(e)),
         };
-        if meta.is_dir() {
+        // A pipe or a socket in the file's place holds nothing, and reading one waits for good.
+        if !meta.is_file() && !meta.is_symlink() {
             continue;
         }
         if meta.len() > MOST_IN_A_FILE || total + meta.len() > MOST_IN_ALL || count == MOST_FILES {
@@ -260,7 +261,8 @@ impl File {
                 && std::fs::read_link(at)
                     .is_ok_and(|to| to.as_os_str().as_encoded_bytes() == self.content);
         }
-        is_executable(meta) == (cfg!(unix) && self.mode == EXECUTABLE)
+        meta.is_file()
+            && is_executable(meta) == (cfg!(unix) && self.mode == EXECUTABLE)
             && meta.len() == self.content.len() as u64
             && std::fs::read(at).is_ok_and(|content| content == self.content)
     }

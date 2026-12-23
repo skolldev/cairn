@@ -10,6 +10,7 @@ use crate::{Oid, RepoPath};
 const NESTED: &str = "a git repository of its own";
 const CHANGED_SUBMODULE: &str = "a submodule, whose changes belong to its own repository";
 const IGNORED: &str = "git ignores it";
+const ELSEWHERE: &str = "a link leads to it, and it is not in this repository";
 
 /// `git restore` of the tracked files among `paths` and `git clean` of the untracked ones, after
 /// [keeping](kept::keep) what they held.
@@ -56,10 +57,26 @@ pub(super) fn discard(write: &mut Write, paths: &[RepoPath]) -> Result<(), Strin
     };
     let mut clean: HashSet<&[u8]> = HashSet::new();
     let mut lose: Vec<&[u8]> = restore.clone();
+    let is_link = |dir: &[u8]| {
+        let meta = on_disk(write.workdir, dir).and_then(|at| at.symlink_metadata().ok());
+        meta.is_some_and(|meta| meta.is_symlink())
+    };
     for path in &untracked {
+        // On Windows git looks into a junction as into any directory. One that is named goes
+        // alone, and what it leads to stays.
+        if let Some(link) = above(path).find(|dir| named.0.contains(dir) && is_link(dir)) {
+            clean.insert(named.0.get(link).copied().unwrap_or_default());
+            rest.remove(link);
+            continue;
+        }
         let Some(by) = named.covering(path) else {
             continue;
         };
+        if above(by).any(is_link) {
+            left.insert(by.to_vec(), ELSEWHERE.to_owned());
+            rest.remove(by);
+            continue;
+        }
         // git lists a repository inside this one as a directory, and never deletes it.
         if path.ends_with(b"/") {
             left.insert(path.clone(), NESTED.to_owned());

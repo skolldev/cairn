@@ -137,6 +137,9 @@ impl FailurePanel {
                 [path] => format!("Discarded {path}"),
                 paths => format!("Discarded {} files", paths.len()),
             },
+            JobKind::Write(LocalWrite::Reset { .. }) => {
+                "The reset replaced files git didn't track".to_owned()
+            }
             JobKind::Write(LocalWrite::RestoreFile { path, from }) => {
                 format!("Restored {path} from {}", from.short(7))
             }

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cairn_repo::{DiffSource, JobState};
+use cairn_repo::{DiffSource, Intent, JobState, LocalWrite};
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 
 use crate::testing::{App, Release, block_until, git, hermetic, open, repo_with_commit};
@@ -243,6 +243,46 @@ fn a_rows_button_acts_on_that_row_alone(cx: &mut TestAppContext) {
 
     app.click_button_of("staged:c.txt", "staged:act:c.txt");
     app.until_staged(&f.repo, &[]);
+}
+
+/// The list was read again after the frame the user clicks on was drawn.
+#[gpui::test]
+fn a_click_on_a_row_that_has_just_gone_does_nothing_to_the_one_in_its_place(
+    cx: &mut TestAppContext,
+) {
+    let f = changed(&["a.txt", "b.txt"]);
+    let mut app = opened(cx, &f.repo);
+    app.until_shown("count:Unstaged:2");
+    let at = |app: &mut App, row: &str| app.bounds(row).unwrap().center();
+    let (a, b) = (
+        at(&mut app, "status:M:a.txt"),
+        at(&mut app, "status:M:b.txt"),
+    );
+    app.cx.simulate_mouse_move(a, None, Modifiers::default());
+    app.draw();
+    let stage = at(&mut app, "unstaged:act:a.txt");
+
+    let list = app.workspace.read_with(app.cx, |workspace, cx| {
+        workspace.commit_panel.read(cx).unstaged_list.clone()
+    });
+    // Seen red: by its place in the list, the button staged b.txt, and the click on the second
+    // of now one row was a panic.
+    app.click_before_a_frame(&[stage, b], |_, cx| {
+        list.update(cx, |list, cx| {
+            let left = list.items()[1..].to_vec();
+            list.set_items(left, cx);
+        });
+    });
+    // A marker: Local writes run in the order they were asked for.
+    app.send(Intent::Write(LocalWrite::CreateTag {
+        name: "marker".to_owned(),
+        at: None,
+        message: None,
+    }));
+    app.until("the marker is written", |_| {
+        !git(&f.repo, &["tag", "--list", "marker"]).is_empty()
+    });
+    assert!(staged(&f.repo).is_empty(), "something was staged");
 }
 
 #[gpui::test]

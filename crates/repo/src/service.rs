@@ -1,5 +1,6 @@
 //! The Repo service itself: each Intent to the Jobs that answer it.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -9,8 +10,8 @@ use crate::auto_fetch::AutoFetch;
 use crate::credentials::without_credentials;
 use crate::jobs::{Jobs, Network, Next, Writes};
 use crate::outbox::Pending;
-use crate::reads::{Asked, Shown};
-use crate::scheduler::{JobQueue, Lane, Qos, Running, Slot};
+use crate::reads::Shown;
+use crate::scheduler::{JobQueue, Lane, Qos, Slot};
 use crate::tokens::{self, Accounts};
 use crate::{
     Intent, JobKind, LocalWrite, Outbox, Reads, Refresh, Snapshot, SwitchTarget, Tokens,
@@ -29,9 +30,8 @@ const BACKGROUND_THREADS: usize = 5;
 /// Dropping it stops every Network Job and waits for every queued Local write Job to
 /// finish, because those are never stopped, unless a Force quit has given up on them.
 pub struct RepoService {
-    /// Watches the open repository. Declared first so it stops before anything it
-    /// refreshes is dropped.
-    watcher: Mutex<Option<watch::Watcher>>,
+    /// Watches the open repository.
+    watching: watch::Watching,
     /// Queues automatic fetches, so it stops before the Network queue does.
     auto_fetch: AutoFetch,
     // Declared before the lane so they drop first: a finishing Job still submits its
@@ -126,7 +126,7 @@ impl RepoService {
         };
         let timed = network_jobs.clone();
         Self {
-            watcher: Mutex::new(None),
+            watching: watch::Watching::default(),
             auto_fetch: AutoFetch::new(move || timed.fetch_if_idle()),
             write_jobs,
             writes,
@@ -174,20 +174,8 @@ impl RepoService {
                 }
                 self.auto_fetch.restart();
                 *self.reads.read_mode.lock().unwrap() = Arc::new(fallback::ReadMode::default());
-                // Watching starts before the first read, so no change falls between them.
-                // The old watcher stops here; its late events are for a repository that is
-                // no longer open, which `refresh_if_open` ignores.
-                let watcher = watch::start(&path, Arc::downgrade(&self.reads));
-                *self.watcher.lock().unwrap() = watcher;
                 self.reads.opened(&path);
-                self.reads.refresh(
-                    &path,
-                    Asked {
-                        running: Running::Supersede,
-                        cause: "open",
-                        span: &span,
-                    },
-                );
+                self.watch(&path, &span);
             }
             Intent::Switch(branch) => {
                 let span = tracing::info_span!("intent", kind = "switch", branch = %branch);
@@ -329,6 +317,10 @@ impl RepoService {
                 let span = tracing::info_span!("intent", kind = "write");
                 self.write_jobs.queue_write(write, span, None);
             }
+            Intent::WriteIfStill { seen, write } => {
+                let span = tracing::info_span!("intent", kind = "write_if_still");
+                self.write_jobs.queue_write_if_still(seen, write, span);
+            }
             Intent::ShowGraph(options) => {
                 let span = tracing::info_span!("intent", kind = "show_graph", options = ?options);
                 self.reads.show_graph(options, &span);
@@ -393,7 +385,18 @@ impl RepoService {
                 let span = tracing::info_span!("intent", kind = "search");
                 self.reads.search(query, &span);
             }
-            Intent::Recheck => self.reads.recheck(),
+            Intent::Recheck => {
+                // Nothing tells Cairn of changes there, so looking again is all there is.
+                if self.watching.failed() {
+                    let open = self.reads.open.lock().unwrap().clone();
+                    if let Some(path) = open {
+                        let span =
+                            tracing::info_span!("intent", kind = "recheck", path = %path.display());
+                        self.watch(&path, &span);
+                    }
+                }
+                self.reads.recheck();
+            }
             Intent::Stop(id) => {
                 let _span = tracing::info_span!("intent", kind = "stop", job = id.0).entered();
                 let job = self.network_jobs.unended.lock().unwrap().get(&id).cloned();
@@ -403,6 +406,14 @@ impl RepoService {
                 }
             }
         }
+    }
+
+    /// Watches the repository at `path` and reads all of it.
+    fn watch(&self, path: &Path, span: &tracing::Span) {
+        let (opened, span) = (path.to_path_buf(), span.clone());
+        self.watching.start(path, &self.reads, move |reads| {
+            reads.first(&opened, &span);
+        });
     }
 
     /// The user fetches now, so an automatic fetch can wait, and one that wasn't let in before may
@@ -418,7 +429,7 @@ impl RepoService {
         if std::mem::replace(quitting, true) {
             return false;
         }
-        *self.watcher.lock().unwrap() = None;
+        self.watching.stop();
         self.auto_fetch.close();
         self.reads.close();
         self.stop_network_jobs();
@@ -497,14 +508,12 @@ impl Drop for RepoService {
     /// Stops every Network Job, so that dropping the Network queue doesn't wait on the
     /// network. The fields then drop in order.
     fn drop(&mut self) {
+        // Before anything it refreshes is dropped.
+        self.watching.stop();
         self.auto_fetch.end();
         self.stop_network_jobs();
-        // Dropping the Background lane waits for what runs in it, which can take seconds on a
-        // large repository.
-        self.reads.counter.drop_jobs();
-        self.reads.grapher.drop_jobs();
-        self.reads.search_slot.drop_jobs();
-        self.reads.file_history_slot.drop_jobs();
-        self.reads.blame_slot.drop_jobs();
+        // Dropping a lane waits for what runs in it: a walk that takes seconds, or a git that
+        // waits on a slow disk or a filter.
+        self.reads.drop_jobs();
     }
 }

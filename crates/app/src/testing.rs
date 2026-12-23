@@ -11,7 +11,7 @@ use cairn_repo::{Intent, JobKind, JobState};
 use cairn_write::{Git, Invocation, JobClass};
 use gpui::{
     AppContext as _, Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
-    TestAppContext, VisualTestContext,
+    PlatformInput, Point, TestAppContext, VisualTestContext, Window,
 };
 
 use crate::jobs::Banner;
@@ -323,6 +323,38 @@ impl App<'_> {
             .simulate_click(bounds.center(), Modifiers::default());
         self.cx.run_until_parked();
         self.draw();
+    }
+
+    /// Runs `before`, and clicks at each of `points` before the next frame is drawn. Elsewhere a
+    /// test window draws whenever something has changed, but on a screen a click can come first,
+    /// and what the last frame drew takes it.
+    pub fn click_before_a_frame(
+        &mut self,
+        points: &[Point<Pixels>],
+        before: impl FnOnce(&mut Window, &mut gpui::App),
+    ) {
+        self.cx.update(|window, cx| {
+            before(window, cx);
+            for &position in points {
+                let (modifiers, button) = (Modifiers::default(), MouseButton::Left);
+                let down = MouseDownEvent {
+                    position,
+                    modifiers,
+                    button,
+                    click_count: 1,
+                    first_mouse: false,
+                };
+                let up = MouseUpEvent {
+                    position,
+                    modifiers,
+                    button,
+                    click_count: 1,
+                };
+                window.dispatch_event(PlatformInput::MouseDown(down), cx);
+                window.dispatch_event(PlatformInput::MouseUp(up), cx);
+            }
+        });
+        self.cx.run_until_parked();
     }
 
     /// Two clicks, as the platform reports a double-click: the second carries a count of 2.
