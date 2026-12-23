@@ -1,6 +1,6 @@
 [package]
 name = "cairn-diff"
-description = "Line and word diff, and highlighting of visible lines. Empty until Phase 3."
+description = "A file's diff: git's patch output parsed, word changes, highlighting, and patches for part of it."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,3 +10,13 @@ publish.workspace = true
 cairn-core.workspace = true
 gix-diff.workspace = true
 syntect.workspace = true
+two-face.workspace = true
+
+[dev-dependencies]
+cairn-write.workspace = true
+criterion.workspace = true
+tempfile.workspace = true
+
+[[bench]]
+name = "diff"
+harness = false
