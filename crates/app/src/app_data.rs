@@ -60,8 +60,21 @@ fn writer() -> mpsc::Sender<Request> {
             std::thread::Builder::new()
                 .name("app-data".into())
                 .spawn(move || {
-                    for request in requests {
-                        run(request);
+                    while let Ok(first) = requests.recv() {
+                        let waiting: Vec<Request> =
+                            std::iter::once(first).chain(requests.try_iter()).collect();
+                        // A drag asks for one write a frame, and only the last matters.
+                        let mut waiting = waiting.into_iter().peekable();
+                        while let Some(request) = waiting.next() {
+                            let replaced = matches!(
+                                (&request, waiting.peek()),
+                                (Request::Write { file, .. }, Some(Request::Write { file: next, .. }))
+                                    if file == next
+                            );
+                            if !replaced {
+                                run(request);
+                            }
+                        }
                     }
                 })
                 .expect("start the app-data thread");

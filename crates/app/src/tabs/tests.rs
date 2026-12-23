@@ -4,9 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::TestAppContext;
+use cairn_repo::RefName;
+use gpui::{Focusable as _, TestAppContext};
 
 use crate::recent::worktree_root;
+use crate::settings::Settings;
 use crate::testing::{App, git, hermetic, open, open_with, repo_with_commit};
 use crate::workspace::OpenFailure;
 
@@ -52,7 +54,7 @@ impl App<'_> {
             .read_with(self.cx, |tabs, _| tabs.title().to_string())
     }
 
-    fn press(&mut self, keys: &str) {
+    fn press_in_window(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.cx.run_until_parked();
         self.draw();
@@ -86,14 +88,14 @@ fn a_second_repository_opens_in_a_tab_of_its_own_and_the_keys_move_between_them(
     app.click("tab:a");
     assert!(app.shown("tab:b") && app.shown("tab:a"));
     assert_eq!(app.title(), "a - Cairn");
-    app.press("ctrl-shift-tab");
+    app.press_in_window("ctrl-shift-tab");
     assert_eq!(app.title(), "b - Cairn");
 
-    app.press("ctrl-tab");
+    app.press_in_window("ctrl-tab");
     // At once: the tab kept its Repo service and what it had read.
     assert!(app.shown("sidebar:refs/heads/in-a"));
     assert_eq!(app.title(), "a - Cairn");
-    app.press("ctrl-shift-tab");
+    app.press_in_window("ctrl-shift-tab");
     assert!(app.shown("sidebar:refs/heads/in-b"));
 }
 
@@ -124,16 +126,16 @@ fn closing_tabs_ends_on_the_welcome_page(cx: &mut TestAppContext) {
     } else {
         "ctrl-w"
     };
-    app.press(close);
+    app.press_in_window(close);
     app.shows("in-a");
-    app.press(close);
+    app.press_in_window(close);
     app.until("the welcome page shows", |app| {
         app.draw();
         app.shown("welcome")
     });
     assert_eq!(app.title(), "Cairn");
     // The last one has nothing to close, and the window stays.
-    app.press(close);
+    app.press_in_window(close);
     assert!(app.shown("welcome"));
     assert!(!app.exited.get());
 }
@@ -161,7 +163,7 @@ fn a_launch_restores_the_last_tabs_and_starts_only_the_one_on_screen(cx: &mut Te
         tabs.tabs.iter().filter(|t| t.workspace.is_some()).count()
     });
     assert_eq!(started, 1, "a tab off screen started a Repo service");
-    app.press("ctrl-tab");
+    app.press_in_window("ctrl-tab");
     app.shows("in-a");
     drop(app);
 
@@ -245,4 +247,43 @@ fn a_repository_git_cant_read_shows_the_error(cx: &mut TestAppContext) {
     .unwrap();
     app.open_in_window(&f.a);
     app.shows("in-a");
+}
+
+#[gpui::test]
+fn the_graph_of_the_tab_on_screen_has_the_keyboard(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open(cx, Some(&f.a));
+    app.shows("in-a");
+    app.open_in_window(&f.b);
+    app.shows("in-b");
+    for _ in 0..2 {
+        app.press_in_window("ctrl-tab");
+        let graph = app.workspace.read_with(app.cx, |w, _| w.graph.clone());
+        // Seen red: `Workspace::focus` without its `settle_focus`.
+        assert!(
+            app.cx
+                .update(|window, cx| { graph.focus_handle(cx).contains_focused(window, cx) })
+        );
+    }
+}
+
+#[gpui::test]
+fn the_refs_one_tab_shows_alone_are_nothing_to_the_others_or_the_next_launch(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture();
+    let mut app = open(cx, Some(&f.a));
+    app.shows("in-a");
+    let only = vec![RefName::new("refs/heads/in-a")];
+    let operations = app.workspace.read_with(app.cx, |w, _| w.operations.clone());
+    app.cx
+        .update(|_, cx| operations.show_only(only.clone(), cx));
+    let shown = |app: &mut App| app.cx.update(|_, cx| Settings::get(cx).graph.only.clone());
+
+    app.open_in_window(&f.b);
+    app.shows("in-b");
+    // Seen red: a new tab that leaves the settings as the last one had them.
+    assert!(shown(&mut app).is_empty(), "A's ref in B's graph");
+    app.press_in_window("ctrl-tab");
+    assert_eq!(shown(&mut app), only, "A forgot what it showed");
 }

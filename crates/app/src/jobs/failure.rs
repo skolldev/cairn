@@ -3,22 +3,20 @@
 //! it or takes one.
 
 use cairn_repo::{
-    AuthFailureKind, Intent, JobKind, JobSnapshot, JobState, LocalWrite, PullMode, PushRejection,
-    PushRequest, RefName,
+    AuthFailureKind, Intent, JobKind, JobSnapshot, JobState, LocalWrite, PushRejection, PushRequest,
 };
 use gpui::{
-    App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
     prelude::*, px,
 };
-use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::clipboard::Clipboard;
-use gpui_component::dialog::DialogButtonProps;
 use gpui_component::label::Label;
 use gpui_component::link::Link;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Icon, Sizable, WindowExt};
+use gpui_component::{ActiveTheme, Icon, Sizable};
 
-use super::{AskForToken, JobsView, links, title};
+use super::{AskForToken, DeleteAnyway, JobsView, links, title};
 use crate::actions::DismissFailure;
 use crate::icons::IconName;
 use crate::repo_model::RepoModel;
@@ -35,21 +33,15 @@ struct Offer {
 #[derive(Clone)]
 enum Does {
     Send(Intent),
-    /// Asks first, because it loses something.
-    AskThenSend(Question, Intent),
     /// Opens the Accounts page for the remote at this URL.
     AddToken(String),
+    /// Asks, and deletes the branch though it isn't merged.
+    DeleteAnyway(String),
 }
 
-#[derive(Clone)]
-struct Question {
-    title: String,
-    /// What is lost.
-    detail: String,
-    accept: &'static str,
-}
-
-/// What a failed Job offers besides dismissing it, the likeliest first.
+/// What a failed Job offers besides dismissing it, the likeliest first. `Operations` follows up
+/// a push the remote is ahead of, a stale lease and a pull that can't fast-forward, so those
+/// have none here.
 fn offers(jobs: &JobsView, job: &JobSnapshot, repo: &RepoModel) -> Vec<Offer> {
     let mut offers = Vec::new();
     let mut offer = |id, label, does| offers.push(Offer { id, label, does });
@@ -57,49 +49,17 @@ fn offers(jobs: &JobsView, job: &JobSnapshot, repo: &RepoModel) -> Vec<Offer> {
         offer("stash-and-switch", "Stash and switch", Does::Send(intent));
     }
     if let Some(name) = job.unmerged_branch() {
-        let delete = LocalWrite::DeleteBranch {
-            name: name.to_owned(),
-            force: true,
-        };
-        let question = Question {
-            title: format!("Delete {name} though it isn't merged?"),
-            detail: "Commits that only this branch has will be in no branch any more.".to_owned(),
-            accept: "Delete",
-        };
-        let does = Does::AskThenSend(question, Intent::Write(delete));
+        let does = Does::DeleteAnyway(name.to_owned());
         offer("delete-anyway", "Delete anyway…", does);
     }
     // A discard that left some files alone has still discarded the others.
     if let Some(intent) = jobs.undo_of(job.id) {
         offer("undo-discard", "Undo the rest", Does::Send(intent));
     }
-    match job.push_rejected() {
-        // Both sides have moved on, or there would be nothing to push. So a fast-forward can't
-        // help, whatever the settings say.
-        Some(PushRejection::Behind) => {
-            // Only the branch that is checked out can be pulled.
-            if pushed_branch(job, repo).as_deref() == repo.branch() {
-                let pull = |mode| Does::Send(Intent::Pull(mode));
-                offer("pull-merge", "Pull and merge", pull(PullMode::Merge));
-                offer("pull-rebase", "Pull and rebase", pull(PullMode::Rebase));
-            } else {
-                offer("fetch", "Fetch", Does::Send(Intent::Fetch));
-            }
-            if let Some(does) = overwrite(job, repo) {
-                offer("force-push", "Force push…", does);
-            }
-        }
-        // What the user would replace isn't what they last saw, so they look first.
-        Some(PushRejection::StaleLease) => {
-            offer("fetch", "Fetch to see it", Does::Send(Intent::Fetch));
-        }
-        Some(PushRejection::NoUpstream) => {
-            if let Some(intent) = publish(repo) {
-                offer("set-upstream", "Push and set upstream", Does::Send(intent));
-            }
-        }
-        // Neither pushing again nor forcing helps with these. git's words say why.
-        Some(PushRejection::TagExists | PushRejection::Refused(_)) | None => {}
+    if job.push_rejected() == Some(PushRejection::NoUpstream)
+        && let Some(intent) = publish(repo)
+    {
+        offer("set-upstream", "Push and set upstream", Does::Send(intent));
     }
     if let Some(failure) = job.auth_failure()
         && let (Some(url), AuthFailureKind::NoCredentials | AuthFailureKind::Rejected) =
@@ -108,65 +68,6 @@ fn offers(jobs: &JobsView, job: &JobSnapshot, repo: &RepoModel) -> Vec<Offer> {
         offer("add-token", "Add a token…", Does::AddToken(url));
     }
     offers
-}
-
-/// The local branch a push was of.
-fn pushed_branch(job: &JobSnapshot, repo: &RepoModel) -> Option<String> {
-    match &job.kind {
-        JobKind::Push(PushRequest::Configured) => repo.branch().map(str::to_owned),
-        JobKind::Push(PushRequest::Branch { branch, .. }) => Some(branch.clone()),
-        _ => None,
-    }
-}
-
-/// Replaces the remote's branch with the one pushed. It names the commit that is lost, the one
-/// the last fetch saw, and git refuses if the remote's branch isn't at it any more.
-fn overwrite(job: &JobSnapshot, repo: &RepoModel) -> Option<Does> {
-    let branch = pushed_branch(job, repo)?;
-    let local = RefName::new(format!("refs/heads/{branch}"));
-    let refs = repo.refs()?;
-    let entry = refs.local.iter().find(|entry| entry.name == local)?;
-    let (remote, to, expected) = match &job.kind {
-        JobKind::Push(PushRequest::Branch { remote, to, .. }) => {
-            let there = RefName::new(format!("refs/remotes/{remote}/{to}"));
-            let entry = refs.remote.iter().find(|entry| entry.name == there)?;
-            (remote.clone(), to.clone(), entry.target.clone())
-        }
-        _ => {
-            let upstream = entry.upstream.as_ref()?;
-            // A remote's own name can hold a slash, so the configured ones say where to cut.
-            let short = upstream
-                .name
-                .is_remote_branch()
-                .then(|| upstream.name.short())?;
-            let (remote, to) = repo
-                .state()?
-                .remotes
-                .iter()
-                .filter_map(|remote| {
-                    let to = short.strip_prefix(&remote.name)?.strip_prefix('/')?;
-                    Some((remote.name.clone(), to.to_owned()))
-                })
-                .max_by_key(|(remote, _)| remote.len())?;
-            (remote, to, upstream.target.clone()?)
-        }
-    };
-    let question = Question {
-        title: format!("Replace {remote}/{to} with your {branch}?"),
-        detail: format!(
-            "Commits there that {branch} doesn't have are gone from it, for everyone. The last \
-             fetch saw it at {}. If it has moved since, git refuses and nothing is lost.",
-            expected.short(8)
-        ),
-        accept: "Force push",
-    };
-    let push = PushRequest::Overwrite {
-        branch,
-        remote,
-        to,
-        expected,
-    };
-    Some(Does::AskThenSend(question, Intent::Push(push)))
 }
 
 /// Pushes HEAD's branch to the remote a new branch goes to, `origin` or the only one, under its
@@ -186,32 +87,6 @@ fn publish(repo: &RepoModel) -> Option<Intent> {
         force_with_lease: false,
         tags: false,
     }))
-}
-
-/// Asks before an offer that loses something.
-fn ask(
-    jobs: Entity<JobsView>,
-    question: Question,
-    intent: Intent,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let (jobs, intent) = (jobs.clone(), intent.clone());
-        alert
-            .title(question.title.clone())
-            .description(question.detail.clone())
-            .button_props(
-                DialogButtonProps::default()
-                    .ok_text(question.accept)
-                    .ok_variant(ButtonVariant::Danger)
-                    .show_cancel(true)
-                    .on_ok(move |_, _, cx| {
-                        jobs.update(cx, |jobs, cx| jobs.take_offer(intent.clone(), cx));
-                        true
-                    }),
-            )
-    });
 }
 
 pub struct FailurePanel {
@@ -334,13 +209,15 @@ impl Render for FailurePanel {
                     .small()
                     .label(label);
                 let button = if ix == 0 { button.primary() } else { button };
-                button.on_click(cx.listener(move |this, _, window, cx| {
+                button.on_click(cx.listener(move |this, _, _, cx| {
                     let jobs = this.jobs.clone();
                     match does.clone() {
                         Does::Send(intent) => {
                             jobs.update(cx, |jobs, cx| jobs.take_offer(intent, cx))
                         }
-                        Does::AskThenSend(asks, intent) => ask(jobs, asks, intent, window, cx),
+                        Does::DeleteAnyway(name) => {
+                            jobs.update(cx, |_, cx| cx.emit(DeleteAnyway(name)));
+                        }
                         Does::AddToken(url) => jobs.update(cx, |_, cx| cx.emit(AskForToken(url))),
                     }
                 }))

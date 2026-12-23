@@ -16,20 +16,31 @@ gpui_kit_assets::icon_assets!(
         ArchiveRestore,
         ArrowDownToLine,
         ArrowUpFromLine,
+        ArrowUpToLine,
+        CircleDot,
         CircleStop,
         Clock,
+        Cloud,
         CloudDownload,
+        CloudOff,
         FolderGit2,
         FolderPlus,
         GitBranch,
         GitBranchPlus,
         GitCommitHorizontal,
+        GitCompareArrows,
         GitMerge,
-        Keyboard,
+        GitPullRequestCreateArrow,
         KeyRound,
+        Keyboard,
+        ListFilter,
+        Pencil,
+        Server,
         SkipForward,
         SunMoon,
-        Tag
+        Tag,
+        Trash,
+        Unlink
     ]
 );
 

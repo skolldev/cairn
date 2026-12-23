@@ -8,12 +8,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cairn_repo::{
-    GraphOptions, Intent, JobKind, LocalWrite, RefName, RepoService, StashRef, repository_around,
-};
+use cairn_repo::{GraphOptions, Intent, JobKind, RefName, RepoService, repository_around};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, IntoElement, ParentElement, Render, Styled,
-    Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable as _, IntoElement, ParentElement,
+    Render, Styled, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_component::{h_resizable, resizable_panel, v_resizable};
 
@@ -26,7 +24,7 @@ use crate::diff_view::DiffView;
 use crate::graph_view::GraphView;
 use crate::jobs::failure::FailurePanel;
 use crate::jobs::log::LogPanel;
-use crate::jobs::{AskForToken, JobEnded, JobsView, SendIntent, StopJob};
+use crate::jobs::{AskForToken, DeleteAnyway, JobEnded, JobsView, SendIntent, StopJob};
 use crate::operations::Operations;
 use crate::quit::{self, QuitView, TabId};
 use crate::recent::{RecentView, repo_name};
@@ -127,7 +125,7 @@ impl Workspace {
         let repo = cx.new(|_| RepoModel::default());
         let operations = Operations::new(service.clone(), repo.clone());
         let selection = cx.new(|_| Selection::new(service.clone()));
-        let refs = cx.new(|cx| RefsView::new(window, cx));
+        let refs = cx.new(|cx| RefsView::new(operations.clone(), selection.clone(), window, cx));
         let graph = cx.new(|cx| GraphView::new(operations.clone(), selection.clone(), window, cx));
         let commit_panel =
             cx.new(|cx| CommitPanel::new(operations.clone(), selection.clone(), window, cx));
@@ -167,18 +165,31 @@ impl Workspace {
                     });
                 },
             ),
+            cx.subscribe_in(
+                &jobs,
+                window,
+                |workspace, _, DeleteAnyway(name), window, cx| {
+                    workspace.operations.force_delete_branch(name, window, cx);
+                },
+            ),
             cx.subscribe_in(&jobs, window, |workspace, _, JobEnded(job), window, cx| {
                 workspace.job_ended(job, window, cx);
             }),
             cx.observe_global::<Settings>(Self::follow_settings),
             cx.observe(&jobs, |_, _, cx| cx.notify()),
-            cx.observe(&selection, |_, _, cx| cx.notify()),
             cx.observe(&quit, |_, _, cx| cx.notify()),
             cx.observe(&recent, |_, _, cx| cx.notify()),
             cx.observe(&repo, |workspace, _, cx| {
                 workspace.show_counts(cx);
                 workspace.look_at_failure(cx);
                 cx.notify();
+            }),
+            cx.observe_in(&selection, window, |workspace, _, window, cx| {
+                workspace.settle_focus(window, cx);
+                cx.notify();
+            }),
+            cx.observe_in(&graph, window, |workspace, _, window, cx| {
+                workspace.settle_focus(window, cx);
             }),
             // Coming back to the window is when the user looks again, often after fixing in a
             // terminal what a read failed on (ADR 0009). The service ignores it with nothing
@@ -195,6 +206,7 @@ impl Workspace {
                 woken,
                 bridge::Views {
                     tab: host.tab,
+                    operations: operations.clone(),
                     refs: refs.clone(),
                     status: commit_panel.clone(),
                     quit: quit.clone(),
@@ -307,11 +319,12 @@ impl Workspace {
         }
     }
 
-    /// Takes the focus, unless something in the tab has it.
-    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+    /// Takes the focus, unless something in the tab has it, and passes it on to the graph.
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus.contains_focused(window, cx) {
             self.focus.focus(window, cx);
         }
+        self.settle_focus(window, cx);
     }
 
     /// The settings changed: fetches as often as they say, and draws the graph they ask for.
@@ -474,19 +487,33 @@ impl Workspace {
         }
     }
 
-    pub fn pop_stash(&mut self, cx: &mut Context<Self>) {
-        let newest = self
-            .repo
-            .read(cx)
-            .refs()
-            .and_then(|refs| refs.stashes.first())
-            .map(|stash| stash.target.clone());
-        if let Some(target) = newest {
-            self.operations.write(LocalWrite::StashApply {
-                stash: StashRef { index: 0, target },
-                pop: true,
-            });
+    pub fn pop_stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.allows(Needs::Stash, cx) {
+            self.operations.pop_newest_stash(window, cx);
         }
+    }
+
+    /// Gives the keyboard to the graph when nothing else has it, and takes it back while an open
+    /// diff is in the graph's place: keys sent to an element that isn't drawn reach nothing.
+    fn settle_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let graph = self.graph.focus_handle(cx);
+        let shows_graph = self.has_repo() && self.selection.read(cx).file().is_none();
+        if shows_graph && self.focus.is_focused(window) {
+            window.focus(&graph, cx);
+        } else if !shows_graph && graph.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// Runs a command of the graph, which an open diff gives its place back to first.
+    fn in_graph(
+        &mut self,
+        cx: &mut Context<Self>,
+        command: impl FnOnce(&mut GraphView, &mut Context<GraphView>),
+    ) {
+        self.selection
+            .update(cx, |selection, cx| selection.close_file(cx));
+        self.graph.update(cx, command);
     }
 
     /// The panels of an open repository.
@@ -605,7 +632,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::StashChanges, window, cx| {
                 this.stash(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &actions::PopStash, _, cx| this.pop_stash(cx)))
+            .on_action(
+                cx.listener(|this, _: &actions::PopStash, window, cx| this.pop_stash(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &actions::ContinueOperation, _, cx| {
                 banner::go_on(this, cx);
             }))
@@ -615,11 +644,6 @@ impl Render for Workspace {
                     banner::abort(this, window, cx);
                 }),
             )
-            .on_action(cx.listener(|this, _: &actions::ShowWorkingTree, _, cx| {
-                this.selection.update(cx, |selection, cx| {
-                    selection.select(Selected::WorkingTree, cx);
-                });
-            }))
             .on_action(cx.listener(|this, _: &actions::ToggleGitLog, _, cx| {
                 this.jobs.update(cx, |jobs, cx| jobs.toggle_log(cx));
             }))
@@ -630,6 +654,23 @@ impl Render for Workspace {
                 if let Some(path) = this.path.as_ref().filter(|_| this.has_repo()) {
                     cx.reveal_path(path);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &actions::FindCommit, window, cx| {
+                this.in_graph(cx, |graph, cx| graph.find_commit(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::GoToHead, window, cx| {
+                this.in_graph(cx, |graph, cx| graph.go_to_head(window, cx));
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::ShowWorkingTree, window, cx| {
+                    this.in_graph(cx, |graph, cx| graph.show_working_tree(window, cx));
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::SelectNext, _, cx| {
+                this.in_graph(cx, |graph, cx| graph.move_selection(1, cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::SelectPrevious, _, cx| {
+                this.in_graph(cx, |graph, cx| graph.move_selection(-1, cx));
             }))
             // Escape takes away what is on top first.
             .on_action(cx.listener(|this, _: &actions::CloseFile, _, cx| {

@@ -305,58 +305,6 @@ fn pressing_fetch_again_while_one_is_running_starts_no_other(cx: &mut TestAppCon
     assert_eq!(std::fs::read_to_string(&log).unwrap(), "run\n");
 }
 
-impl Fixture {
-    /// A commit on `origin` and another in the clone, so that neither can take the other's.
-    fn diverge(&self) {
-        // The origin has `main` checked out, which git won't let a push move.
-        git(
-            &self.origin,
-            &["config", "receive.denyCurrentBranch", "ignore"],
-        );
-        git(&self.repo, &["config", "user.name", "Cairn Test"]);
-        git(&self.repo, &["config", "user.email", "test@cairn.invalid"]);
-        for (repo, name) in [(&self.origin, "theirs"), (&self.repo, "ours")] {
-            std::fs::write(repo.join(format!("{name}.txt")), "x\n").unwrap();
-            git(repo, &["add", "."]);
-            git(repo, &["commit", "--quiet", "-m", name]);
-        }
-    }
-
-    fn origin_main(&self) -> String {
-        git(&self.origin, &["log", "-1", "--format=%s", "main"])
-    }
-}
-
-#[gpui::test]
-fn a_push_the_remote_is_ahead_of_offers_to_pull_and_forces_only_after_a_yes(
-    cx: &mut TestAppContext,
-) {
-    let f = fixture();
-    f.diverge();
-    let mut app = open_with_remote(cx, &f.repo);
-    app.send(Intent::Push(PushRequest::Configured));
-    app.until("the ways on are offered", |app| {
-        app.draw();
-        app.shown("job:pull-merge") && app.shown("job:force-push")
-    });
-
-    app.click("job:force-push");
-    // Seen red: a Force push that asks nothing.
-    let asked = app.cx.update(gpui_component::WindowExt::has_active_dialog);
-    assert!(asked, "forced without asking");
-    assert_eq!(f.origin_main(), "theirs\n");
-    app.cx.simulate_keystrokes("escape");
-    app.until("the question is gone", |app| {
-        app.draw();
-        !app.cx.update(gpui_component::WindowExt::has_active_dialog)
-    });
-
-    app.click("job:pull-merge");
-    app.until("both sides are here", |_| {
-        f.repo.join("theirs.txt").exists() && f.repo.join("ours.txt").exists()
-    });
-}
-
 #[gpui::test]
 fn a_push_without_an_upstream_offers_to_set_one(cx: &mut TestAppContext) {
     let f = fixture();

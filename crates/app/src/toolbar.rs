@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod tests;
 
-use cairn_repo::{Head, Intent, JobKind, LocalWrite, PullMode};
+use cairn_repo::{Head, JobKind, LocalWrite, PullMode};
 use gpui::{
     Anchor, AnyElement, App, Context, IntoElement, ParentElement, SharedString, Styled, Window,
     div, prelude::*, px, svg,
@@ -19,7 +19,6 @@ use crate::actions::{self, Command, Needs};
 use crate::command_palette::Scope;
 use crate::icons::IconName;
 use crate::recent::{Place, RecentView, repo_name};
-use crate::settings::Settings;
 use crate::settings_view::Page;
 use crate::tabs::Tabs;
 use crate::theme::ActivePalette;
@@ -386,14 +385,14 @@ fn tools(workspace: &Workspace, labels: bool, cx: &Context<Tabs>) -> Vec<AnyElem
             }),
         )
         .button(workspace, labels, cx)
-        .on_click(on(|workspace, _, cx| workspace.pop_stash(cx)))
+        .on_click(on(Workspace::pop_stash))
         .into_any_element(),
     ]
 }
 
 /// The other ways to pull, once each. The check marks the one the button takes.
 fn pull_menu(workspace: &Workspace, disabled: bool) -> impl IntoElement + use<> {
-    let service = workspace.service.clone();
+    let operations = workspace.operations.clone();
     let tabs = workspace.host.tabs.clone();
     Button::new("pull-mode")
         .debug_selector(|| "toolbar:pull-mode".to_owned())
@@ -403,25 +402,15 @@ fn pull_menu(workspace: &Workspace, disabled: bool) -> impl IntoElement + use<> 
         .disabled(disabled)
         .accessibility_label("Ways to pull")
         .tooltip("Ways to pull")
-        .dropdown_menu(move |mut menu, _, cx| {
-            let usual = Settings::get(cx).pull_mode;
-            for (mode, label) in PULL_MODES {
-                let service = service.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(label)
-                        .checked(mode == usual)
-                        .on_click(move |_, _, _| service.send(Intent::Pull(mode))),
-                );
-            }
+        .dropdown_menu(move |menu, _, cx| {
             let tabs = tabs.clone();
-            menu.separator()
-                .item(PopupMenuItem::new("Change what Pull does…").on_click(
-                    move |_, window, cx| {
-                        let _ = tabs.update(cx, |tabs, cx| {
-                            tabs.open_settings(Page::Git, window, cx);
-                        });
-                    },
-                ))
+            operations.pull_menu(menu, cx).separator().item(
+                PopupMenuItem::new("Change what Pull does…").on_click(move |_, window, cx| {
+                    let _ = tabs.update(cx, |tabs, cx| {
+                        tabs.open_settings(Page::Git, window, cx);
+                    });
+                }),
+            )
         })
 }
 

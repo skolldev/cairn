@@ -3,8 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::TestAppContext;
+use gpui::{
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext, point, px,
+};
 
+use crate::selection::Selected;
+use crate::settings::Settings;
 use crate::testing::{
     App, Release, block_until, git, hermetic, open, repo_with_commit, slash, slow_remote,
 };
@@ -477,5 +481,206 @@ fn opening_again_a_repository_that_read_before_says_couldnt_open_when_it_fails(
     app.until("the sidebar shows git's error", |app| {
         app.draw();
         app.shown("open-failed")
+    });
+}
+
+fn selected(app: &mut App) -> Option<String> {
+    let workspace = app.workspace.clone();
+    app.cx.read(
+        |cx| match workspace.read(cx).selection.read(cx).selected() {
+            Selected::Commit(id) => Some(id.to_string()),
+            Selected::WorkingTree => None,
+        },
+    )
+}
+
+fn keys(app: &mut App, keys: &str) {
+    app.cx.simulate_keystrokes(keys);
+    app.cx.run_until_parked();
+    app.draw();
+}
+
+fn rev(repo: &Path, name: &str) -> String {
+    git(repo, &["rev-parse", name]).trim().to_owned()
+}
+
+#[gpui::test]
+fn going_to_a_ref_selects_its_commit(cx: &mut TestAppContext) {
+    let f = fixture();
+    git(&f.repo, &["restore", "."]);
+    git(
+        &f.repo,
+        &["commit", "--quiet", "--allow-empty", "-m", "more"],
+    );
+    let mut app = open_sidebar(cx, &f.repo);
+
+    // An annotated tag leads to its commit, not to the tag object.
+    app.click("sidebar:refs/tags/v2.0");
+    // Seen red: `Row::commit` giving the ref's target.
+    assert_eq!(selected(&mut app), Some(rev(&f.repo, "v2.0^{commit}")));
+    keys(&mut app, "up");
+    assert_eq!(selected(&mut app), Some(rev(&f.repo, "v1.0")));
+    app.click("sidebar:refs/heads/main");
+    assert_eq!(selected(&mut app), Some(rev(&f.repo, "main")));
+    // One click only looks: HEAD is where it was.
+    assert!(app.jobs_seen().is_empty());
+}
+
+#[gpui::test]
+fn the_keyboard_goes_through_the_tree_and_switches(cx: &mut TestAppContext) {
+    let f = fixture();
+    git(&f.repo, &["restore", "."]);
+    let mut app = open_sidebar(cx, &f.repo);
+
+    app.click("sidebar:refs/heads/feature/b");
+    keys(&mut app, "left left");
+    assert!(
+        !app.shown("sidebar:refs/heads/feature/b"),
+        "left goes out to the folder and then closes it"
+    );
+    keys(&mut app, "right");
+    assert!(app.shown("sidebar:refs/heads/feature/b"));
+    keys(&mut app, "right enter");
+    app.until("feature/a is current", |app| {
+        app.draw();
+        app.shown("sidebar:current:refs/heads/feature/a")
+    });
+}
+
+#[gpui::test]
+fn a_long_name_leaves_the_counts_in_view(cx: &mut TestAppContext) {
+    let f = fixture();
+    let name = "a-name-that-goes-on-and-on-and-never-seems-to-stop-until-it-does";
+    git(&f.repo, &["switch", "--quiet", "-c", name]);
+    git(&f.repo, &["push", "--quiet", "-u", "origin", name]);
+    git(
+        &f.repo,
+        &["commit", "--quiet", "--allow-empty", "-m", "more"],
+    );
+    let mut app = open_sidebar(cx, &f.repo);
+    let badge = format!("sidebar:counts:refs/heads/{name}:↑1");
+    app.until("the count shows", |app| {
+        app.draw();
+        app.shown(&badge)
+    });
+    let row = app.bounds(&format!("sidebar:refs/heads/{name}")).unwrap();
+    let badge = app.bounds(&badge).unwrap();
+    let filter = app.bounds("sidebar:filter").unwrap();
+    // Seen red: a label without `min_w_0` pushed the badge past the sidebar's edge.
+    assert!(badge.right() <= row.right());
+    assert!(row.right() <= filter.right());
+}
+
+#[gpui::test]
+fn a_repository_opened_again_has_the_folders_that_were_closed(cx: &mut TestAppContext) {
+    let f = fixture();
+    let other = repo_with_commit(f._dir.path(), "other");
+    git(&other, &["branch", "feature/other"]);
+    let mut app = open_sidebar(cx, &f.repo);
+    app.click("sidebar:refs/heads/feature/");
+    assert!(!app.shown("sidebar:refs/heads/feature/a"));
+
+    app.open_repo(&other);
+    // Seen red: one `closed` for every repository hides it here too.
+    app.until("the other's folder is open", |app| {
+        app.draw();
+        app.shown("sidebar:refs/heads/feature/other")
+    });
+    app.open_repo(&f.repo);
+    app.until("the first shows again", |app| {
+        app.draw();
+        app.shown("sidebar:stash@{0}")
+    });
+    assert!(app.shown("sidebar:refs/heads/feature/"));
+    assert!(!app.shown("sidebar:refs/heads/feature/a"));
+}
+
+#[gpui::test]
+fn escape_clears_the_filter_and_enter_goes_to_the_first_match(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open_sidebar(cx, &f.repo);
+    filter(&mut app, "v2");
+    assert!(!app.shown("sidebar:section:Local"), "Local has no match");
+    keys(&mut app, "enter");
+    assert_eq!(selected(&mut app), Some(rev(&f.repo, "v2.0^{commit}")));
+
+    keys(&mut app, "/");
+    app.cx.simulate_input("nothing-like-it");
+    app.draw();
+    assert!(app.shown("sidebar:nothing"));
+    keys(&mut app, "escape");
+    assert!(app.shown("sidebar:refs/heads/main"));
+}
+
+#[gpui::test]
+fn the_graph_shows_one_branch_until_told_otherwise(cx: &mut TestAppContext) {
+    let f = fixture();
+    let other = repo_with_commit(f._dir.path(), "other");
+    let mut app = open_sidebar(cx, &f.repo);
+    let show_only_a = |app: &mut App| {
+        let operations = app
+            .workspace
+            .read_with(app.cx, |workspace, _| workspace.operations.clone());
+        let a = cairn_repo::RefName::new("refs/heads/feature/a");
+        app.cx.update(|_, cx| operations.show_only(vec![a], cx));
+        app.draw();
+        assert!(app.shown("sidebar:graph-only"));
+    };
+    let only = |app: &mut App| app.cx.read(|cx| Settings::get(cx).graph.only.len());
+
+    show_only_a(&mut app);
+    app.click("sidebar:graph-all");
+    assert!(!app.shown("sidebar:graph-only"));
+    assert_eq!(only(&mut app), 0);
+
+    // The next repository has no such branch, so its graph would be empty.
+    show_only_a(&mut app);
+    app.open_repo(&other);
+    app.until("the other shows everything", |app| {
+        app.draw();
+        !app.shown("sidebar:graph-only")
+    });
+    assert_eq!(only(&mut app), 0);
+}
+
+#[gpui::test]
+fn a_branch_dropped_on_the_current_one_offers_to_bring_it_up(cx: &mut TestAppContext) {
+    let f = fixture();
+    git(&f.repo, &["restore", "."]);
+    git(&f.repo, &["switch", "--quiet", "feature/a"]);
+    git(
+        &f.repo,
+        &["commit", "--quiet", "--allow-empty", "-m", "more"],
+    );
+    git(&f.repo, &["switch", "--quiet", "main"]);
+    let mut app = open_sidebar(cx, &f.repo);
+    let from = app.bounds("sidebar:refs/heads/feature/a").unwrap().center();
+    let to = app.bounds("sidebar:refs/heads/main").unwrap().center();
+    app.cx.simulate_event(MouseDownEvent {
+        position: from,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 1,
+        first_mouse: false,
+    });
+    for position in [from + point(px(0.), px(8.)), to] {
+        app.cx.simulate_event(MouseMoveEvent {
+            position,
+            modifiers: Modifiers::default(),
+            pressed_button: Some(MouseButton::Left),
+        });
+        app.draw();
+    }
+    app.cx.simulate_event(MouseUpEvent {
+        position: to,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 1,
+    });
+    app.draw();
+    // The menu's first item: fast-forward main to feature/a.
+    keys(&mut app, "down enter");
+    app.until("main is there", |_| {
+        rev(&f.repo, "main") == rev(&f.repo, "feature/a")
     });
 }

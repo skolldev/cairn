@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use cairn_repo::{Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite};
+use cairn_repo::{Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite, PushRequest};
 use gpui::{
     Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled, Task,
     Window, div, prelude::*, px,
@@ -75,12 +75,16 @@ pub struct StopJob(pub JobId);
 /// The user wants to give a token for the remote at this URL, which let nobody in.
 pub struct AskForToken(pub String);
 
+/// The user wants this branch deleted though git found it unmerged. It is asked about first.
+pub struct DeleteAnyway(pub String);
+
 /// A Job has ended. Emitted once for each.
 pub struct JobEnded(pub Arc<JobSnapshot>);
 
 impl EventEmitter<SendIntent> for JobsView {}
 impl EventEmitter<StopJob> for JobsView {}
 impl EventEmitter<AskForToken> for JobsView {}
+impl EventEmitter<DeleteAnyway> for JobsView {}
 impl EventEmitter<JobEnded> for JobsView {}
 
 /// A Job and when the window heard of it, for the log.
@@ -153,7 +157,7 @@ impl JobsView {
             // Nobody asked for an automatic one, so its failure doesn't interrupt.
             JobState::Done(Err(_)) if !job.automatic => self.failure = Some(id),
             JobState::Done(Ok(())) => {
-                if ends && (job.restore_discarded().is_some() || !links(&job).is_empty()) {
+                if ends && (job.restore_discarded().is_some() || tells_of_links(&job)) {
                     self.show_notice(id, cx);
                 }
                 let settled = self.failure().is_some_and(|failed| settles(&job, failed));
@@ -299,7 +303,7 @@ impl JobsView {
     fn notice(&self) -> Option<&Arc<JobSnapshot>> {
         let id = self.notice?;
         let job = &self.jobs.get(&id)?.job;
-        (self.undo_of(id).is_some() || !links(job).is_empty()).then_some(job)
+        (self.undo_of(id).is_some() || tells_of_links(job)).then_some(job)
     }
 
     /// Sends the Intent of an Undo, wherever it was clicked.
@@ -361,6 +365,19 @@ fn links(job: &JobSnapshot) -> Vec<String> {
     let mut links = job.remote_links();
     links.retain(|link| link.starts_with("https://"));
     links
+}
+
+/// Whether a push's links get a notice. A branch's first push doesn't: `Operations` offers the
+/// pull request then, which is what the remote's link is for.
+fn tells_of_links(job: &JobSnapshot) -> bool {
+    let first = matches!(
+        job.kind,
+        JobKind::Push(PushRequest::Branch {
+            set_upstream: true,
+            ..
+        })
+    );
+    !first && !links(job).is_empty()
 }
 
 fn ended(state: &JobState) -> bool {

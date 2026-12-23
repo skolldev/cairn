@@ -1,11 +1,14 @@
-//! What every panel needs to know of the open repository: its newest Refs, State and counts.
+//! What every panel needs to know of the open repository: its newest Refs, State, counts and
+//! changed files.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use cairn_repo::{
-    ChangeKind, ChangesSnapshot, Count, CountsSnapshot, FileChange, Head, InProgress, RefEntry,
-    Refs, RefsSnapshot, RepoState, StateSnapshot,
+    ChangeKind, ChangesSnapshot, Count, CountsSnapshot, FileChange, Generation, GraphSnapshot,
+    Head, History, InProgress, Oid, RefEntry, RefName, Refs, RefsSnapshot, RepoPath, RepoState,
+    StateSnapshot, UntrackedSnapshot,
 };
 use gpui::Context;
 
@@ -16,9 +19,20 @@ pub struct RepoModel {
     counts: Option<Arc<CountsSnapshot>>,
     staged: Option<Arc<ChangesSnapshot>>,
     unstaged: Option<Arc<ChangesSnapshot>>,
+    untracked: Option<Arc<UntrackedSnapshot>>,
+    graph: Option<Arc<GraphSnapshot>>,
     /// Its refs have been read since the Open, so an error now is a failed refresh, not a
     /// failed Open.
     opened: bool,
+}
+
+/// How many files have uncommitted changes, of each kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub staged: usize,
+    pub unstaged: usize,
+    pub untracked: usize,
+    pub conflicted: usize,
 }
 
 impl RepoModel {
@@ -48,6 +62,17 @@ impl RepoModel {
         cx.notify();
     }
 
+    pub fn set_untracked(&mut self, untracked: Arc<UntrackedSnapshot>, cx: &mut Context<Self>) {
+        self.untracked = Some(untracked);
+        cx.notify();
+    }
+
+    /// Keeps the graph for [`history`](Self::history). It tells nobody, since it comes in many
+    /// pieces and no panel but the graph's own shows it.
+    pub fn set_graph(&mut self, graph: Arc<GraphSnapshot>) {
+        self.graph = Some(graph);
+    }
+
     /// Another repository is opening.
     pub fn opening(&mut self, cx: &mut Context<Self>) {
         *self = Self::default();
@@ -63,6 +88,11 @@ impl RepoModel {
         self.refs.as_ref()?.result.as_ref().ok()
     }
 
+    /// Which reading of the refs [`refs`](Self::refs) is.
+    pub fn refs_generation(&self) -> Option<Generation> {
+        self.refs.as_ref().map(|refs| refs.generation)
+    }
+
     pub fn state(&self) -> Option<&RepoState> {
         self.state.as_ref()?.result.as_ref().ok()
     }
@@ -73,6 +103,11 @@ impl RepoModel {
         refs.result.as_ref().err().map(String::as_str)
     }
 
+    /// The branch HEAD is on, unless it has no commits yet.
+    pub fn head_entry(&self) -> Option<&RefEntry> {
+        self.local(self.branch()?)
+    }
+
     /// The short name of the branch HEAD is on.
     pub fn branch(&self) -> Option<&str> {
         match &self.refs()?.head {
@@ -81,17 +116,48 @@ impl RepoModel {
         }
     }
 
-    /// The branch HEAD is on, unless it has no commits yet.
-    pub fn head_entry(&self) -> Option<&RefEntry> {
+    /// The history the graph shows.
+    pub fn history(&self) -> Option<&History> {
+        self.graph.as_ref()?.result.as_ref().ok()
+    }
+
+    /// The commit HEAD is at. `None` while its branch has none, and before refs were read.
+    pub fn head(&self) -> Option<&Oid> {
+        match &self.refs()?.head {
+            Head::Branch { target, .. } => target.as_ref(),
+            Head::Detached { target } => Some(target),
+        }
+    }
+
+    /// What HEAD is, in words: its branch's name, or the commit it is detached at.
+    pub fn head_name(&self) -> String {
+        match self.refs().map(|refs| &refs.head) {
+            Some(Head::Branch { name, .. }) => name.short().to_owned(),
+            Some(Head::Detached { target }) => format!("HEAD ({})", target.short(7)),
+            None => "HEAD".to_owned(),
+        }
+    }
+
+    /// The ref with this full name.
+    pub fn find(&self, name: &RefName) -> Option<&RefEntry> {
         let refs = self.refs()?;
-        let Head::Branch { name, .. } = &refs.head else {
-            return None;
+        let list = if name.is_local_branch() {
+            &refs.local
+        } else if name.is_remote_branch() {
+            &refs.remote
+        } else {
+            &refs.tags
         };
-        refs.local.iter().find(|entry| entry.name == *name)
+        list.iter().find(|entry| entry.name == *name)
+    }
+
+    /// The local branch with this short name.
+    pub fn local(&self, name: &str) -> Option<&RefEntry> {
+        self.find(&RefName::new(format!("refs/heads/{name}")))
     }
 
     /// How far a local branch and its upstream are apart, unless either has moved since they
-    /// were counted.
+    /// were counted. Only branches the sidebar shows are counted.
     pub fn count(&self, branch: &RefEntry) -> Option<&Count> {
         let upstream = branch.upstream.as_ref()?.target.as_ref()?;
         let counts = self.counts.as_ref()?.result.as_ref().ok()?;
@@ -101,28 +167,120 @@ impl RepoModel {
             .filter(|count| count.local == branch.target && count.upstream == *upstream)
     }
 
+    /// The names of the remotes: those configured, and until the config has been read, those
+    /// with a remote-tracking branch.
+    pub fn remotes(&self) -> Vec<String> {
+        if let Some(state) = self.state()
+            && !state.remotes.is_empty()
+        {
+            return state.remotes.iter().map(|r| r.name.clone()).collect();
+        }
+        let mut names: Vec<String> = Vec::new();
+        for entry in self.refs().map_or(&[][..], |refs| &refs.remote) {
+            if let Some((remote, _)) = entry.name.short().split_once('/')
+                && names.last().is_none_or(|last| last != remote)
+            {
+                names.push(remote.to_owned());
+            }
+        }
+        names
+    }
+
+    /// The remote a new branch would go to: `origin`, or the only one there is.
+    pub fn default_remote(&self) -> Option<String> {
+        let remotes = self.remotes();
+        remotes
+            .iter()
+            .find(|name| *name == "origin")
+            .or(remotes.first())
+            .cloned()
+    }
+
+    pub fn remote_url(&self, name: &str) -> Option<&str> {
+        let remotes = &self.state()?.remotes;
+        let remote = remotes.iter().find(|remote| remote.name == name)?;
+        Some(&remote.url)
+    }
+
+    /// A remote-tracking branch as its remote and its name there. A remote can have a slash in
+    /// its own name, so the configured ones decide where to cut.
+    pub fn on_remote(&self, name: &RefName) -> Option<(String, String)> {
+        let short = name.is_remote_branch().then(|| name.short())?;
+        let configured = self.remotes().into_iter().filter_map(|remote| {
+            let branch = short.strip_prefix(&remote)?.strip_prefix('/')?.to_owned();
+            Some((remote, branch))
+        });
+        configured
+            .max_by_key(|(remote, _)| remote.len())
+            .or_else(|| {
+                let (remote, branch) = short.split_once('/')?;
+                Some((remote.to_owned(), branch.to_owned()))
+            })
+    }
+
+    /// Whether `branch` is the one `remote` offers by default, as far as anyone can tell from
+    /// here: its symbolic HEAD says so, or without one, its name does.
+    pub fn is_default_branch(&self, remote: &str, branch: &str) -> bool {
+        let head = self.find(&RefName::new(format!("refs/remotes/{remote}/HEAD")));
+        match head.and_then(|head| head.symref.as_ref()) {
+            Some(default) => default.as_str() == format!("refs/remotes/{remote}/{branch}"),
+            None => matches!(branch, "main" | "master"),
+        }
+    }
+
     /// What git stopped in the middle of.
     pub fn in_progress(&self) -> Option<&InProgress> {
         self.state()?.in_progress.as_ref()
     }
 
+    /// What is uncommitted. `None` until the staged and the unstaged files were read.
+    pub fn changes(&self) -> Option<Changes> {
+        let staged = self.staged.as_ref()?.result.as_ref().ok()?;
+        let unstaged = self.unstaged.as_ref()?.result.as_ref().ok()?;
+        let conflicts = |files: &[FileChange]| {
+            let unmerged = files.iter().filter(|f| f.kind == ChangeKind::Unmerged);
+            unmerged.count()
+        };
+        let (ours, theirs) = (conflicts(staged), conflicts(unstaged));
+        Some(Changes {
+            staged: staged.len() - ours,
+            unstaged: unstaged.len() - theirs,
+            untracked: self.untracked().len(),
+            // A file in conflict can be listed on both sides.
+            conflicted: ours.max(theirs),
+        })
+    }
+
     /// Files whose conflicts wait to be resolved.
     pub fn conflicts(&self) -> usize {
-        changes(&self.unstaged)
-            .iter()
-            .filter(|change| change.kind == ChangeKind::Unmerged)
-            .count()
+        self.changes().map_or(0, |changes| changes.conflicted)
     }
 
     /// Whether anything tracked differs from HEAD.
     pub fn has_changes(&self) -> bool {
-        !changes(&self.staged).is_empty() || !changes(&self.unstaged).is_empty()
+        self.changes()
+            .is_some_and(|c| c.staged + c.unstaged + c.conflicted > 0)
     }
-}
 
-fn changes(snapshot: &Option<Arc<ChangesSnapshot>>) -> &[FileChange] {
-    match snapshot.as_deref().map(|snapshot| &snapshot.result) {
-        Some(Ok(changes)) => changes,
-        _ => &[],
+    /// The tracked files with uncommitted changes, staged or not. `None` until they were read.
+    pub fn uncommitted(&self) -> Option<Vec<&RepoPath>> {
+        let staged = self.staged.as_ref()?.result.as_ref().ok()?;
+        let unstaged = self.unstaged.as_ref()?.result.as_ref().ok()?;
+        let mut paths: Vec<&RepoPath> = Vec::new();
+        let mut seen = HashSet::new();
+        for change in staged.iter().chain(unstaged) {
+            if seen.insert(&change.path) {
+                paths.push(&change.path);
+            }
+        }
+        Some(paths)
+    }
+
+    pub fn untracked(&self) -> &[RepoPath] {
+        let untracked = self.untracked.as_deref().map(|files| &files.result);
+        match untracked {
+            Some(Ok(paths)) => paths,
+            _ => &[],
+        }
     }
 }

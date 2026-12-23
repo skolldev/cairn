@@ -33,6 +33,8 @@ pub struct Settings {
     pub auto_fetch_minutes: Option<u32>,
     pub sidebar_width: f32,
     pub details_width: f32,
+    /// The widest the graph's lanes get, or `None` for as wide as suits the window.
+    pub lanes_width: Option<f32>,
     /// Lists of changed files show their folders.
     pub files_as_tree: bool,
 }
@@ -69,6 +71,7 @@ impl Default for Settings {
             auto_fetch_minutes: None,
             sidebar_width: 260.,
             details_width: 380.,
+            lanes_width: None,
             files_as_tree: false,
         }
     }
@@ -191,6 +194,7 @@ impl Settings {
             details_width: lines
                 .read("window.details_width", |value| value.number(240., 800.))
                 .unwrap_or(default.details_width),
+            lanes_width: lines.read("graph.lanes_width", |value| value.number(1., 4000.)),
             files_as_tree,
         }
     }
@@ -238,6 +242,11 @@ impl Settings {
         set(
             "fetch.every_minutes",
             number(self.auto_fetch_minutes.unwrap_or(0) as f32),
+            number(0.),
+        );
+        set(
+            "graph.lanes_width",
+            number(self.lanes_width.unwrap_or(0.)),
             number(0.),
         );
         set(

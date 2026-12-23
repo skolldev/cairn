@@ -3,7 +3,8 @@
 
 use std::ops::Range;
 
-use crate::model::{Span, Token};
+use super::spans::{Spans, find, is_word};
+use crate::model::Token;
 
 /// What a line starts inside of.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,8 +90,7 @@ const OPERATORS: &[&str] = &[
 ];
 
 /// Reads one line, without its terminator.
-pub(super) fn line(inside: &mut Inside, line: &[u8]) -> Vec<Span> {
-    let mut spans = Spans(Vec::new());
+pub(super) fn line(inside: &mut Inside, line: &[u8], spans: &mut Spans) {
     let mut at = 0;
     // The word before is `function`, `class` or the like, so the next one is a name.
     let mut names = None;
@@ -111,13 +111,13 @@ pub(super) fn line(inside: &mut Inside, line: &[u8]) -> Vec<Span> {
                     at = 2;
                     *inside = Inside::Code;
                 } else {
-                    string(&mut spans, line, at..line.len(), quote);
+                    string(spans, line, at..line.len(), quote);
                     at = line.len();
                 }
             }
             Inside::String(quote) => {
                 let end = string_end(rest, quote);
-                string(&mut spans, line, at..at + end.unwrap_or(rest.len()), quote);
+                string(spans, line, at..at + end.unwrap_or(rest.len()), quote);
                 at += end.unwrap_or(rest.len());
                 if end.is_some() {
                     *inside = Inside::Code;
@@ -239,21 +239,6 @@ pub(super) fn line(inside: &mut Inside, line: &[u8]) -> Vec<Span> {
             }
         }
     }
-    spans.0
-}
-
-struct Spans(Vec<Span>);
-
-impl Spans {
-    fn add(&mut self, range: Range<usize>, token: Token) {
-        match self.0.last_mut() {
-            Some(last) if last.token == token && last.range.end == range.start => {
-                last.range.end = range.end;
-            }
-            _ if range.is_empty() => {}
-            _ => self.0.push(Span { range, token }),
-        }
-    }
 }
 
 /// Part of a string, with the variables in it if it is a double-quoted one.
@@ -313,12 +298,4 @@ fn is_operator(word: &[u8]) -> bool {
             .any(|operator| word.eq_ignore_ascii_case(operator.as_bytes()))
     };
     is(word) || matches!(word, [b'c' | b'i' | b'C' | b'I', rest @ ..] if is(rest))
-}
-
-fn is_word(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
-}
-
-fn find(text: &[u8], what: &[u8]) -> Option<usize> {
-    text.windows(what.len()).position(|window| window == what)
 }

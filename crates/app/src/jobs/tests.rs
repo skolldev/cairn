@@ -555,22 +555,26 @@ fn undoing_a_discard_over_a_later_edit_changes_nothing_and_says_so(cx: &mut Test
 }
 
 #[gpui::test]
-fn deleting_an_unmerged_branch_is_offered_again_behind_a_question(cx: &mut TestAppContext) {
+fn an_unmerged_branch_can_still_be_deleted_after_the_first_no(cx: &mut TestAppContext) {
     let f = fixture();
     let mut app = open_on_main(cx, &f.repo);
     app.send(Intent::Write(LocalWrite::DeleteBranch {
         name: "other".to_owned(),
         force: false,
     }));
-    app.until("git refuses", |app| {
+    let asking = |app: &mut App| app.cx.update(gpui_component::WindowExt::has_active_dialog);
+    app.until("the window asks", asking);
+    app.draw();
+    app.cx.simulate_keystrokes("escape");
+    app.until("the question is gone", |app| {
         app.draw();
-        app.shown("job:delete-anyway")
+        !asking(app)
     });
-    app.click("job:delete-anyway");
-    // Seen red: an offer that asks nothing.
-    let asked = app.cx.update(gpui_component::WindowExt::has_active_dialog);
-    assert!(asked, "deleted without asking");
     assert!(git(&f.repo, &["branch", "--list", "other"]).contains("other"));
+
+    app.click("job:delete-anyway");
+    // Seen red: a button that asks nobody and does nothing.
+    assert!(asking(&mut app), "the button doesn't ask again");
 }
 
 #[test]

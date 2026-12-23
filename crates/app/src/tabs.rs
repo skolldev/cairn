@@ -223,6 +223,9 @@ impl Tabs {
                 cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
                 cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
                 self.tabs[ix].workspace = Some(workspace);
+                self.active()
+                    .clone()
+                    .update(cx, |workspace, cx| workspace.set_active(true, cx));
             }
         }
         if self.active().read(cx).path().is_none() {

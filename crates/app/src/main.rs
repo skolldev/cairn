@@ -31,6 +31,7 @@ mod jobs;
 mod measure;
 mod operations;
 mod quit;
+mod reach;
 mod recent;
 mod refs_view;
 mod repo_model;
@@ -69,6 +70,7 @@ fn init_with(file: Option<PathBuf>, cx: &mut App) {
     settings::init(file, cx);
     theme::follow_settings(cx);
     actions::bind_keys(cx);
+    refs_view::bind_keys(cx);
 }
 
 /// The same for a test, which must not touch the user's own settings.
