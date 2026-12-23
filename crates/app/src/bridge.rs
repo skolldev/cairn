@@ -177,6 +177,9 @@ impl Bridge {
                         .quit
                         .update(cx, |view, cx| view.record_job(job.clone(), cx));
                     self.views
+                        .diff
+                        .update(cx, |view, cx| view.record_job(&job, cx));
+                    self.views
                         .jobs
                         .update(cx, |view, cx| view.record_job(job, cx));
                 }

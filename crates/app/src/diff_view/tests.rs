@@ -1,0 +1,509 @@
+//! The open diff, through the real window with the real Repo service and git behind it.
+
+use std::path::{Path, PathBuf};
+
+use cairn_repo::{JobState, RepoPath};
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
+
+use super::*;
+use crate::testing::{App, git, open, repo_with_commit};
+
+/// Forty numbered lines.
+fn numbered() -> Vec<String> {
+    (1..=40).map(|line| format!("line {line}\n")).collect()
+}
+
+/// A repository whose `file.txt` has forty lines, and changes in the working tree at lines 5, 6
+/// and 30: two hunks.
+fn changed(parent: &Path) -> PathBuf {
+    let repo = repo_with_commit(parent, "changed");
+    let mut lines = numbered();
+    std::fs::write(repo.join("file.txt"), lines.concat()).unwrap();
+    git(&repo, &["commit", "--quiet", "-am", "forty"]);
+    lines[4] = "five\n".to_owned();
+    lines[5] = "six\n".to_owned();
+    lines[29] = "thirty\n".to_owned();
+    std::fs::write(repo.join("file.txt"), lines.concat()).unwrap();
+    repo
+}
+
+impl App<'_> {
+    fn open_diff(&mut self, source: DiffSource, path: &str) {
+        let path = RepoPath::new(path);
+        self.until("the repository is open", |app| {
+            app.workspace.read_with(app.cx, |workspace, cx| {
+                workspace.repo.read(cx).refs().is_some()
+            })
+        });
+        self.workspace.update(self.cx, |workspace, cx| {
+            workspace.selection.update(cx, |selection, cx| {
+                selection.open_file(source, path, None, cx)
+            });
+        });
+        self.until_diff("the diff is there", |view| {
+            view.is_current() && view.shown.is_some()
+        });
+    }
+
+    fn view<R>(&mut self, read: impl FnOnce(&DiffView) -> R) -> R {
+        self.workspace
+            .read_with(self.cx, |workspace, cx| read(workspace.diff.read(cx)))
+    }
+
+    /// Waits for the diff to be so, and draws it.
+    fn until_diff(&mut self, what: &str, mut done: impl FnMut(&DiffView) -> bool) {
+        self.until(what, |app| app.view(&mut done));
+        self.draw();
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.draw();
+    }
+
+    /// The middle of a row's line number.
+    fn gutter(&mut self, row: usize) -> Point<Pixels> {
+        self.view(|view| {
+            let bounds = view.scroll.viewport();
+            let y = view.geometry.top(row) - view.scroll.y() + 8.;
+            point(bounds.left() + px(12.), bounds.top() + px(y as f32))
+        })
+    }
+
+    fn click_at(&mut self, at: Point<Pixels>, modifiers: Modifiers) {
+        self.cx.simulate_click(at, modifiers);
+        self.draw();
+    }
+
+    /// The row of the line that shows `text`, the added one if there are two.
+    fn row(&mut self, text: &str) -> usize {
+        self.view(|view| {
+            let document = view.document().expect("rows");
+            let has = |row: &document::Row| {
+                row.lines()
+                    .any(|at| text::body(&document.line(at).content) == text.as_bytes())
+            };
+            document
+                .rows
+                .iter()
+                .rposition(has)
+                .unwrap_or_else(|| panic!("no line {text}"))
+        })
+    }
+
+    /// Changed lines on screen, with git's marks.
+    fn changes(&mut self) -> Vec<String> {
+        self.view(|view| {
+            let Some(document) = view.document() else {
+                return Vec::new();
+            };
+            let lines = document.changed_lines(0..document.rows.len(), None);
+            let mark = |at| {
+                let line = document.line(at);
+                let mark = if line.kind == cairn_repo::LineKind::Added {
+                    '+'
+                } else {
+                    '-'
+                };
+                format!(
+                    "{mark}{}",
+                    String::from_utf8_lossy(text::body(&line.content))
+                )
+            };
+            lines.into_iter().map(mark).collect()
+        })
+    }
+
+    fn picked(&mut self) -> usize {
+        self.view(|view| view.picked.as_ref().map_or(0, |picked| picked.lines.len()))
+    }
+}
+
+#[gpui::test]
+fn dragging_over_line_numbers_stages_just_those_lines(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    assert_eq!(
+        app.changes(),
+        ["-line 5", "-line 6", "+five", "+six", "-line 30", "+thirty"]
+    );
+
+    // From the first added line to the second, letting go on the second.
+    let (five, six) = (app.row("five"), app.row("six"));
+    let (from, to) = (app.gutter(five), app.gutter(six));
+    app.cx
+        .simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    app.cx
+        .simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    app.cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    app.draw();
+    assert_eq!(app.picked(), 2);
+    app.click("stage-lines");
+    app.until_diff("the staged lines are gone", |view| {
+        view.document().is_some_and(|document| document.added == 1)
+    });
+    assert_eq!(app.changes(), ["-line 5", "-line 6", "-line 30", "+thirty"]);
+    let staged = git(&repo, &["diff", "--cached", "--unified=0"]);
+    assert!(
+        staged.contains("\n+five\n") && staged.contains("\n+six\n"),
+        "{staged}"
+    );
+    assert!(
+        !staged.contains("\n-line"),
+        "only the added lines were chosen: {staged}"
+    );
+    assert_eq!(app.picked(), 0);
+}
+
+#[gpui::test]
+fn s_stages_the_hunk_and_goes_on_to_the_next_until_nothing_is_left(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let first = app.gutter(1);
+    app.click_at(first, Modifiers::default());
+    app.press("s");
+    app.until_diff("the first hunk is staged", |view| {
+        view.document()
+            .is_some_and(|document| document.parts.len() == 1)
+    });
+    // The current line is the next change, though nothing moved it.
+    let next = app.row("line 30");
+    assert_eq!(app.view(|view| view.cursor), Some(next - 1 + 1));
+    app.press("s");
+    app.until_diff("nothing is left", |view| {
+        view.shown
+            .as_ref()
+            .is_some_and(|shown| shown.diff.is_none())
+    });
+    assert!(app.shown("diff-state:Nothing left to stage"));
+    assert_eq!(git(&repo, &["diff"]), "");
+}
+
+#[gpui::test]
+fn lines_come_back_out_of_the_index(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    git(&repo, &["add", "file.txt"]);
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Staged, "file.txt");
+    let row = app.row("thirty");
+    let (removed, added) = (app.gutter(row - 1), app.gutter(row));
+    app.click_at(removed, Modifiers::default());
+    app.click_at(added, Modifiers::shift());
+    assert_eq!(app.picked(), 2, "Shift reaches from the first press");
+    app.press("u");
+    app.until_diff("the lines are unstaged", |view| {
+        view.document()
+            .is_some_and(|document| document.parts.len() == 1)
+    });
+    let unstaged = git(&repo, &["diff", "--unified=0"]);
+    assert!(unstaged.contains("-line 30\n+thirty\n"), "{unstaged}");
+    assert!(!unstaged.contains("+five"), "{unstaged}");
+}
+
+#[gpui::test]
+fn discarding_asks_first_and_then_changes_the_file(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let row = app.gutter(1);
+    app.click_at(row, Modifiers::default());
+    app.press("backspace");
+    // The control for what follows: a yes to the question does it.
+    assert!(app.view(|view| view.applying.is_none()));
+    let read = || std::fs::read_to_string(repo.join("file.txt")).unwrap();
+    assert!(read().contains("five\nsix\n"));
+    app.draw();
+    app.click("discard-confirm");
+    app.until_diff("the hunk is gone", |view| {
+        view.document()
+            .is_some_and(|document| document.parts.len() == 1)
+    });
+    assert!(read().contains("line 5\nline 6\n"));
+    assert!(read().contains("thirty\n"), "the other hunk stays");
+}
+
+#[gpui::test]
+fn an_answer_to_another_question_is_ignored(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    std::fs::write(repo.join("other.txt"), "other\n").unwrap();
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Untracked, "other.txt");
+    let answer = app.view(|view| DiffAnswer {
+        request: view.shown.as_ref().unwrap().request.clone(),
+        diff: view.shown.as_ref().unwrap().diff.clone(),
+    });
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let changes = app.changes();
+    // As if the other file's diff had taken longer than this one's.
+    app.workspace.update(app.cx, |workspace, cx| {
+        workspace.diff.update(cx, |view, cx| {
+            let mut current = answer.clone();
+            view.answered(&Ok(answer), cx);
+            assert!(view.is_current(), "still the file that is open");
+            // The control: the same content is taken when it answers what is open.
+            current.request = view.open.clone().unwrap();
+            view.answered(&Ok(current), cx);
+        });
+    });
+    assert_ne!(app.changes(), changes);
+    assert_eq!(app.changes(), ["+other"]);
+}
+
+#[gpui::test]
+fn colours_that_arrive_later_leave_the_chosen_lines_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let row = app.row("six");
+    let at = app.gutter(row);
+    app.click_at(at, Modifiers::default());
+    assert_eq!(app.picked(), 1);
+    app.workspace.update(app.cx, |workspace, cx| {
+        workspace.diff.update(cx, |view, cx| {
+            let shown = view.shown.as_ref().unwrap();
+            let mut diff = (**shown.diff.as_ref().unwrap()).clone();
+            if let DiffBody::Text(text) = &mut diff.body {
+                text.highlights = Some(Arc::default());
+            }
+            let request = shown.request.clone();
+            let diff = Some(Arc::new(diff));
+            view.answered(&Ok(DiffAnswer { request, diff }), cx);
+        });
+    });
+    assert_eq!(app.picked(), 1);
+    assert_eq!(app.view(|view| view.cursor), Some(row));
+}
+
+#[gpui::test]
+fn a_hidden_change_of_whitespace_cannot_be_staged_by_line(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let row = app.gutter(1);
+    app.click_at(row, Modifiers::default());
+    app.press("w");
+    app.until_diff("whitespace is ignored", |view| {
+        view.shown
+            .as_ref()
+            .is_some_and(|shown| shown.request.ignore_whitespace)
+    });
+    app.press("s");
+    assert!(app.view(|view| view.applying.is_none()));
+    assert!(app.jobs_seen().is_empty());
+    // And back: the same key stages again.
+    app.press("w");
+    app.until_diff("whitespace shows", |view| {
+        view.shown
+            .as_ref()
+            .is_some_and(|shown| !shown.request.ignore_whitespace)
+    });
+    app.press("s");
+    app.until("the hunk is staged", |app| {
+        app.jobs_seen()
+            .iter()
+            .any(|(_, state)| *state == JobState::Done(Ok(())))
+    });
+}
+
+#[gpui::test]
+fn side_by_side_stages_a_changed_line_with_the_one_it_replaces(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    app.click("diff-split");
+    assert!(app.view(|view| view.geometry.split));
+    let row = app.row("thirty");
+    let at = app.gutter(row);
+    app.click_at(at, Modifiers::default());
+    assert_eq!(app.picked(), 2);
+    app.click_at(at, Modifiers::alt());
+    assert_eq!(app.picked(), 1, "Alt takes one side only");
+    app.click("diff-split");
+    assert!(!app.view(|view| view.geometry.split));
+}
+
+/// A repository whose `file.txt` has 900 lines, of which three far apart are changed.
+fn long(parent: &Path) -> PathBuf {
+    let repo = repo_with_commit(parent, "long");
+    let mut lines: Vec<String> = (0..900).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(repo.join("file.txt"), lines.concat()).unwrap();
+    git(&repo, &["commit", "--quiet", "-am", "long"]);
+    for line in [100, 500, 850] {
+        lines[line] = format!("new {line}\n");
+    }
+    std::fs::write(repo.join("file.txt"), lines.concat()).unwrap();
+    repo
+}
+
+#[gpui::test]
+fn the_keyboard_goes_from_change_to_change_and_scrolls_with_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = long(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.cx.simulate_resize(size(px(1200.), px(300.)));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let row = app.gutter(1);
+    app.click_at(row, Modifiers::default());
+
+    let in_view = |app: &mut App| {
+        app.view(|view| {
+            let top = view.geometry.top(view.cursor.unwrap()) - view.scroll.y();
+            top >= 0. && top < view.scroll.height()
+        })
+    };
+    app.press("n");
+    assert!(app.shown("diff-change:1/3"));
+    app.press("n n");
+    assert!(app.shown("diff-change:3/3"));
+    assert!(in_view(&mut app));
+    let scrolled = app.view(|view| view.scroll.y());
+    assert!(scrolled > 0., "the last change was below the window");
+    app.press("n");
+    assert!(app.shown("diff-change:3/3"), "there is none after the last");
+    app.press("p p");
+    assert!(app.shown("diff-change:1/3"));
+    assert!(in_view(&mut app));
+
+    // The whole file, with the same change still in view.
+    app.press("= = = = =");
+    app.until_diff("the whole file shows", |view| {
+        view.document()
+            .is_some_and(|document| document.rows.len() > 900)
+    });
+    assert!(in_view(&mut app));
+    app.press("end");
+    let last = app.view(|view| view.document().unwrap().rows.len() - 1);
+    assert_eq!(app.view(|view| view.cursor), Some(last));
+    assert!(in_view(&mut app));
+}
+
+#[gpui::test]
+fn showing_what_is_hidden_between_hunks_leaves_the_other_gaps_closed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let gaps = |view: &DiffView| {
+        let parts = &view.document().unwrap().parts;
+        parts
+            .iter()
+            .map(|part| part.above.as_ref().map(|gap| gap.len()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(app.view(gaps), [Some(1), Some(17)]);
+    app.click("show-all:1");
+    app.until_diff("the two hunks meet", |view| {
+        view.document()
+            .is_some_and(|document| document.parts.len() == 1)
+    });
+    assert_eq!(app.view(gaps), [Some(1)], "line 1 is still hidden");
+    // A hunk is what is under one heading, and the patch for it is still exact.
+    let row = app.gutter(1);
+    app.click_at(row, Modifiers::default());
+    app.press("enter");
+    app.until_diff("everything is staged", |view| {
+        view.shown
+            .as_ref()
+            .is_some_and(|shown| shown.diff.is_none())
+    });
+}
+
+#[gpui::test]
+fn copying_takes_the_text_without_the_marks(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_commit(dir.path(), "tabs");
+    std::fs::write(repo.join("file.txt"), "one\n\ttwo three\nfour\n").unwrap();
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let row = app.row("\ttwo three");
+    let gutter = app.gutter(row);
+    let copied = |app: &mut App| {
+        app.press(if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        });
+        app.cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    };
+    // Lines chosen by their numbers.
+    app.click_at(gutter, Modifiers::default());
+    let next = gutter + point(px(0.), px(20.));
+    app.click_at(next, Modifiers::shift());
+    assert_eq!(copied(&mut app), "\ttwo three\nfour\n");
+    // Text, from the middle of one line into the next.
+    let left = app.view(|view| {
+        let char = view.metrics.as_ref().unwrap().char;
+        (view.scroll.viewport().left() + view.geometry.gutter, char)
+    });
+    let at = |column: f32, row: Point<Pixels>| point(left.0 + left.1 * (column + 0.1), row.y);
+    let (from, to) = (at(8., gutter), at(2., next));
+    app.cx
+        .simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    app.cx
+        .simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    app.cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    app.draw();
+    assert_eq!(copied(&mut app), "three\nfo");
+}
+
+#[gpui::test]
+fn escape_gives_up_the_chosen_lines_before_the_file(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let row = app.row("six");
+    let at = app.gutter(row);
+    app.click_at(at, Modifiers::default());
+    app.press("escape");
+    assert_eq!(app.picked(), 0);
+    assert!(app.shown("diff"));
+    app.press("escape");
+    assert!(!app.shown("diff"));
+}
+
+#[gpui::test]
+fn a_change_from_outside_keeps_the_place_in_the_file(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = long(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.cx.simulate_resize(size(px(1200.), px(300.)));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let row = app.gutter(1);
+    app.click_at(row, Modifiers::default());
+    app.press("n n");
+    let place = |app: &mut App| {
+        let row = app.row("new 500");
+        app.view(|view| (view.geometry.top(row) - view.scroll.y(), view.scroll.y()))
+    };
+    let (before, scrolled) = place(&mut app);
+    // The first change goes, and with it everything below moves up in the diff.
+    let content = std::fs::read_to_string(repo.join("file.txt")).unwrap();
+    std::fs::write(
+        repo.join("file.txt"),
+        content.replace("new 100", "line 100"),
+    )
+    .unwrap();
+    app.until_diff("the first hunk is gone", |view| {
+        view.document()
+            .is_some_and(|document| document.parts.len() == 2)
+    });
+    let (after, now) = place(&mut app);
+    assert_eq!(after, before);
+    assert!(now < scrolled, "the control: it had to scroll for that");
+}
