@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use cairn_repo::{JobState, Oid, ResetMode};
-use gpui::TestAppContext;
+use gpui::{KeyUpEvent, Keystroke, TestAppContext};
 
 use crate::testing::{App, git, hermetic, open, repo_with_commit};
 
@@ -99,8 +99,13 @@ fn head(repo: &Path) -> String {
 }
 
 impl App<'_> {
-    fn keys(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(keys);
+    /// Presses each key and lets it go, which is when a focused button acts.
+    fn keys(&mut self, keys: &'static str) {
+        for key in keys.split(' ') {
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.cx.simulate_keystrokes(key);
+            self.cx.simulate_event(KeyUpEvent { keystroke });
+        }
         self.cx.run_until_parked();
         self.draw();
     }
@@ -344,7 +349,17 @@ fn a_rejected_push_offers_a_force_that_needs_a_yes_of_its_own(cx: &mut TestAppCo
     f.branch_with_work("topic");
     git(&f.repo, &["switch", "--quiet", "topic"]);
     git(&f.repo, &["push", "--quiet", "-u", "origin", "topic"]);
-    git(&f.repo, &["commit", "--amend", "--quiet", "-m", "reworded"]);
+    git(
+        &f.repo,
+        &[
+            "commit",
+            "--amend",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "reworded",
+        ],
+    );
     let mine = rev(&f.repo, "topic");
     let theirs = rev(&f.origin, "topic");
     let mut app = f.open(cx);
@@ -368,7 +383,17 @@ fn a_rejected_push_offers_a_force_that_needs_a_yes_of_its_own(cx: &mut TestAppCo
 #[gpui::test]
 fn forcing_the_default_branch_takes_one_more_yes(cx: &mut TestAppContext) {
     let f = fixture();
-    git(&f.repo, &["commit", "--amend", "--quiet", "-m", "reworded"]);
+    git(
+        &f.repo,
+        &[
+            "commit",
+            "--amend",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "reworded",
+        ],
+    );
     let (mine, theirs) = (rev(&f.repo, "main"), rev(&f.origin, "main"));
     let mut app = f.open(cx);
     app.operate(|operations, window, cx| {

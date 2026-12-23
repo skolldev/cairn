@@ -113,10 +113,16 @@ impl Operations {
         self.offer(
             title,
             "The push was rejected. Pull them in first, or replace them with yours.",
-            pulls.then(|| offer_button("Pull", true, move |window, cx| pull.pull(window, cx))),
-            offer_button("Force with lease…", false, move |window, cx| {
-                force.force_push(&force_branch, &remote, &to, window, cx);
-            }),
+            pulls
+                .then(|| offer_button("Pull", true, move |window, cx| pull.pull(window, cx)))
+                .into_iter()
+                .chain([offer_button(
+                    "Force with lease…",
+                    false,
+                    move |window, cx| {
+                        force.force_push(&force_branch, &remote, &to, window, cx);
+                    },
+                )]),
             window,
             cx,
         );
@@ -137,8 +143,10 @@ impl Operations {
         self.offer(
             format!("{branch} and {upstream} have both moved on"),
             "A fast-forward can't join them. Merge them, or put your commits on top.",
-            Some(offer_button("Merge", false, integrate(PullMode::Merge))),
-            offer_button("Rebase", false, integrate(PullMode::Rebase)),
+            [
+                offer_button("Merge", false, integrate(PullMode::Merge)),
+                offer_button("Rebase", false, integrate(PullMode::Rebase)),
+            ],
             window,
             cx,
         );
@@ -176,35 +184,61 @@ impl Operations {
                 });
             }
         });
-        let note = Notification::success(message)
-            .id::<WayOn>()
-            .content(move |_, _, _| h_flex().pt_2().child(restore.clone()).into_any_element());
-        window.push_notification(note, cx);
+        show(Notification::success(message), [restore], window, cx);
+    }
+
+    /// A branch is on a remote for the first time: most often a pull request is next.
+    pub(super) fn offer_pull_request(
+        &self,
+        remote: &str,
+        branch: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.repo.read(cx).is_default_branch(remote, branch) {
+            return;
+        }
+        let Some(web) = self.web(Some(remote), cx) else {
+            return;
+        };
+        let url = web.new_pull_request(branch);
+        let label = match web.pull_request() {
+            "merge request" => "Create merge request",
+            _ => "Create pull request",
+        };
+        let create = offer_button(label, false, move |_, cx| cx.open_url(&url));
+        let note = Notification::success(format!("{branch} is on {remote} now."));
+        show(note, [create], window, cx);
     }
 
     fn offer(
         &self,
         title: impl Into<SharedString>,
         message: &'static str,
-        first: Option<Offer>,
-        second: Offer,
+        offers: impl IntoIterator<Item = Offer>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let note = Notification::warning(message)
-            .id::<WayOn>()
-            .title(title)
-            .autohide(false)
-            .content(move |_, _, _| {
-                h_flex()
-                    .pt_2()
-                    .gap_2()
-                    .children(first.clone())
-                    .child(second.clone())
-                    .into_any_element()
-            });
-        window.push_notification(note, cx);
+        let note = Notification::warning(message).title(title).autohide(false);
+        show(note, offers, window, cx);
     }
+}
+
+fn show(
+    note: Notification,
+    offers: impl IntoIterator<Item = Offer>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let offers: Vec<Offer> = offers.into_iter().collect();
+    let note = note.id::<WayOn>().content(move |_, _, _| {
+        h_flex()
+            .pt_2()
+            .gap_2()
+            .children(offers.clone())
+            .into_any_element()
+    });
+    window.push_notification(note, cx);
 }
 
 /// A button in a notification, which it closes.

@@ -107,7 +107,7 @@ impl Operations {
     }
 
     /// The site behind a remote, or behind the one a push goes to by default.
-    fn web(&self, remote: Option<&str>, cx: &App) -> Option<Web> {
+    pub(super) fn web(&self, remote: Option<&str>, cx: &App) -> Option<Web> {
         let repo = self.repo.read(cx);
         let remote = remote
             .map(str::to_owned)
@@ -581,7 +581,7 @@ impl Operations {
                     self.does(move |this, window, cx| this.delete_branches(&gone, window, cx)),
                 );
                 let merged = self.merged(cx);
-                let unknown = merged.is_none().then_some("The graph is still loading");
+                let unknown = merged.is_none().then_some("The graph is loading");
                 let merged = merged.unwrap_or_default();
                 let head = self.repo.read(cx).head_name();
                 let menu = item(

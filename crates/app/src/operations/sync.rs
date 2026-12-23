@@ -1,6 +1,6 @@
 //! Push and pull.
 
-use cairn_repo::{Head, Intent, LocalWrite, PullMode, PushRequest};
+use cairn_repo::{Head, Intent, JobKind, LocalWrite, PullMode, PushRequest};
 use gpui::{App, SharedString, Window};
 
 use super::dialogs::{Answers, Form, Verdict};
@@ -119,7 +119,14 @@ impl Operations {
             .toggle("upstream", "Set it as the upstream", true)
             .check(check)
             .open(&self.repo, window, cx, move |answers, _, _| {
-                this.push_now(make(answers));
+                let push = make(answers);
+                if let PushRequest::Branch { remote, to, .. } = &push {
+                    let (remote, to) = (remote.clone(), to.clone());
+                    this.after(JobKind::Push(push.clone()), move |this, window, cx| {
+                        this.offer_pull_request(&remote, &to, window, cx);
+                    });
+                }
+                this.push_now(push);
             });
     }
 
