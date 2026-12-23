@@ -8,6 +8,7 @@
 //! [`DiffHighlighter`]. [`patch`] cuts what `git apply` takes to stage, unstage or discard a part.
 
 mod highlight;
+pub mod merge;
 mod model;
 mod parse;
 mod patch;
