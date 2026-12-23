@@ -376,7 +376,12 @@ impl Harness {
         let mut seen = Vec::new();
         loop {
             let batch = self.service.drain();
-            let finished = batch.iter().any(&mut done);
+            // Every one of them, even after `done`: a caller that records what it is shown, as
+            // `Seen` does, would never see the rest of the batch.
+            let mut finished = false;
+            for s in &batch {
+                finished |= done(s);
+            }
             seen.extend(batch);
             if finished {
                 return seen;

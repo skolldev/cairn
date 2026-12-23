@@ -98,9 +98,16 @@ impl App<'_> {
 
     /// Puts the pointer on a row, which shows its button, and clicks that.
     fn click_button_of(&mut self, row: &str, button: &str) {
-        let at = self.bounds(row).unwrap().center();
-        self.cx.simulate_mouse_move(at, None, Modifiers::default());
-        self.draw();
+        // A list read again under the pointer takes the button away until it moves.
+        self.until(&format!("{button} shows"), |app| {
+            app.draw();
+            let Some(at) = app.bounds(row).map(|bounds| bounds.center()) else {
+                return false;
+            };
+            app.cx.simulate_mouse_move(at, None, Modifiers::default());
+            app.draw();
+            app.shown(button)
+        });
         self.click(button);
     }
 
