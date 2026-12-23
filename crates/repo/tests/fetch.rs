@@ -260,11 +260,12 @@ fn several_remotes_each_show_progress_and_one_that_fails_leaves_the_rest_fetched
         assert_eq!(tip(repo, &format!("refs/remotes/{name}/main")), new);
         assert!(job.output.contains(&format!("Fetching {name}\n")));
     }
+    // Seen red when the setting isn't read.
     assert_eq!(tip(repo, "refs/remotes/skipped/main"), "");
     assert_eq!(tip(repo, "refs/remotes/origin/gone"), "");
     // `--all` would show no progress at all (docs/git-versions.md).
     assert!(job.output.contains("Counting objects"), "{}", job.output);
-    // FETCH_HEAD holds what each of them had.
+    // FETCH_HEAD holds what each of them had. Seen red without `--append`.
     let fetched = std::fs::read_to_string(repo.join(".git/FETCH_HEAD")).unwrap();
     assert_eq!(fetched.matches(&new).count(), 2, "{fetched}");
 }
@@ -285,6 +286,6 @@ fn a_stop_ends_the_fetch_of_the_remotes_that_would_follow() {
     seen.until(&harness, |s| is_ended(&s.jobs[&id]));
 
     assert_eq!(seen.jobs[&id].state, JobState::Stopped);
-    // The control is the test above: nothing else keeps the second remote from being fetched.
+    // Seen red when a stop only ends one remote's git. The control is the test above: nothing else keeps the second remote from being fetched.
     assert_eq!(tip(&f.repo, "refs/remotes/zebra"), "");
 }

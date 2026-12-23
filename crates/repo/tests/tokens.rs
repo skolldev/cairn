@@ -181,6 +181,7 @@ fn a_token_lets_every_network_job_in_and_shows_nowhere() {
     // The controls: the Jobs hold git's output, and the log their spans.
     assert!(shown.contains("Authentication failed"), "{shown}");
     assert!(log.contains("add_token") && log.contains("network_job"));
+    // Seen red when a clone's Job keeps the URL as it was given.
     for text in [shown, log] {
         assert!(!text.contains(TOKEN), "{text}");
     }
@@ -198,6 +199,7 @@ fn a_refused_token_isnt_kept_and_leaves_the_one_before_in_place() {
     let failure = refused.auth_failure().expect("an authentication failure");
     assert_eq!(failure.kind, AuthFailureKind::Rejected);
     assert!(!format!("{refused:?}").contains("wrong"));
+    // Seen red without the removal after a failed check.
     assert_eq!(list(&harness), []);
 
     let added = add(&harness, &url, TOKEN);

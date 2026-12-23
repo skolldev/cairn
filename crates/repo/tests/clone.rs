@@ -106,7 +106,7 @@ fn a_clone_that_fails_leaves_nothing_it_made_and_everything_else() {
     let dir = team.dir.path();
     let before = entries(dir);
 
-    // Neither the directory nor the two above it.
+    // Neither the directory nor the two above it. Seen red when Cairn leaves those it made.
     let job = cloned(&slash(&dir.join("nowhere.git")), &dir.join("a/b/repo"));
     let JobState::Done(Err(error)) = &job.state else {
         panic!("{job:?}");
@@ -199,8 +199,8 @@ fn a_quit_stops_a_clone_and_waits_for_it_to_be_removed() {
     });
 
     harness.service.send(Intent::Quit);
-    // No Job starts any more, and this one's Snapshot would come before the Quit.
-    let (late, late_kind) = clone(&url, &half.dir.path().join("late"));
+    // Seen red without the guard: no Job starts any more, and this one's Snapshot would come before the Quit.
+    let (late, late_kind) = clone(&shown, &half.dir.path().join("late"));
     harness.service.send(late);
     seen.until(&harness, |s| {
         s.all.iter().any(|s| matches!(s, Snapshot::Quit))

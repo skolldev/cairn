@@ -35,7 +35,7 @@ fn refused(harness: &Harness) -> String {
         .service
         .send(Intent::Write(LocalWrite::WriteCommitGraph));
     seen.until(harness, |s| s.job(&marker).is_some_and(|j| is_ended(j)));
-    // The control is `a_pull_fetches_the_upstreams_remote_alone_and_then_integrates`.
+    // Seen red when the fetch succeeds without its upstream. The control is `a_pull_fetches_the_upstreams_remote_alone_and_then_integrates`.
     assert!(seen.job(&INTEGRATE).is_none(), "{:?}", seen.jobs);
     match &seen.job(&JobKind::PullFetch).unwrap().state {
         JobState::Done(Err(error)) => error.clone(),
@@ -56,6 +56,7 @@ fn a_pull_fetches_the_upstreams_remote_alone_and_then_integrates() {
     let fetch = seen.job(&JobKind::PullFetch).unwrap().clone();
     assert_eq!(fetch.state, JobState::Done(Ok(())), "{fetch:?}");
     assert_eq!(tip(&team.repo, "refs/remotes/origin/main"), new);
+    // Seen red with `--all` in place of the remote.
     assert_eq!(tip(&team.repo, "refs/remotes/other/main"), "");
     assert!(common::commit_graph_exists(&team.repo));
     seen.until(&harness, |s| s.job(&INTEGRATE).is_some_and(|j| is_ended(j)));
@@ -177,6 +178,7 @@ fn a_switch_during_the_fetch_keeps_the_pull_off_the_other_branch() {
     std::fs::write(&f.release, "").unwrap();
     seen.until(&harness, |s| s.job(&INTEGRATE).is_some_and(|j| is_ended(j)));
 
+    // Seen red without the look at HEAD before integrating.
     let JobState::Done(Err(error)) = &seen.job(&INTEGRATE).unwrap().state else {
         panic!("{:?}", seen.job(&INTEGRATE));
     };

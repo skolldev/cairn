@@ -42,7 +42,8 @@ fn an_automatic_fetch_brings_new_commits_until_it_is_turned_off() {
     });
 
     assert!(seen.jobs.values().all(|j| j.kind == JobKind::Fetch));
-    // What the user fetched last is still what `git merge FETCH_HEAD` merges.
+    // What the user fetched last is still what `git merge FETCH_HEAD` merges. Seen red without
+    // `--no-write-fetch-head`.
     assert!(!team.repo.join(".git/FETCH_HEAD").exists());
 
     harness.service.send(Intent::AutoFetch(None));
@@ -77,7 +78,7 @@ fn no_automatic_fetch_starts_while_a_network_job_runs() {
     wait_until_network_job_is_waiting(&mut seen, &harness, &JobKind::Fetch);
 
     harness.service.send(Intent::AutoFetch(OFTEN));
-    // The control is the end of this test: as soon as it may, one starts.
+    // Seen red when the timer doesn't look for other Jobs. The control is the end of this test: as soon as it may, one starts.
     std::thread::sleep(A_WHILE);
     seen.drain_now(&harness);
     assert_eq!(seen.jobs.len(), 1, "{:?}", seen.jobs);
@@ -101,7 +102,7 @@ fn a_remote_that_refuses_is_asked_again_only_after_the_user_fetches() {
     seen.until(&harness, |s| !automatic(s).is_empty());
     let first = &seen.jobs[&automatic(&seen)[0]];
     assert!(first.auth_failure().is_some(), "{first:?}");
-    // The controls are the ends of this test and of the one above.
+    // Seen red when a refusal isn't remembered. The controls are the ends of this test and of the one above.
     let asked = server.seen().len();
     std::thread::sleep(A_WHILE);
     seen.drain_now(&harness);
@@ -143,7 +144,8 @@ fn a_quit_stops_the_automatic_fetch_and_the_ones_to_come() {
     });
 
     assert_eq!(seen.nth(0).unwrap().state, JobState::Stopped);
-    // The control is the first test: without the Quit the next one starts.
+    // Seen red when neither the timer nor its callback heeds the Quit. The control is the first
+    // test: without the Quit the next one starts.
     std::thread::sleep(A_WHILE);
     seen.drain_now(&harness);
     assert_eq!(seen.jobs.len(), 1, "{:?}", seen.jobs);
