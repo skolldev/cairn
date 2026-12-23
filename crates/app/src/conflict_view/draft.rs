@@ -364,14 +364,15 @@ fn rows(text: &Rope, range: &Range<usize>) -> Range<usize> {
 }
 
 /// Moves the conflicts along with an edit. What is typed inside one is its own, and an empty one
-/// takes what is typed at its place.
+/// takes what is typed at its place. At the start of its first line only a whole line is outside.
 fn follow(ranges: &mut [Range<usize>], edit: &InputEdit, touched: &mut [bool]) {
     let (start, old, new) = (edit.start_byte, edit.old_end_byte, edit.new_end_byte);
     let moved = |offset: usize| offset - old + new;
     for (range, touched) in ranges.iter_mut().zip(touched) {
         let inserts = start == old;
         let before = if inserts {
-            old < range.start || (old == range.start && range.start < range.end)
+            let whole_line = edit.new_end_position.column == 0;
+            old < range.start || (old == range.start && range.start < range.end && whole_line)
         } else {
             old <= range.start
         };
@@ -579,6 +580,12 @@ mod tests {
             after(&[(20, 20, 22)]),
             (vec![10..20, 32..42], vec![false; 2])
         );
+        // Less than a line is part of the first one.
+        let (mut ranges, mut touched) = (vec![10..20, 30..40], [false; 2]);
+        let mut typed = edit(10, 10, 11);
+        typed.new_end_position = Point::new(3, 1);
+        follow(&mut ranges, &typed, &mut touched);
+        assert_eq!((ranges, touched), (vec![10..21, 31..41], [true, false]));
     }
 
     #[test]

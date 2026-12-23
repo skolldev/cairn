@@ -363,15 +363,15 @@ impl Read<'_> {
                 theirs: target(theirs)?,
             });
         }
-        let attributes = self.attributes()?;
-        let sizes = [Some(ours), Some(theirs), seen.base.as_ref()].map(|stage| {
-            let id = stage?.id.as_str();
-            let out = self.git(["cat-file", "-s", id]).ok()?.success().ok()?;
-            String::from_utf8_lossy(&out.stdout)
-                .trim()
-                .parse::<u64>()
-                .ok()
+        let (attributes, sizes) = std::thread::scope(|scope| {
+            let sizes = scope.spawn(|| self.sizes([Some(ours), Some(theirs), seen.base.as_ref()]));
+            let attributes = self.attributes();
+            (
+                attributes,
+                sizes.join().expect("reading sizes doesn't panic"),
+            )
         });
+        let (attributes, sizes) = (attributes?, sizes?);
         let whole = |why, sizes: [Option<u64>; 2]| {
             let [ours, theirs] = sizes;
             Ok(ConflictKind::Whole { why, ours, theirs })
@@ -472,6 +472,27 @@ impl Read<'_> {
             *content = std::mem::replace(read, Ok(Arc::default()))?;
         }
         Ok(contents)
+    }
+
+    /// How long these versions are in the object database.
+    fn sizes(&self, stages: [Option<&Stage>; 3]) -> Result<[Option<u64>; 3], String> {
+        let mut ids = String::new();
+        for stage in stages.into_iter().flatten() {
+            ids += stage.id.as_str();
+            ids.push('\n');
+        }
+        let invocation = Invocation::new(JobClass::Read, self.workdir)
+            .args(["cat-file", "--batch-check=%(objectsize)"])
+            .stdin(ids)
+            .stop_on(self.job.cli_stop());
+        let out = Git::shared()
+            .map_err(|e| e.to_string())?
+            .run(&invocation)
+            .and_then(|out| out.success())
+            .map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut sizes = text.lines().map(|line| line.trim().parse().ok());
+        Ok(stages.map(|stage| stage.and_then(|_| sizes.next().flatten())))
     }
 
     fn attributes(&self) -> Result<Attributes, String> {

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cairn_repo::merge::Source;
+use cairn_repo::merge::{Resolution, Source};
 use cairn_repo::{JobKind, JobState, LocalWrite};
 use cairn_write::{Git, Invocation, JobClass};
 use gpui::{Modifiers, Point, TestAppContext, point, px, size};
@@ -277,6 +277,8 @@ fn the_result_can_be_edited_and_every_step_undone(cx: &mut TestAppContext) {
     app.draw();
     assert_eq!(app.result().lines().next(), Some("mine one"));
     assert_eq!(app.left(), 1);
+    let first = app.ready(|ready| ready.draft.states[0].resolution.clone());
+    assert_eq!(first, Resolution::Text(b"mine one\n".to_vec()));
     // A key that means something over the sides is only a letter here.
     app.cx.simulate_input("n1 ");
     app.draw();
