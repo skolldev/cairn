@@ -5,7 +5,7 @@ The exact versions Cairn builds on, why each is pinned, and the checks done befo
 | What | Pin | Where |
 | --- | --- | --- |
 | Rust | 1.98.1 | `rust-toolchain.toml`, and `rust-version` in `Cargo.toml` |
-| gix, gix-diff | `main` at `bc4d8135306797b528170709b231faf3e6ebe170` | `Cargo.toml` `[workspace.dependencies]` |
+| gix, gix-diff | `gix =0.91.0`, with `gix-diff =0.71.0` | `Cargo.toml` `[workspace.dependencies]` |
 | gpui | `gpui-pre =0.3.11`, with `gpui-pre-platform =0.3.11` | same |
 | gpui-component | `gpui-component =0.9.0` | same |
 | Everything else | `Cargo.lock` | committed |
@@ -18,9 +18,15 @@ CI's actions (`actions/checkout@v5`, `Swatinem/rust-cache@v2`) and runners (`mac
 
 Zed's toolchain at f816e1f, the commit `gpui-pre 0.3.11` republishes (#2). Both dev machines have 1.99.1 as their default (#5). rustup installs 1.98.1 from the toolchain file. Moving to 1.99.1 is an upgrade, not drift.
 
-## gix at bc4d813
+## gix 0.91.0
 
-The revision #11 measured. Checked 2026-11-07: crates.io's newest gix is still 0.90.0 (2026-10-22), which lacks the topo walk and status fixes (#3). There is no release after 0.90.0 yet, so the pin is the git revision. Move to the first release that contains bc4d813 when it ships. gix-diff comes from the same revision, so the two can't disagree.
+Checked 2026-12-23. The first release with the topo walk and status fixes that 0.90.0 lacks (#3). Until it shipped, the pin was the git revision #11 measured, bc4d813. Both crates were published 2026-11-22 from gitoxide `541b4db0a59644b617a8b706b83af23e0b17f7f3` (each crate's `.cargo_vcs_info.json`), which is 192 commits ahead of bc4d813 and 0 behind.
+
+- **One gix-diff.** gix 0.91.0 depends on `gix-diff ^0.71.0`, so the two pins resolve to the same crate. Upgrade them together: a gix-diff from another 0.x would build a second copy, and its types wouldn't match gix's. `cargo tree --workspace -i gix-diff` shows one version.
+- **Features.** Cairn uses both crates' defaults. Every default feature of gix at bc4d813 is still on. 0.91.0 adds one, `unstable`, which only gates the `gix::fs` re-export.
+- **MSRV.** gix now needs Rust 1.95.
+- **What changed under Cairn.** A directory walk no longer fails on a directory it can't read. `docs/gix-notes.md` has that and the other facts, checked again at 0.91.0.
+- **No slower.** `crates/repo`'s `reads` bench on Windows, both pins alternating on one machine: the kernel's gix walk and refs within 6% and none slower, and the small fixture's refs and Open slower in only 2 of 8 pairs each. Not measured on macOS.
 
 ## GPUI: re-check against Zed's release plans
 

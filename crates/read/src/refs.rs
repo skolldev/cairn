@@ -114,10 +114,9 @@ fn upstream_name(repo: &gix::Repository, branch: &str) -> Result<Option<String>,
         .iter()
         .map(gix::refspec::RefSpec::to_ref)
         .filter(|spec| spec.source().is_some() && spec.destination().is_some());
-    let null = repo.object_hash().null();
     let item = gix::refspec::match_group::Item {
         full_ref_name: merge.as_str().into(),
-        target: &null,
+        target: None,
         object: None,
     };
     Ok(gix::refspec::MatchGroup::from_fetch_specs(specs)
@@ -190,21 +189,21 @@ fn peel_tag_once(repo: &gix::Repository, id: gix::ObjectId) -> Result<Option<Oid
 
 fn head(repo: &gix::Repository) -> Result<Head, ReadError> {
     let head = repo.head().map_err(err)?;
-    Ok(match head.kind {
-        gix::head::Kind::Symbolic(reference) => {
-            let name = RefName::new(reference.name.as_bstr().to_string());
+    Ok(match head.detach_repo() {
+        gix::HeadOwned::Symbolic(reference) => {
             let mut reference = reference.attach(repo);
+            let name = RefName::new(reference.name().as_bstr().to_string());
             let target = reference.follow_to_object().map_err(err)?;
             Head::Branch {
                 name,
                 target: Some(oid(target.detach())),
             }
         }
-        gix::head::Kind::Unborn(name) => Head::Branch {
+        gix::HeadOwned::Unborn(name) => Head::Branch {
             name: RefName::new(name.as_bstr().to_string()),
             target: None,
         },
-        gix::head::Kind::Detached { target, .. } => Head::Detached {
+        gix::HeadOwned::Detached { target, .. } => Head::Detached {
             target: oid(target),
         },
     })

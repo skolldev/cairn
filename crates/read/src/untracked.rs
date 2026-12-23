@@ -166,8 +166,15 @@ fn walk(
         .emit_empty_directories(false)
         .recurse_repositories(false);
     let mut collect = Collect::default();
-    repo.dirwalk(index, &patterns, interrupt, options, &mut collect)
+    let outcome = repo
+        .dirwalk(index, &patterns, interrupt, options, &mut collect)
         .map_err(err)?;
+    // gix skips a directory it can't read, and lists its parents' files one by one where git
+    // collapses them. An error instead has the Repo service ask git.
+    let unread = outcome.dirwalk.read_dir_errors;
+    if unread > 0 {
+        return Err(ReadError(format!("{unread} directories couldn't be read")));
+    }
 
     let mut paths: Vec<RepoPath> = collect
         .into_entries_by_path()
