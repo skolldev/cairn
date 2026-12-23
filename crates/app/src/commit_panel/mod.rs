@@ -79,8 +79,8 @@ impl CommitPanel {
             let operations = operations.clone();
             FileList::new("conflicts", cx)
                 .menu(menu(List::Conflicts))
-                .below(px(50.), move |file, _, cx| {
-                    resolve_buttons(file, &operations, cx)
+                .below(px(50.), move |file, width, _, cx| {
+                    resolve_buttons(file, width, &operations, cx)
                 })
         });
         let unstaged_list = cx.new(|cx| {
@@ -287,7 +287,10 @@ impl CommitPanel {
             staged: staged.len(),
             unstaged: unstaged.len(),
             conflicts: conflicts.len(),
-            known: self.staged.is_some() && self.unstaged.is_some() && self.untracked.is_some(),
+            // Untracked files take longest to find, and a commit of what is staged can go ahead.
+            known: self.staged.is_some()
+                && self.unstaged.is_some()
+                && (self.untracked.is_some() || !staged.is_empty()),
         };
         for (list, items) in [
             (List::Conflicts, conflicts),
@@ -508,7 +511,14 @@ fn source(list: List, item: &FileItem) -> DiffSource {
 }
 
 /// Under a file in conflict: the ways to settle it.
-fn resolve_buttons(file: &FileItem, operations: &Operations, cx: &mut App) -> AnyElement {
+fn resolve_buttons(
+    file: &FileItem,
+    width: gpui::Pixels,
+    operations: &Operations,
+    cx: &mut App,
+) -> AnyElement {
+    // The whole words need a little over 300 pixels, and no button may fall off the edge.
+    let label = |whole, short| if width < px(320.) { short } else { whole };
     let (ours, theirs) = sides(operations.repo().read(cx));
     let button = |name: &'static str, label: &'static str, tooltip: String, write: LocalWrite| {
         let operations = operations.clone();
@@ -536,13 +546,13 @@ fn resolve_buttons(file: &FileItem, operations: &Operations, cx: &mut App) -> An
         .overflow_hidden()
         .child(button(
             "take-ours",
-            "Take ours",
+            label("Take ours", "Ours"),
             format!("Replaces the file with {ours}"),
             take(Side::Ours),
         ))
         .child(button(
             "take-theirs",
-            "Take theirs",
+            label("Take theirs", "Theirs"),
             format!("Replaces the file with {theirs}"),
             take(Side::Theirs),
         ))
@@ -554,7 +564,7 @@ fn resolve_buttons(file: &FileItem, operations: &Operations, cx: &mut App) -> An
         ))
         .child(button(
             "resolved",
-            "Mark resolved",
+            label("Mark resolved", "Resolved"),
             "Stages the file as it is now".to_owned(),
             LocalWrite::MarkResolved(paths.clone()),
         ))

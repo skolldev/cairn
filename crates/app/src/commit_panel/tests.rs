@@ -24,7 +24,10 @@ fn changed(files: &[&str]) -> Fixture {
         std::fs::write(file, "one\n").unwrap();
     }
     git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "--quiet", "-m", "files"]);
+    git(
+        &repo,
+        &["commit", "--quiet", "--allow-empty", "-m", "files"],
+    );
     for file in files {
         std::fs::write(repo.join(file), "one\ntwo\n").unwrap();
     }
@@ -202,7 +205,7 @@ fn select_all_stays_within_its_list(cx: &mut TestAppContext) {
     git(&f.repo, &["add", "a.txt"]);
     std::fs::write(f.repo.join("new file.txt"), "new\n").unwrap();
     let mut app = open(cx, Some(&f.repo));
-    app.until_shown("status:?:new file.txt");
+    app.until_shown("count:Unstaged:3");
 
     app.click("status:M:b.txt");
     app.keys(if cfg!(target_os = "macos") {
@@ -276,6 +279,7 @@ fn the_shortcut_commits_and_clears_the_message(cx: &mut TestAppContext) {
     let f = changed(&["a.txt", "b.txt"]);
     git(&f.repo, &["add", "a.txt"]);
     let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Unstaged:1");
     app.until_shown("commit:button:Commit 1 file to main");
 
     app.type_message("Say two\n\nBecause one is not enough.");
@@ -305,6 +309,7 @@ fn a_hook_that_refuses_leaves_the_message_and_shows_its_words(cx: &mut TestAppCo
     hook(&f.repo, "commit-msg", "echo 'name a ticket' >&2\nexit 1\n");
     let mut app = open(cx, Some(&f.repo));
     app.until_shown("count:Staged:1");
+    app.until_shown("count:Unstaged:0");
 
     app.type_message("Say two");
     app.keys(COMMIT);
@@ -347,6 +352,7 @@ fn an_empty_message_commits_nothing(cx: &mut TestAppContext) {
     let f = changed(&["a.txt"]);
     git(&f.repo, &["add", "a.txt"]);
     let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Unstaged:0");
     app.until_shown("commit:button:Commit 1 file to main");
 
     app.type_message("  ");
@@ -362,6 +368,7 @@ fn an_amend_starts_from_the_last_message_and_gives_the_draft_back(cx: &mut TestA
     git(&f.repo, &["add", "a.txt"]);
     let mut app = open(cx, Some(&f.repo));
     app.until_shown("count:Staged:1");
+    app.until_shown("count:Unstaged:0");
 
     app.click("commit:amend");
     app.until("HEAD's message is there", |app| app.message() == "files");

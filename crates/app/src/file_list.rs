@@ -127,7 +127,7 @@ pub enum FileListEvent {
 }
 
 type Menu = Rc<dyn Fn(PopupMenu, &[FileItem], &mut Window, &mut App) -> PopupMenu>;
-type Below = Rc<dyn Fn(&FileItem, &mut Window, &mut App) -> AnyElement>;
+type Below = Rc<dyn Fn(&FileItem, Pixels, &mut Window, &mut App) -> AnyElement>;
 
 /// What a dragged row carries to the list it is dropped on.
 struct Dragged {
@@ -212,11 +212,11 @@ impl FileList {
         self
     }
 
-    /// Gives each row a second line, and both `height`.
+    /// Gives each row a second line, and both `height`. The line is told how wide the list is.
     pub fn below(
         mut self,
         height: Pixels,
-        build: impl Fn(&FileItem, &mut Window, &mut App) -> AnyElement + 'static,
+        build: impl Fn(&FileItem, Pixels, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         self.below = Some((height, Rc::new(build)));
         self
@@ -659,7 +659,8 @@ impl FileList {
         }));
         let below = match (row, &self.below) {
             (Row::File { item, .. }, Some((_, below))) => {
-                Some(below(&self.items[*item], window, cx))
+                let width = self.scroll.0.borrow().base_handle.bounds().size.width;
+                Some(below(&self.items[*item], width, window, cx))
             }
             _ => None,
         };
