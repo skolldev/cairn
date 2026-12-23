@@ -27,9 +27,77 @@ pub(crate) struct Watcher {
     _inner: RecommendedWatcher,
 }
 
+/// Watches whichever repository the last Open named, from a thread of its own: an Open comes from
+/// the UI thread, and this reads the index and asks a disk that may be slow to answer or gone.
+#[derive(Clone, Default)]
+pub(crate) struct Watching(Arc<Mutex<Watched>>);
+
+#[derive(Default)]
+struct Watched {
+    /// Counts the Opens, so that one overtaken by the next leaves nothing behind.
+    newest: u64,
+    watcher: Option<Watcher>,
+    /// The newest Open's repository couldn't be watched.
+    failed: bool,
+}
+
+impl Watching {
+    /// Watches the repository at `path` in place of the last one, then runs `read`, which
+    /// starts its first reads, so that no change falls between the two. Neither happens once
+    /// another call has come.
+    pub(crate) fn start(
+        &self,
+        path: &Path,
+        reads: &Arc<Reads>,
+        read: impl FnOnce(&Reads) + Send + 'static,
+    ) {
+        let (turn, last) = self.next();
+        let watched = self.0.clone();
+        let (path, reads) = (path.to_path_buf(), Arc::downgrade(reads));
+        let watch = move || {
+            // Its late events are for a repository that is no longer open, which
+            // `refresh_if_open` ignores.
+            drop(last);
+            let watcher = start(&path, reads.clone());
+            {
+                let mut watched = watched.lock().unwrap();
+                if watched.newest != turn {
+                    return;
+                }
+                watched.failed = watcher.is_none();
+                watched.watcher = watcher;
+            }
+            if let Some(reads) = reads.upgrade() {
+                read(&reads);
+            }
+        };
+        std::thread::Builder::new()
+            .name("cairn-open".into())
+            .spawn(watch)
+            .expect("spawn the thread that opens a repository");
+    }
+
+    /// Stops watching.
+    pub(crate) fn stop(&self) {
+        drop(self.next().1);
+    }
+
+    /// Whether changes go unseen, because the open repository couldn't be watched.
+    pub(crate) fn failed(&self) -> bool {
+        self.0.lock().unwrap().failed
+    }
+
+    fn next(&self) -> (u64, Option<Watcher>) {
+        let mut watched = self.0.lock().unwrap();
+        watched.newest += 1;
+        watched.failed = false;
+        (watched.newest, watched.watcher.take())
+    }
+}
+
 /// Starts watching the repository at `workdir`, refreshing `reads` while that repository
 /// is still the open one. `None`, after logging why, if notify can't watch it.
-pub(crate) fn start(workdir: &Path, reads: Weak<Reads>) -> Option<Watcher> {
+fn start(workdir: &Path, reads: Weak<Reads>) -> Option<Watcher> {
     // notify reports resolved paths (on macOS a temp dir under /var arrives as
     // /private/var), so events are matched against the resolved root.
     let root = match workdir.canonicalize() {
@@ -151,7 +219,12 @@ enum Dir {
 /// lost event. The span records them only when a subscriber is installed, so a test can tell
 /// which change started which refresh.
 fn external_change(reads: &Reads, workdir: &Path, what: Refresh, kept: &[&Path]) {
-    let span = tracing::info_span!("external_change", path = %workdir.display(), paths = ?kept);
+    let span = tracing::info_span!(
+        "external_change",
+        path = %workdir.display(),
+        paths = ?kept,
+        refresh = what.name(),
+    );
     let _entered = span.enter();
     reads.refresh_if_open(workdir, what, &span);
 }
@@ -218,11 +291,22 @@ fn classify_path(
     if inside.extension().is_some_and(|e| e == "lock") {
         return None;
     }
+    if inside.starts_with("modules") {
+        // A submodule's own git dir. Its HEAD moving is a change here, though none of its files
+        // may have changed: every move is logged, and a commit on a branch leaves HEAD itself.
+        // The common dir's are the main worktree's submodules.
+        let moved = inside.ends_with("logs/HEAD") || inside.ends_with("reftable/tables.list");
+        return (moved && dir == Dir::Own).then_some(Refresh::Status);
+    }
+    if let Ok(linked) = inside.strip_prefix("worktrees") {
+        return classify_linked(linked);
+    }
     let mut parts = inside.components().map(|c| c.as_os_str());
     match (parts.next()?.to_str()?, parts.next()) {
-        // In a linked worktree's common dir these belong to the main worktree, and each
-        // linked worktree's own dir sits under `worktrees/`, which matches nothing below.
-        ("HEAD" | "index" | "FETCH_HEAD", None) if dir == Dir::Common => None,
+        // In a linked worktree's common dir these belong to the main worktree, whose branch is
+        // marked as checked out there.
+        ("HEAD", None) if dir == Dir::Common => Some(Refresh::State),
+        ("index" | "FETCH_HEAD", None) if dir == Dir::Common => None,
         // HEAD moving changes what the index is compared with. Unstaged and Untracked read only
         // what the index changed, if anything (#54).
         ("HEAD", None) => Some(Refresh::RefsAndIndex(Touched::default())),
@@ -232,6 +316,20 @@ fn classify_path(
         ("logs", Some(refs)) if refs == "refs" && parts.next().is_some_and(|p| p == "stash") => {
             Some(Refresh::Refs)
         }
+        // What git is in the middle of, and the message it prepared. In the common dir of a
+        // linked worktree they are the main worktree's.
+        (
+            "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "MERGE_MSG" | "SQUASH_MSG"
+            | "BISECT_LOG",
+            None,
+        )
+        | ("rebase-merge" | "rebase-apply" | "sequencer", _)
+            if dir == Dir::Own =>
+        {
+            Some(Refresh::State)
+        }
+        // This worktree's own config, such as its `user.email`.
+        ("config.worktree", None) if dir == Dir::Own => Some(Refresh::State),
         // Excludes and `status.showUntrackedFiles` change Untracked; config can also rename
         // a remote.
         ("info", Some(exclude)) if exclude == "exclude" => Some(Refresh::Status),
@@ -239,9 +337,28 @@ fn classify_path(
         // A local branch may be the one HEAD names, as after `git reset --soft`.
         ("refs", Some(kind)) if kind == "heads" => Some(Refresh::RefsAndIndex(Touched::default())),
         ("refs", Some(_)) => Some(Refresh::Refs),
+        // `extensions.refStorage=reftable` keeps every ref and reflog here, HEAD, the stash and
+        // CHERRY_PICK_HEAD among them: a linked worktree's in its own dir, and the shared ones in
+        // the common dir. Each change to any of them writes the list of tables again.
+        ("reftable", Some(list)) if list == "tables.list" => {
+            Some(Refresh::RefsAndIndex(Touched::default()))
+        }
         // objects/, the other logs, hooks/ and the rest change nothing shown.
         _ => None,
     }
+}
+
+/// Another worktree's own dir, `<name>/...`, seen from this one: which branch it has checked out and
+/// whether it is there and locked show, and nothing else of it does.
+fn classify_linked(inside: &Path) -> Option<Refresh> {
+    let mut parts = inside.components().skip(1).map(|c| c.as_os_str());
+    let shows = match (parts.next(), parts.next()) {
+        // It comes and goes as a whole.
+        (None, _) => true,
+        (Some(file), None) => ["HEAD", "locked", "gitdir"].iter().any(|f| file == *f),
+        (Some(dir), Some(list)) => dir == "reftable" && list == "tables.list",
+    };
+    shows.then_some(Refresh::State)
 }
 
 /// Whether a change at `path` can change what the [`Filter`] answers: the index, the

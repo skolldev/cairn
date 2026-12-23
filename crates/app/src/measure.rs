@@ -9,15 +9,14 @@ use std::sync::OnceLock;
 use cairn_budget::clock;
 use cairn_budget::launch::FirstPublishes;
 use cairn_budget::probe::{ANIMATE, ENV, Frame, Line, Mark};
-use cairn_repo::Intent;
 use gpui::{
     App, Context, Div, Entity, FocusHandle, KeyDownEvent, ParentElement, Styled, Window, canvas,
     prelude::*,
 };
 
-use crate::Workspace;
+use crate::commit_panel::CommitPanel;
 use crate::refs_view::RefsView;
-use crate::status_view::StatusView;
+use crate::workspace::Workspace;
 
 #[cfg(target_os = "macos")]
 mod metal;
@@ -119,7 +118,7 @@ impl Probe {
         &self,
         root: Div,
         refs: Entity<RefsView>,
-        status: Entity<StatusView>,
+        status: Entity<CommitPanel>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Div {
@@ -193,7 +192,7 @@ impl Workspace {
                 });
                 self.refs.update(cx, |refs, cx| refs.switch_to(branch, cx));
             }
-            Command::Quit => self.service.send(Intent::Quit),
+            Command::Quit => self.quit.update(cx, |quit, cx| quit.send_quit(cx)),
         }
     }
 

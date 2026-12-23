@@ -6,7 +6,7 @@ Judgement calls a reviewer applies to every change. Rules a script can check liv
 
 From #14's testing decisions.
 
-- **Seams.** A test drives the system through a public seam and asserts what a caller could observe. There are four seams:
+- **Seams.** A test drives the system through a public seam and asserts what a caller could observe. There are four seams, and beside them the public functions of the pure crates (`cairn-graph`, `cairn-diff`, `cairn-read`, `cairn-auth`), which are tested against git itself:
   - **`cairn-repo`'s interface** (Intents in, Snapshots out) is the main one. Assert Snapshot contents, the order and generation of Snapshots, Job outcomes, git's error text, and the repository on disk afterwards. Its `read_job` and `external_change` tracing spans are part of it too, and a `publish` span inside a `read_job`: the Budget work learns where time goes from them (#40, #83), and a watcher test learns from an `external_change` span's `paths` which change started a refresh (#59). A test installs the subscriber in `crates/repo/tests/common/trace.rs` and matches spans by their repository, since other tests' services run in the same binary.
   - **`cairn-write`'s runner** (an `Invocation` in, `Output` or git's error out) is for rules awkward to reach through Intents.
   - **`cairn-app`'s window** (a close or click in; a prompt, an exit or the repository on disk out) is for what `app` decides. GPUI's `test-support` drives it, with the real Repo service and real git behind it, as `crates/app/src/quit/tests.rs` does. The test window draws only when resized, so the Bridge drains on its timer: advance the executor's clock.

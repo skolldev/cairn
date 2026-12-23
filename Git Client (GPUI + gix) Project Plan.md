@@ -2,6 +2,8 @@
 
 Nov 5, 2026 · @Alexander May
 
+> **Status, 23 December 2026.** Phases 1 to 5 are built, and so are the interactive rebase editor, undo, repository tabs, the command palette, the conflict editor, blame, file history, worktrees and submodules from the later phases. The gates are still open: they need two weeks of daily use, both OSes, real GitHub and Azure DevOps remotes, and Budget runs on idle machines. Where the code went another way than this plan, an ADR says why: diffs are git's own output (0010), commit metadata is read for visible rows (0011), the graph always starts with the working tree (0012), there is no cache (0013), highlighting has readers of its own (0014), and conflicts are resolved in Cairn (0015).
+
 ## Goals and non-goals
 
 The MVP is done when the client fully replaces GitKraken for two weeks of real work on GitHub and Azure DevOps repos, on both macOS and Windows, with conflicts as the only reason to open another tool. The test is daily use. A feature count doesn't prove anything.

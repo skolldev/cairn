@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use cairn_write::{Git, Invocation, JobClass, Output, Stop};
 
-use crate::{Head, JobContext, Oid, RefEntry, RefName, Refs, RepoPath, Stash, Upstream};
+use crate::scheduler::JobContext;
+use crate::{
+    Head, Oid, RefEntry, RefName, Refs, RepoPath, Stash, UntrackedDirectory, Upstream, status,
+};
 
 #[derive(Default)]
 pub(super) struct ReadMode {
@@ -57,7 +60,7 @@ impl ReadMode {
         &self,
         path: &Path,
         job: &JobContext,
-        cli: fn(&Path, &Stop) -> Result<T, String>,
+        cli: impl FnOnce(&Path, &Stop) -> Result<T, String>,
         gix: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         let detected = {
@@ -91,7 +94,8 @@ impl ReadMode {
     }
 }
 
-fn run_raw(path: &Path, stop: &Stop, args: &[&str]) -> Result<Output, String> {
+/// Runs git and takes any exit status for an answer.
+pub(super) fn run_raw(path: &Path, stop: &Stop, args: &[&str]) -> Result<Output, String> {
     Git::shared()
         .map_err(|e| e.to_string())?
         .run(
@@ -110,6 +114,11 @@ fn answer(output: Output) -> Result<Option<Output>, String> {
         Some(1) => Ok(None),
         _ => Err(output.stderr_text().into_owned()),
     }
+}
+
+/// What git says when asked something it can answer "no" to, as [`answer`] takes it.
+pub(super) fn ask(path: &Path, stop: &Stop, args: &[&str]) -> Result<Option<Output>, String> {
+    answer(run_raw(path, stop, args)?)
 }
 
 /// The error when both HEAD commands answer "no" (#77). `-q` usually leaves their stderr
@@ -133,20 +142,6 @@ pub(super) fn run(path: &Path, stop: &Stop, args: &[&str]) -> Result<Output, Str
         .map_err(|e| e.to_string())
 }
 
-/// History from all refs and HEAD. With no commit-graph this is the walk's engine rather
-/// than a fallback (#13). `--date-order` overrides `--topo-order` and implies it.
-pub(super) fn walk(path: &Path, stop: &Stop) -> Result<Vec<Oid>, String> {
-    let output = run(
-        path,
-        stop,
-        &["rev-list", "--topo-order", "--date-order", "--all"],
-    )?;
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(Oid::from_hex)
-        .collect())
-}
-
 pub(super) fn untracked(path: &Path, stop: &Stop) -> Result<Vec<RepoPath>, String> {
     let output = run(path, stop, &["status", "--porcelain=v2", "-z"])?;
     Ok(output
@@ -154,6 +149,47 @@ pub(super) fn untracked(path: &Path, stop: &Stop) -> Result<Vec<RepoPath>, Strin
         .filter_map(|record| record.strip_prefix(b"? "))
         .map(|bytes| RepoPath::new(bytes.to_vec()))
         .collect())
+}
+
+/// The untracked files in `dir`, one by one, and at most `most` of them.
+pub(super) fn untracked_in(
+    path: &Path,
+    stop: &Stop,
+    dir: &RepoPath,
+    most: usize,
+) -> Result<UntrackedDirectory, String> {
+    let name = dir.as_bytes();
+    let inside = name.strip_suffix(b"/").unwrap_or(name);
+    let mut args: Vec<std::ffi::OsString> = ["--literal-pathspecs", "ls-files", "-z"]
+        .into_iter()
+        .chain(["--others", "--exclude-standard", "--"])
+        .map(Into::into)
+        .collect();
+    args.push(status::os(inside.to_vec()).ok_or("the path isn't valid UTF-8")?);
+    let output = Git::shared()
+        .map_err(|e| e.to_string())?
+        .run(
+            &Invocation::new(JobClass::Read, path)
+                .args(args)
+                .stop_on(stop),
+        )
+        .and_then(Output::success)
+        .map_err(|e| e.to_string())?;
+    let mut files: Vec<RepoPath> = output.records().take(most + 1).map(RepoPath::new).collect();
+    let more = files.len() > most;
+    files.truncate(most);
+    let is_repository = matches!(&files[..], [only]
+        if only.as_bytes().strip_suffix(b"/") == Some(inside));
+    if is_repository {
+        files.clear();
+    }
+    files.sort();
+    Ok(UntrackedDirectory {
+        path: dir.clone(),
+        files,
+        more,
+        is_repository,
+    })
 }
 
 pub(super) fn refs(path: &Path, stop: &Stop) -> Result<Refs, String> {

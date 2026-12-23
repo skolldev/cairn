@@ -34,6 +34,38 @@ fn a_git_switch_run_outside_the_service_is_followed_by_a_refs_snapshot() {
     });
 }
 
+/// Such a repository keeps every ref in `.git/reftable`, and HEAD too.
+#[test]
+fn a_ref_written_to_a_reftable_shows() {
+    let git_version = cairn_write::Git::shared().unwrap().version();
+    if (git_version.major, git_version.minor) < (2, 45) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("copy");
+    let path = repo.to_str().unwrap();
+    git(
+        dir.path(),
+        &["init", "--quiet", "--ref-format=reftable", path],
+    );
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    common::assert_filesystem_events_available(&repo);
+    let harness = Harness::start();
+    open(&harness, &repo);
+
+    git(&repo, &["switch", "--quiet", "-c", "elsewhere"]);
+
+    let mut seen = Seen::default();
+    // Seen red: with `reftable/` among what changes nothing, no Refs Snapshot followed.
+    seen.until(&harness, |seen| {
+        let refs = seen.all.iter().filter_map(common::refs_of);
+        refs.filter_map(|r| r.result.as_ref().ok()).any(|refs| {
+            matches!(&refs.head, Head::Branch { name, .. } if name.short() == "elsewhere")
+                && refs.local.len() == 2
+        })
+    });
+}
+
 #[test]
 fn a_newer_status_read_stops_the_running_one_instead_of_waiting_for_it() {
     let (dir, repo) = small_fixture_clone();
@@ -81,13 +113,19 @@ fn quick_refreshes_of_one_slot_publish_only_newer_generations_and_never_a_stoppe
     // `Reads::submit` removed, this goes red at 0.3s but stays green at 0.02s.
     common::install_slow_clean_filter(&repo, dir.path(), "sleep 0.3\n");
     let harness = Harness::start();
-    // A fresh service numbers the Unstaged Slot's reads 1, 2, 3, ... one per Open. The
-    // watcher may add refreshes of its own, so later generations can be larger.
+    // A fresh service numbers the Unstaged Slot's reads 1, 2, 3, ... one per Open that has
+    // started its reads, as its State read, which takes no time, shows. The watcher may add
+    // refreshes of its own, so later generations can be larger.
     const OPENS: u64 = 20;
-    for _ in 0..OPENS {
-        harness.service.send(Intent::Open(repo.clone()));
-    }
     let mut seen = Seen::default();
+    for open in 1..=OPENS {
+        harness.service.send(Intent::Open(repo.clone()));
+        seen.until(&harness, |seen| {
+            let is_read =
+                |s: &Snapshot| matches!(s, Snapshot::State(s) if s.generation.get() >= open);
+            seen.all.iter().any(is_read)
+        });
+    }
     seen.until(&harness, |seen| {
         unstaged(&seen.all)
             .iter()
@@ -886,10 +924,12 @@ fn switches_in_the_main_worktree_refresh_no_status_in_a_linked_one_and_its_own_s
         control.refreshes
     );
     // Seen red: with the common dir's HEAD and index classified as the linked worktree's own,
-    // the main worktree's switches start External changes as the control's do.
+    // the main worktree's switches start External changes as the control's do. Its HEAD shows
+    // which branch is checked out there, which is all it may have read again.
     let started: Vec<_> = ["HEAD", "index"]
         .iter()
         .flat_map(|file| main.naming(&format!(".git/{file}")))
+        .filter(|change| change["refresh"] != "state")
         .collect();
     assert!(
         started.is_empty(),

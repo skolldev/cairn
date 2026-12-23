@@ -27,13 +27,22 @@ cairn-repo.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
+gpui-kit-assets.workspace = true
 async-channel.workspace = true
+image.workspace = true
+jiff.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { workspace = true, optional = true }
 objc2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

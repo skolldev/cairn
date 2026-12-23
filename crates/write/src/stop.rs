@@ -18,7 +18,7 @@
 //!   git cleans up on, so a lock git held at that moment can remain, exactly as it would
 //!   after ending git from Task Manager.
 
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(unix)]
@@ -28,8 +28,8 @@ use std::time::Duration;
 #[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(2);
 
-/// A stop button for one Network or Read invocation: hand it to
-/// [`Invocation::stop_on`](crate::Invocation::stop_on), keep a clone, and call
+/// A stop button for one Job's Network or Read invocations, which can run at the same time:
+/// hand it to [`Invocation::stop_on`](crate::Invocation::stop_on), keep a clone, and call
 /// [`stop`](Self::stop) from any thread. Once stopped it stays stopped, and any run that
 /// uses it afterwards returns [`RunError::Stopped`](crate::RunError::Stopped) without
 /// starting git.
@@ -42,10 +42,10 @@ struct Shared {
     /// Whether the stop reached a running git. A git that failed on its own before that
     /// reports its own error, not a stop.
     signalled: AtomicBool,
-    /// How to reach the running git, from spawn until its pipes close. Cleared before the
+    /// How to reach each running git, from spawn until its pipes close. Removed before the
     /// runner waits on git, so a reaped process id, which the OS may reuse, is never
     /// signalled.
-    running: Mutex<Option<Target>>,
+    running: Mutex<Vec<Target>>,
 }
 
 impl Stop {
@@ -58,8 +58,17 @@ impl Stop {
     pub fn stop(&self) {
         self.0.requested.store(true, Ordering::SeqCst);
         let running = self.0.running.lock().unwrap();
-        if let Some(target) = running.as_ref() {
+        for target in running.iter() {
             self.0.signalled.store(true, Ordering::SeqCst);
+            terminate(&self.0, target);
+        }
+    }
+
+    /// Ends the git with this id, which has written all its reader wants, and nothing else.
+    /// This isn't a stop: later runs still start.
+    pub(crate) fn end(&self, pid: u32) {
+        let running = self.0.running.lock().unwrap();
+        if let Some(target) = running.iter().find(|target| target.pid == pid) {
             terminate(&self.0, target);
         }
     }
@@ -85,12 +94,28 @@ impl Stop {
         if self.is_stopped() {
             return None;
         }
-        Some(spawn().inspect(|child| *running = Some(Target::of(child))))
+        Some(spawn().inspect(|child| running.push(Target::of(child))))
+    }
+
+    /// Reaps git if it has exited and no stop was asked for. Under the lock, so that a stop never
+    /// signals the process id of a git that is gone.
+    pub(crate) fn reap_unless_stopped(&self, child: &mut Child) -> Option<ExitStatus> {
+        let mut running = self.0.running.lock().unwrap();
+        if self.is_stopped() {
+            return None;
+        }
+        let status = child.try_wait().ok().flatten()?;
+        running.retain(|target| target.pid != child.id());
+        Some(status)
     }
 
     /// Forgets the process, before the runner waits on it.
-    pub(crate) fn finished(&self) {
-        self.0.running.lock().unwrap().take();
+    pub(crate) fn finished(&self, pid: u32) {
+        self.0
+            .running
+            .lock()
+            .unwrap()
+            .retain(|target| target.pid != pid);
     }
 }
 
@@ -135,7 +160,8 @@ fn terminate(shared: &Arc<Shared>, target: &Target) {
     let shared = shared.clone();
     std::thread::spawn(move || {
         std::thread::sleep(GRACE);
-        if shared.running.lock().unwrap().as_ref().map(|t| t.pid) == Some(pid) {
+        let running = shared.running.lock().unwrap();
+        if running.iter().any(|target| target.pid == pid) {
             // SAFETY: as above; the lock is held, so the runner can't reap git meanwhile.
             unsafe { libc::kill(group, libc::SIGKILL) };
         }

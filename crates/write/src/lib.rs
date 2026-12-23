@@ -4,11 +4,14 @@
 //! [`Invocation`] (a repository, arguments, optional stdin and the [`JobClass`] it serves)
 //! and returns git's exit status, its stdout ready to split into `-z` records, and its
 //! stderr exactly as git wrote it. The runner never rewrites an error and never retries.
+//! [`Git::run_streaming`] also hands over stderr as git writes it, and [`Git::run_reading`]
+//! stdout, for a list too long to wait for.
 //!
-//! Every call runs as `git -C <repo> -c core.longpaths=true --no-pager [--no-optional-locks]
-//! <args>` with `LC_ALL=C` and `GIT_TERMINAL_PROMPT=0`, so output parses the same everywhere
-//! and git never waits on a prompt. `SSH_ASKPASS` names `cairn-askpass` with
-//! `SSH_ASKPASS_REQUIRE=force`, so neither does `ssh` (ADR 0008). Maintenance stays at git's
+//! Every call runs as `git -C <repo> -c core.longpaths=true --no-pager <args>`, a read's with
+//! `--no-optional-locks` and `credential.interactive=false` before them, with `LC_ALL=C` and `GIT_TERMINAL_PROMPT=0`, so output parses the same everywhere
+//! and git never waits on a prompt, nor on an editor: `GIT_EDITOR` is git's own no-op `:`, and so
+//! is `GIT_SEQUENCE_EDITOR` unless [`Invocation::sequence_editor`] says otherwise. `SSH_ASKPASS`
+//! names `cairn-askpass` with `SSH_ASKPASS_REQUIRE=force`, so neither does `ssh` (ADR 0008). Maintenance stays at git's
 //! default (#14).
 //!
 //! A Network or Read invocation can carry a [`Stop`], which kills git and what it started.
@@ -122,11 +125,42 @@ impl std::error::Error for RunError {
     }
 }
 
+/// What git takes from the environment in place of the repository it is told to work in, or of the
+/// paths it is given. git sets most of these for a hook or an alias, so a Cairn started from one
+/// inherits them, and every tab would read and write that one repository whatever it shows.
+const NOT_INHERITED: [&str; 17] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_QUARANTINE_PATH",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+];
+
 /// A command for `program` with the environment every git spawn gets: C locale, no
-/// terminal prompts, every `ssh` Prompt refused (ADR 0008), and on Windows no console window.
+/// terminal prompts, no editor, no other repository, every `ssh` Prompt refused (ADR 0008), and on Windows no
+/// console window.
 fn git_command(program: &Path) -> Command {
     let mut cmd = Command::new(program);
+    for name in NOT_INHERITED {
+        cmd.env_remove(name);
+    }
     cmd.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0");
+    // An editor is a Prompt too: a Job would wait on `code --wait` for as long as its window
+    // is open. `:` is the editor git never runs, taking the text as it stands, and these two
+    // win over `core.editor`, `sequence.editor`, `VISUAL` and `EDITOR`.
+    cmd.env("GIT_EDITOR", ":").env("GIT_SEQUENCE_EDITOR", ":");
     refuse_ssh_prompts(&mut cmd);
     #[cfg(windows)]
     {

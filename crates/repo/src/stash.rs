@@ -4,6 +4,8 @@ use std::path::Path;
 
 use cairn_write::{Git, Invocation, JobClass, StartGate};
 
+use crate::writes::{Write, stash::refuse_to_lose_untracked};
+
 /// `git stash push -m "WIP on <branch>"`, with `-u` when `untracked`, naming the branch
 /// HEAD is on, or HEAD's short sha when it is detached. With nothing to stash git prints
 /// `No local changes to save` and exits 0, which is success. `output` sees what git
@@ -17,6 +19,10 @@ pub(crate) fn stash(
     output: &mut dyn FnMut(&[u8]),
 ) -> Result<(), String> {
     let git = Git::shared().map_err(|e| e.to_string())?;
+    if !untracked {
+        let write = Write::new(workdir, gate, output);
+        refuse_to_lose_untracked(&write, &[])?;
+    }
     let message = format!("WIP on {}", head_name(git, workdir, gate)?);
     let mut args = vec!["stash", "push"];
     if untracked {

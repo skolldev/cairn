@@ -1,5 +1,6 @@
 //! The Staged and Unstaged lists, read through the git CLI runner (#13 put both on it).
 
+use std::iter::Peekable;
 use std::path::Path;
 
 use cairn_core::{ChangeKind, FileChange, RepoPath};
@@ -20,7 +21,7 @@ pub(crate) fn staged(workdir: &Path, stop: &Stop) -> Result<Vec<FileChange>, Str
         false => against_head,
     };
     let out = out.success().map_err(text)?;
-    let mut changes: Vec<FileChange> = parse_raw(&out)?.into_iter().map(Raw::into_change).collect();
+    let mut changes: Vec<FileChange> = raw(&out)?.into_iter().map(Raw::into_change).collect();
     changes.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(changes)
 }
@@ -96,7 +97,7 @@ fn covers(spec: &[u8], path: &[u8]) -> bool {
 }
 
 /// Bytes as an argument. Paths come from the filesystem, so they're Unicode on Windows.
-fn os(bytes: Vec<u8>) -> Option<std::ffi::OsString> {
+pub(crate) fn os(bytes: Vec<u8>) -> Option<std::ffi::OsString> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt as _;
@@ -108,6 +109,45 @@ fn os(bytes: Vec<u8>) -> Option<std::ffi::OsString> {
     }
 }
 
+/// The arguments that make `diff-files` answer for submodules as `git status` does, which counts
+/// untracked files in one as a change unless told to list none. `diff-files` neither does that nor
+/// reads `diff.ignoreSubmodules`. An option decides for every submodule, over its own `ignore`
+/// setting. So where one has that set, the others are given one: before the subcommand, where the
+/// option comes after it.
+fn like_status_in_submodules(workdir: &Path) -> (Vec<String>, Option<String>) {
+    if !workdir.join(".gitmodules").exists() {
+        return Default::default();
+    }
+    let read = || {
+        let repo = cairn_read::Repo::open(workdir)?;
+        let modules = repo.submodules()?;
+        Ok::<_, cairn_read::ReadError>((repo, modules))
+    };
+    let Ok((repo, modules)) = read() else {
+        return Default::default();
+    };
+    let ignore = repo.config("diff.ignoreSubmodules").unwrap_or_else(|| {
+        let shown = repo.config("status.showUntrackedFiles");
+        let hidden = shown.is_some_and(|value| {
+            ["no", "false", "off", "0"].contains(&value.to_ascii_lowercase().as_str())
+        });
+        if hidden { "untracked" } else { "none" }.to_owned()
+    });
+    if !modules.iter().any(|module| module.ignore_is_set) {
+        return (Vec::new(), Some(format!("--ignore-submodules={ignore}")));
+    }
+    let each = modules.iter().filter(|module| !module.ignore_is_set);
+    let config = each
+        .flat_map(|module| {
+            [
+                "-c".to_owned(),
+                format!("submodule.{}.ignore={ignore}", module.name),
+            ]
+        })
+        .collect();
+    (config, None)
+}
+
 /// `diff-files` for every entry, or only those `pathspecs` match, without the stat-only ones.
 fn unstaged_of(
     workdir: &Path,
@@ -115,7 +155,10 @@ fn unstaged_of(
     pathspecs: Vec<std::ffi::OsString>,
 ) -> Result<Vec<FileChange>, String> {
     let git = Git::shared().map_err(|e| e.to_string())?;
-    let mut args: Vec<std::ffi::OsString> = vec!["diff-files".into(), "-z".into()];
+    let (config, option) = like_status_in_submodules(workdir);
+    let mut args: Vec<std::ffi::OsString> = config.into_iter().map(Into::into).collect();
+    args.extend(["diff-files".into(), "-z".into()]);
+    args.extend(option.map(Into::into));
     if !pathspecs.is_empty() {
         args.push("--".into());
         args.extend(pathspecs);
@@ -125,7 +168,7 @@ fn unstaged_of(
         .map_err(text)?
         .success()
         .map_err(text)?;
-    let mut raw = parse_raw(&out)?;
+    let mut raw = raw(&out)?;
     // For an unmerged path `diff-files` writes a `U` record, then one comparing a stage with
     // the file. `git status` lists the path once, as unmerged.
     let unmerged: Vec<RepoPath> = raw
@@ -141,6 +184,12 @@ fn unstaged_of(
         .iter()
         .enumerate()
         .filter(|(_, r)| r.status == b'M' && r.src_mode == r.dst_mode && is_regular(&r.src_mode))
+        // git calls a pipe or a socket in the file's place modified too, and `hash-object` would
+        // wait for something to come out of it.
+        .filter(|(_, r)| {
+            let at = os(r.path.as_bytes().to_vec()).map(|path| workdir.join(path));
+            at.is_none_or(|at| at.symlink_metadata().map_or(true, |meta| meta.is_file()))
+        })
         .map(|(i, _)| i)
         .collect();
     let mut unchanged = vec![false; raw.len()];
@@ -259,18 +308,40 @@ impl Raw {
     }
 }
 
+/// Takes the changes at the front of a `-z --raw` output, up to a record that isn't one, such as
+/// the first of `--numstat`.
+pub(crate) fn parse_raw<'a>(
+    records: &mut Peekable<impl Iterator<Item = &'a [u8]>>,
+) -> Result<Vec<FileChange>, String> {
+    Ok(raw_records(records)?
+        .into_iter()
+        .map(Raw::into_change)
+        .collect())
+}
+
 /// Parses `-z` raw output: `:srcmode dstmode srcoid dstoid STATUS[score]`, then the path,
 /// then for a rename the destination path, each its own record.
-fn parse_raw(out: &Output) -> Result<Vec<Raw>, String> {
-    let malformed = |what: &[u8]| {
-        format!(
-            "unexpected git diff output: {:?}",
-            String::from_utf8_lossy(what)
-        )
-    };
-    let mut records = out.records();
+fn raw(out: &Output) -> Result<Vec<Raw>, String> {
+    let mut records = out.records().peekable();
+    let parsed = raw_records(&mut records)?;
+    match records.next() {
+        None => Ok(parsed),
+        Some(record) => Err(malformed(record)),
+    }
+}
+
+fn malformed(what: &[u8]) -> String {
+    format!(
+        "unexpected git diff output: {:?}",
+        String::from_utf8_lossy(what)
+    )
+}
+
+fn raw_records<'a>(
+    records: &mut Peekable<impl Iterator<Item = &'a [u8]>>,
+) -> Result<Vec<Raw>, String> {
     let mut parsed = Vec::new();
-    while let Some(header) = records.next() {
+    while let Some(header) = records.next_if(|record| record.starts_with(b":")) {
         let fields: Vec<&str> =
             std::str::from_utf8(header.strip_prefix(b":").ok_or_else(|| malformed(header))?)
                 .map_err(|_| malformed(header))?
@@ -317,9 +388,9 @@ fn parse_raw(out: &Output) -> Result<Vec<Raw>, String> {
     Ok(parsed)
 }
 
-/// Quotes a path the way `hash-object --stdin-paths` unquotes it, so newlines, a leading
-/// `"` and control characters all survive. Other bytes, UTF-8 included, pass through.
-fn c_quote(path: &[u8], out: &mut Vec<u8>) {
+/// Quotes a path the way `hash-object --stdin-paths` and `fast-import` unquote it, so newlines,
+/// a leading `"` and control characters all survive. Other bytes, UTF-8 included, pass through.
+pub(crate) fn c_quote(path: &[u8], out: &mut Vec<u8>) {
     out.push(b'"');
     for &b in path {
         match b {

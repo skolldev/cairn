@@ -227,7 +227,7 @@ impl Headless {
                             paths.iter().map(ToString::to_string).collect();
                     }
                 }
-                Snapshot::Counts(_) | Snapshot::Job(_) | Snapshot::Quit => {}
+                _ => {}
             }
         }
         drained

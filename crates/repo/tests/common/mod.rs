@@ -3,13 +3,16 @@
 
 #![allow(dead_code)]
 
+pub mod network;
+pub mod sandbox;
 pub mod trace;
+pub mod writing;
 
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use cairn_repo::{RepoService, Snapshot};
+use cairn_repo::{RepoService, Snapshot, Tokens};
 use cairn_write::{Git, Invocation, JobClass, Output};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as _};
 
@@ -93,6 +96,17 @@ fn hermetic() -> &'static (PathBuf, tempfile::TempDir) {
             std::env::set_var("XDG_CONFIG_HOME", temp.path().join(".config"));
             std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
             std::env::set_var("GIT_TRACE2_EVENT", temp.path().join("trace2.jsonl"));
+            for name in [
+                "SSH_ASKPASS",
+                "SSH_ASKPASS_REQUIRE",
+                "GIT_ASKPASS",
+                "http_proxy",
+                "HTTP_PROXY",
+                "ALL_PROXY",
+                "all_proxy",
+            ] {
+                std::env::remove_var(name);
+            }
         }
         (real, temp)
     })
@@ -153,24 +167,6 @@ pub fn git_runs(repo: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Fails a test whose wait on `repo` hung, with the git runs the trace2 log shows for it.
-/// The report goes straight to stderr, where cargo's capture can't hold it back: a hung Job
-/// can keep the Harness from dropping, and then the test never ends to print its output.
-/// The Force quit stops what it can first.
-pub fn fail_hung(harness: &Harness, what: &str, repo: &Path) -> ! {
-    use std::io::Write as _;
-    let runs = git_runs(repo);
-    let report = format!(
-        "{what}. git runs for {} by trace2 ({}):\n  {}\n",
-        repo.display(),
-        runs.len(),
-        runs.join("\n  ")
-    );
-    let _ = std::io::stderr().write_all(report.as_bytes());
-    harness.service.send(Intent::ForceQuit);
-    panic!("{report}");
-}
-
 pub fn commit_graph_exists(repo: &Path) -> bool {
     let info = repo.join(".git/objects/info");
     info.join("commit-graph").exists() || info.join("commit-graphs/commit-graph-chain").exists()
@@ -182,14 +178,13 @@ pub fn write_commit_graph(repo: &Path) {
     assert!(commit_graph_exists(repo), "git wrote a commit-graph");
 }
 
-/// What `git rev-list` prints for the walk Cairn promises, run as a Read Job runs git.
-pub fn rev_list_order(repo: &Path) -> Vec<Oid> {
-    let out = git_read(repo, &["rev-list", "--topo-order", "--date-order", "--all"]);
-    String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(Oid::from_hex)
-        .collect()
+/// What git lists from the refs the graph shows by default, stashes aside, in the graph's order.
+pub fn rev_list_order(repo: &Path) -> Vec<String> {
+    let args = ["rev-list", "--topo-order", "--date-order"];
+    let tips = ["--branches", "--remotes", "--tags", "HEAD"];
+    let out = git_read(repo, &[&args[..], &tips].concat());
+    let out = String::from_utf8(out).unwrap();
+    out.lines().map(str::to_owned).collect()
 }
 
 /// Writes a commit object with exactly this commit date, and nothing that points to it. Object
@@ -218,6 +213,73 @@ pub fn write_commit(
     )
     .trim()
     .to_owned()
+}
+
+/// The commit `rev` names.
+pub fn tip(repo: &Path, rev: &str) -> Oid {
+    let id = git(
+        repo,
+        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+    );
+    Oid::from_hex(id.trim())
+}
+
+/// Commits to `main`, one for each of `changes`, which are what `git fast-import` takes in a
+/// commit: the only way to a name no filesystem here has. The files aren't checked out.
+pub fn import(repo: &Path, changes: &[&str]) -> Vec<Oid> {
+    let mut stream = String::new();
+    for (nth, changes) in changes.iter().enumerate() {
+        let time = 1_700_000_000 + nth * 60;
+        stream += &format!(
+            "commit refs/heads/main\nmark :{mark}\n\
+             committer Cairn Test <test@cairn.invalid> {time} +0000\ndata <<END\nchange {nth}\nEND\n",
+            mark = nth + 1,
+        );
+        if nth > 0 {
+            stream += &format!("from :{nth}\n");
+        }
+        stream += changes;
+    }
+    let marks = repo.join(".git/marks");
+    let export = format!("--export-marks={}", slash(&marks));
+    let git = Git::shared().expect("a usable git is installed");
+    let import = Invocation::new(JobClass::LocalWrite, repo)
+        // Or git for Windows refuses a name with a `:` in it.
+        .args(["-c", "core.protectNTFS=false"])
+        .args(["fast-import", "--quiet", &export])
+        .stdin(stream);
+    let out = git.run(&import).expect("git runs");
+    assert!(out.status.success(), "{}", out.stderr_text());
+    git_output(repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let marks = std::fs::read_to_string(marks).unwrap();
+    let mut ids: Vec<(usize, Oid)> = marks
+        .lines()
+        .map(|line| {
+            let (mark, id) = line.split_once(' ').unwrap();
+            (mark[1..].parse().unwrap(), Oid::from_hex(id))
+        })
+        .collect();
+    ids.sort_by_key(|(mark, _)| *mark);
+    ids.into_iter().map(|(_, id)| id).collect()
+}
+
+/// A commit the repository doesn't have, on top of HEAD and with its files, and what writes it,
+/// as a fetch in a terminal would.
+pub fn commit_to_come(repo: &Path) -> (Oid, impl FnOnce() + use<>) {
+    let head = tip(repo, "HEAD");
+    let tree = git(repo, &["rev-parse", "HEAD^{tree}"]);
+    let who = "Cairn Test <test@cairn.invalid> 1700000000 +0000";
+    let object = format!("tree {tree}parent {head}\nauthor {who}\ncommitter {who}\n\nto come\n");
+    let file = repo.join(".git/commit-to-come");
+    std::fs::write(&file, object).unwrap();
+    let file = slash(&file);
+    let hash = ["hash-object", "-t", "commit"];
+    let id = git(repo, &[&hash[..], &[&file]].concat());
+    let repo = repo.to_path_buf();
+    let write = move || {
+        git(&repo, &[&hash[..], &["-w", &file]].concat());
+    };
+    (Oid::from_hex(id.trim()), write)
 }
 
 /// A local clone copies the fixture's commit-graph, if it has one. This removes it.
@@ -268,6 +330,17 @@ impl Harness {
         Self { service, woken }
     }
 
+    pub fn start_with_tokens(tokens: Tokens) -> Self {
+        let (tx, woken) = mpsc::channel();
+        let wake = move || {
+            let _ = tx.send(());
+        };
+        Self {
+            service: RepoService::start_with_tokens(wake, tokens),
+            woken,
+        }
+    }
+
     /// Drains Snapshots until `done` accepts one, returning everything drained on the way.
     pub fn drain_until(&self, done: impl FnMut(&Snapshot) -> bool) -> Vec<Snapshot> {
         self.drain_until_with_timeout(Duration::from_secs(30), done)
@@ -303,7 +376,12 @@ impl Harness {
         let mut seen = Vec::new();
         loop {
             let batch = self.service.drain();
-            let finished = batch.iter().any(&mut done);
+            // Every one of them, even after `done`: a caller that records what it is shown, as
+            // `Seen` does, would never see the rest of the batch.
+            let mut finished = false;
+            for s in &batch {
+                finished |= done(s);
+            }
             seen.extend(batch);
             if finished {
                 return seen;
@@ -404,8 +482,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cairn_repo::{
-    ChangeKind, ChangesSnapshot, FileChange, Generation, Intent, JobId, JobKind, JobSnapshot,
-    JobState, Oid, RefsSnapshot, RepoPath, UntrackedSnapshot,
+    ChangeKind, ChangesSnapshot, FileChange, Generation, History, Intent, JobId, JobKind,
+    JobSnapshot, JobState, Oid, RefsSnapshot, RepoPath, UntrackedSnapshot,
 };
 
 /// `path` as git's own sh reads it: forward slashes, on Windows too. For paths written
@@ -514,15 +592,29 @@ pub struct Opened {
 pub fn open(harness: &Harness, repo: &Path) -> Opened {
     harness.service.send(Intent::Open(repo.to_path_buf()));
     let (mut refs, mut staged, mut unstaged, mut untracked) = (None, None, None, None);
+    let (mut state, mut graph) = (false, false);
     harness.drain_until(|s| {
         match s {
-            Snapshot::Refs(r) if r.workdir == repo => refs = Some(r.generation),
+            Snapshot::Refs(r) if r.workdir == repo => {
+                refs = Some(r.generation);
+                // Without refs there is nothing to walk from.
+                graph |= r.result.is_err();
+            }
+            Snapshot::State(s) if s.workdir == repo => state = true,
+            Snapshot::Graph(g) if g.workdir == repo => {
+                graph |= g.result.as_ref().map_or(true, |history| history.complete);
+            }
             Snapshot::Staged(s) if s.workdir == repo => staged = Some(s.generation),
             Snapshot::Unstaged(s) if s.workdir == repo => unstaged = Some(s.generation),
             Snapshot::Untracked(s) if s.workdir == repo => untracked = Some(s.generation),
             _ => {}
         }
-        refs.is_some() && staged.is_some() && unstaged.is_some() && untracked.is_some()
+        refs.is_some()
+            && staged.is_some()
+            && unstaged.is_some()
+            && untracked.is_some()
+            && state
+            && graph
     });
     Opened {
         refs: refs.unwrap(),
@@ -530,6 +622,28 @@ pub fn open(harness: &Harness, repo: &Path) -> Opened {
         unstaged: unstaged.unwrap(),
         untracked: untracked.unwrap(),
     }
+}
+
+/// The newest graph that `wanted` accepts and that has every row.
+pub fn graph(seen: &mut Seen, harness: &Harness, wanted: impl Fn(&History) -> bool) -> History {
+    let find = |seen: &Seen| {
+        seen.all.iter().rev().find_map(|s| match s {
+            Snapshot::Graph(graph) => {
+                let history = graph.result.as_ref().expect("the walk succeeds");
+                (history.complete && wanted(history)).then(|| history.clone())
+            }
+            _ => None,
+        })
+    };
+    seen.until(harness, |seen| find(seen).is_some());
+    find(seen).unwrap()
+}
+
+/// The commits of a graph, without the working tree's row.
+pub fn ids(history: &History) -> Vec<String> {
+    (1..history.layout.len())
+        .map(|row| history.layout.id(row).to_string())
+        .collect()
 }
 
 /// The Unstaged Snapshots among `snapshots`, oldest first.

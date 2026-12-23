@@ -292,7 +292,7 @@ fn counts_after_refs(
     mut refs_done: impl FnMut(&Refs) -> bool,
 ) -> Arc<CountsSnapshot> {
     let mut read = None;
-    let mut counted = None;
+    let mut counted: Option<Arc<CountsSnapshot>> = None;
     harness.drain_until(|s| {
         if let Some(refs) = refs_of(s)
             && read.is_none()
@@ -300,13 +300,14 @@ fn counts_after_refs(
         {
             read = Some(refs.generation);
         }
-        if let (Some(read), Some(counts)) = (read, counts_of(s))
+        if let Some(counts) = counts_of(s)
             && finished(counts)
-            && counts.result.as_ref().is_ok_and(|c| c.refs >= read)
         {
             counted = Some(counts.clone());
         }
-        counted.is_some()
+        // The counts for a Refs read can be published just before the refs themselves.
+        let of = |counts: &Arc<CountsSnapshot>| counts.result.as_ref().map(|c| c.refs).ok();
+        read.is_some() && counted.as_ref().and_then(of) >= read
     });
     counted.unwrap()
 }

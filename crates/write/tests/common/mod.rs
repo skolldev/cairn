@@ -96,11 +96,18 @@ impl Repo {
 /// `release` to exist, or its directory to go. The shell is a child of git, as `upload-pack` or a remote helper
 /// is during a fetch.
 pub fn blocking_alias(release: &Path) -> String {
-    let dir = forward_slashes(release.parent().unwrap());
-    let release = forward_slashes(release);
     format!(
-        "alias.block=!echo waiting >&2; while [ ! -f '{release}' ] && [ -d '{dir}' ]; do sleep 0.05; done; \
-         echo released >&2"
+        "alias.block=!echo waiting >&2; {wait}; echo released >&2",
+        wait = wait_for(release)
+    )
+}
+
+/// sh that waits for `release` to exist, or its directory to go.
+pub fn wait_for(release: &Path) -> String {
+    format!(
+        "while [ ! -f '{release}' ] && [ -d '{dir}' ]; do sleep 0.05; done",
+        dir = forward_slashes(release.parent().unwrap()),
+        release = forward_slashes(release),
     )
 }
 

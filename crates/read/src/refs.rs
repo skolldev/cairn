@@ -187,7 +187,7 @@ fn peel_tag_once(repo: &gix::Repository, id: gix::ObjectId) -> Result<Option<Oid
     Ok(Some(oid(tag.target_id().map_err(err)?.detach())))
 }
 
-fn head(repo: &gix::Repository) -> Result<Head, ReadError> {
+pub(crate) fn head(repo: &gix::Repository) -> Result<Head, ReadError> {
     let head = repo.head().map_err(err)?;
     Ok(match head.detach_repo() {
         gix::HeadOwned::Symbolic(reference) => {
@@ -210,7 +210,7 @@ fn head(repo: &gix::Repository) -> Result<Head, ReadError> {
 }
 
 /// The stash is `refs/stash` and its reflog, newest entry first.
-fn stashes(repo: &gix::Repository) -> Result<Vec<Stash>, ReadError> {
+pub(crate) fn stashes(repo: &gix::Repository) -> Result<Vec<Stash>, ReadError> {
     let Some(stash) = repo.try_find_reference("refs/stash").map_err(err)? else {
         return Ok(Vec::new());
     };

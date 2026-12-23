@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use cairn_repo::{Intent, JobKind, JobState, RepoService, Snapshot};
+use cairn_repo::{Intent, JobKind, JobState, PushRequest, RepoService, Snapshot};
 use common::{
     Harness, Release, Seen, git, git_read, install_blocking_hook, install_slow_clean_filter,
     is_ended, lock_files, open, slow_remote, small_fixture_clone, switch_to, wait_for_file,
@@ -240,14 +240,14 @@ fn a_quit_stops_a_running_push() {
     let harness = Harness::start();
     let _release = Release(&f.release);
     open(&harness, &f.repo);
-    harness.service.send(Intent::Push);
+    harness.service.send(Intent::Push(PushRequest::Configured));
     let mut seen = Seen::default();
-    wait_until_network_job_is_waiting(&mut seen, &harness, &JobKind::Push);
+    wait_until_network_job_is_waiting(&mut seen, &harness, &JobKind::Push(PushRequest::Configured));
 
     // Seen red: without the stop, the wrapper holds the push and this times out.
     harness.service.send(Intent::Quit);
     seen.until(&harness, quit_seen);
-    let job = seen.job(&JobKind::Push).unwrap();
+    let job = seen.job(&JobKind::Push(PushRequest::Configured)).unwrap();
     assert_eq!(job.state, JobState::Stopped, "{job:?}");
     // Control: `a_push_is_reported_as_running_and_updates_the_remote` reaches the remote.
     assert!(!f.remote_has_pushed());

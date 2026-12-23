@@ -11,8 +11,10 @@ use cairn_budget::probe::Line;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 
 use super::{Command, Probe};
-use crate::Workspace;
+use crate::session::SessionFile;
+use crate::tabs::{Launch, Tabs};
 use crate::testing::hermetic;
+use crate::workspace::Workspace;
 
 /// A repository with one commit, standing in as the fixture a sandbox is cloned from.
 fn sandbox() -> (tempfile::TempDir, Sandbox) {
@@ -46,25 +48,27 @@ struct App<'a> {
 
 fn open<'a>(cx: &'a mut TestAppContext, repo: &Path) -> App<'a> {
     cx.executor().allow_parking();
-    cx.update(gpui_component::init);
+    cx.update(crate::init);
     let lines: Arc<Mutex<Vec<Line>>> = Arc::default();
     let sink = lines.clone();
     let path = repo.to_path_buf();
-    let (workspace, cx) = cx.add_window_view(move |window, cx| {
-        let mut workspace = Workspace::new(
-            Some(path),
-            crate::recent::RecentRepos::load(None),
-            Rc::new(|_| {}),
-            window,
-            cx,
-        );
+    let (tabs, cx) = cx.add_window_view(move |window, cx| {
+        let launch = Launch {
+            path: Some(path),
+            recent: crate::recent::RecentRepos::load(None),
+            session: SessionFile::load(None),
+            exit: Rc::new(|_| {}),
+        };
+        Tabs::new(launch, window, cx)
+    });
+    let workspace = tabs.read_with(cx, |tabs, _| tabs.active().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_probe(Probe::new(
             Rc::new(move |line| sink.lock().unwrap().push(line)),
             false,
             window,
             cx,
         ));
-        workspace
     });
     App {
         cx,
