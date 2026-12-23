@@ -132,13 +132,15 @@ pub struct TabClosing(pub TabId);
 /// closed while the window stays.
 pub struct TabQuit(pub TabId);
 
+type Save = Box<dyn Fn(&mut App)>;
+
 /// Answers the window's close request, and shows a banner while a Quit waits on git. A hung
 /// hook has no stop button (ADR 0002): its output is here, and Force quit is the way out.
 pub struct QuitView {
     /// Every tab's service that hasn't quit. The window can't exit before all of them have.
     services: BTreeMap<TabId, Arc<RepoService>>,
     /// What saves a tab's unfinished work, which a Quit then waits for.
-    saves: BTreeMap<TabId, Box<dyn Fn(&mut App)>>,
+    saves: BTreeMap<TabId, Save>,
     /// What ends the app once they have.
     exit: Rc<dyn Fn(&mut App)>,
     flow: QuitFlow,

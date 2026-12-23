@@ -251,7 +251,7 @@ mod tests {
                 Row::Tail,
             ]
         );
-        assert_eq!(sides.conflicts, [1..6]);
+        assert_eq!((sides.conflicts.len(), &sides.conflicts[0]), (1, &(1..6)));
         assert_eq!(
             (sides.conflict_at(3), sides.conflict_at(6)),
             (Some(0), None)

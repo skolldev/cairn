@@ -28,7 +28,7 @@ use crate::actions;
 use crate::file_list::{self, FileItem, FileList, FileListEvent};
 use crate::operations::Operations;
 use crate::repo_model::RepoModel;
-use crate::selection::{Selected, Selection};
+use crate::selection::{SaveFile, Selected, Selection, WorkOnFile};
 use crate::theme::ActivePalette;
 use commit_box::{CommitBox, Counts};
 
@@ -80,10 +80,11 @@ impl CommitPanel {
         };
         let conflicts_list = cx.new(|cx| {
             let operations = operations.clone();
+            let selection = selection.clone();
             FileList::new("conflicts", cx)
                 .menu(menu(List::Conflicts))
                 .below(px(50.), move |file, width, _, cx| {
-                    resolve_buttons(file, width, &operations, cx)
+                    resolve_buttons(file, width, &operations, &selection, cx)
                 })
         });
         let unstaged_list = cx.new(|cx| {
@@ -481,8 +482,7 @@ impl CommitPanel {
             List::Staged => LocalWrite::Unstage(self.staged_list.read(cx).with_origins(&paths)),
             // Resolving a conflict is never a stray key press, so the key goes to its view.
             List::Conflicts => {
-                self.selection
-                    .update(cx, |_, cx| cx.emit(crate::selection::WorkOnFile));
+                self.selection.update(cx, |_, cx| cx.emit(WorkOnFile));
                 return;
             }
         };
@@ -552,18 +552,28 @@ fn source(list: List, item: &FileItem) -> DiffSource {
     }
 }
 
+/// Runs a command that takes files as they are on disk, once what is resolved in the open one is
+/// there.
+fn settle(operations: &Operations, selection: &Entity<Selection>, write: LocalWrite, cx: &mut App) {
+    selection.update(cx, |_, cx| cx.emit(SaveFile));
+    let operations = operations.clone();
+    // After the event, so that the save is the first of the two Jobs.
+    cx.defer(move |_| operations.write(write));
+}
+
 /// Under a file in conflict: the ways to settle it.
 fn resolve_buttons(
     file: &FileItem,
     width: gpui::Pixels,
     operations: &Operations,
+    selection: &Entity<Selection>,
     cx: &mut App,
 ) -> AnyElement {
     // The whole words need a little over 300 pixels, and no button may fall off the edge.
     let label = |whole, short| if width < px(320.) { short } else { whole };
     let (ours, theirs) = sides(operations.repo().read(cx));
     let button = |name: &'static str, label: &'static str, tooltip: String, write: LocalWrite| {
-        let operations = operations.clone();
+        let (operations, selection) = (operations.clone(), selection.clone());
         let path = file.path.to_string();
         Button::new(SharedString::from(format!("{name}:{path}")))
             .debug_selector(move || format!("{name}:{path}"))
@@ -573,7 +583,7 @@ fn resolve_buttons(
             .tab_stop(false)
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                operations.write(write.clone());
+                settle(&operations, &selection, write.clone(), cx);
             })
     };
     let paths = vec![file.path.clone()];
@@ -651,8 +661,12 @@ fn file_menu(
         n => format!(" {n} files"),
     };
     let write = |label: String, write: LocalWrite| {
-        let operations = operations.clone();
-        PopupMenuItem::new(label).on_click(move |_, _, _| operations.write(write.clone()))
+        let panel = panel.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let _ = panel.update(cx, |panel, cx| {
+                settle(&panel.operations, &panel.selection, write.clone(), cx);
+            });
+        })
     };
     let act = |label: String| {
         let panel = panel.clone();

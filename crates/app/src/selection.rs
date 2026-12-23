@@ -27,6 +27,11 @@ pub struct WorkOnFile;
 
 impl EventEmitter<WorkOnFile> for Selection {}
 
+/// A command from outside is about to act on the open file on disk: its view saves it first.
+pub struct SaveFile;
+
+impl EventEmitter<SaveFile> for Selection {}
+
 pub struct Selection {
     service: Arc<RepoService>,
     selected: Selected,

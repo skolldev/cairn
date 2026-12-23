@@ -4,7 +4,7 @@
 mod common;
 
 use cairn_diff::merge::{
-    ChunkKind, Lines, MARKER_SIZE, Merge, Pick, Resolution, Source, compare, marker,
+    ChunkKind, Compared, Lines, MARKER_SIZE, Merge, Pick, Resolution, Source, compare, marker,
 };
 use common::{Random, Repo, write};
 
@@ -302,7 +302,8 @@ fn both_sides_stand_line_by_line() {
             (Some(3), Some(3)),
         ]
     );
-    assert_eq!(compared.left[0].words, [8..10]);
-    assert_eq!(compared.right[0].words, [8..11]);
+    let words = |line: &Compared| line.words.iter().map(|w| (w.start, w.end)).collect();
+    let words: [Vec<_>; 2] = [&compared.left[0], &compared.right[0]].map(words);
+    assert_eq!(words, [[(8, 10)], [(8, 11)]]);
     assert!(compared.left[0].differs && !compared.left[1].differs);
 }

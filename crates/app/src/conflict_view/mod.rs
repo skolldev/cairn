@@ -41,7 +41,7 @@ use gpui_component::{resizable_panel, v_resizable};
 use crate::diff_view::body::Drawn;
 use crate::diff_view::geometry::{Metrics, Scroll};
 use crate::operations::Operations;
-use crate::selection::{Selected, Selection, WorkOnFile};
+use crate::selection::{SaveFile, Selected, Selection, WorkOnFile};
 use crate::theme::{ActivePalette, Palette};
 
 use change::Change;
@@ -194,6 +194,7 @@ impl ConflictView {
                     view.take_focus(window, cx);
                 }
             }),
+            cx.subscribe(&selection, |view, _, _: &SaveFile, cx| view.save(cx)),
             cx.observe_in(operations.repo(), window, |view, _, window, cx| {
                 view.follow(window, cx);
             }),
@@ -297,6 +298,12 @@ impl ConflictView {
         }
         self.during = during;
 
+        // Files settled some other way. Before the lists are read nobody can tell.
+        let repo = self.operations.repo().read(cx);
+        if repo.changes().is_some() {
+            self.kept
+                .retain(|path, ready| ready.saving.is_some() || repo.is_conflicted(path));
+        }
         let back = |path: &mut RepoPath| self.operations.repo().read(cx).is_conflicted(path);
         if let Some(path) = self.reopening.take_if(back) {
             // It comes back here as the open file.
@@ -402,7 +409,13 @@ impl ConflictView {
             }
         };
         let Some(conflict) = conflict else {
-            if open.draft().is_none_or(|ready| ready.saving.is_none()) {
+            // What was done here is as good as over, and the next file is on its way.
+            let own = match &open.body {
+                Body::Text(ready) => ready.saving.is_some(),
+                Body::Special(special) => special.chosen,
+                _ => false,
+            };
+            if !own {
                 open.body = Body::Gone;
                 cx.notify();
             }
