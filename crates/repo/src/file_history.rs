@@ -235,17 +235,12 @@ impl<'scope, 'env> Walk<'scope, 'env> {
                 events.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
             match event {
-                Ok(event) => {
-                    news |= self.take(event)?;
-                    // The first commit doesn't wait for the ones right behind it.
-                    if published.is_some() {
-                        continue;
-                    }
-                }
+                Ok(event) => news |= self.take(event)?,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-            if news {
+            // The first commit doesn't wait for the ones right behind it.
+            if news && published.is_none_or(|at| at.elapsed() >= PUBLISH) {
                 progress(self.merged());
                 published = Some(Instant::now());
                 news = false;

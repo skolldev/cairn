@@ -44,6 +44,8 @@ objc2 = "=0.6.5"
 # cairn.exe's icon and version details: the version gpui uses for its manifest.
 embed-resource = "3.0.12"
 keyring = "4.2.0"
+# Local time for commit dates: the version gpui already builds.
+jiff = "0.2.39"
 libc = "0.2.191"
 windows-sys = "0.61.2"
 notify = "8.2.1"

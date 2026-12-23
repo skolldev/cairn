@@ -17,10 +17,12 @@ use crate::details_panel::DetailsPanel;
 use crate::diff_view::DiffView;
 use crate::graph_view::GraphView;
 use crate::jobs::JobsView;
-use crate::quit::QuitView;
+use crate::operations::Operations;
+use crate::quit::{QuitView, TabId};
 use crate::recent::RecentView;
 use crate::refs_view::RefsView;
 use crate::repo_model::RepoModel;
+use crate::settings_view::accounts::ShownTokens;
 
 /// How long a drain waits for the next frame before going ahead without one. Several frames
 /// long, so a window that is drawing always drains on its frames.
@@ -28,12 +30,16 @@ const FRAMELESS_DRAIN: Duration = Duration::from_millis(100);
 
 /// The entities that show Snapshots.
 pub struct Views {
+    /// Whose service this is, for the two views that serve every tab: `quit` and `recent`.
+    pub tab: TabId,
+    pub operations: Operations,
     pub refs: Entity<RefsView>,
     pub status: Entity<CommitPanel>,
     pub quit: Entity<QuitView>,
     pub jobs: Entity<JobsView>,
     pub recent: Entity<RecentView>,
     pub repo: Entity<RepoModel>,
+    pub tokens: Entity<ShownTokens>,
     pub graph: Entity<GraphView>,
     pub details: Entity<DetailsPanel>,
     pub diff: Entity<DiffView>,
@@ -108,7 +114,7 @@ impl Bridge {
         if snapshots.is_empty() {
             return;
         }
-        self.apply(snapshots, cx);
+        self.apply(snapshots, window, cx);
         self.armed = true;
         let this = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
@@ -127,15 +133,16 @@ impl Bridge {
         }));
     }
 
-    fn apply(&mut self, snapshots: Vec<Snapshot>, cx: &mut Context<Self>) {
+    fn apply(&mut self, snapshots: Vec<Snapshot>, window: &mut Window, cx: &mut Context<Self>) {
         let _span = tracing::debug_span!("bridge.drain", count = snapshots.len()).entered();
         for snapshot in snapshots {
             match snapshot {
                 Snapshot::Refs(refs) => {
                     if newer(&mut self.refs_shown, refs.generation, "refs", &refs.span) {
+                        let tab = self.views.tab;
                         self.views
                             .recent
-                            .update(cx, |view, cx| view.refs_shown(&refs, cx));
+                            .update(cx, |view, cx| view.refs_shown(tab, &refs, cx));
                         self.views
                             .repo
                             .update(cx, |repo, cx| repo.set_refs(refs.clone(), cx));
@@ -152,10 +159,12 @@ impl Bridge {
                         "staged",
                         &staged.span,
                     ) {
-                        self.views.status.update(cx, |view, cx| {
-                            view.set_staged(staged);
-                            cx.notify();
-                        });
+                        self.views
+                            .repo
+                            .update(cx, |repo, cx| repo.set_staged(staged.clone(), cx));
+                        self.views
+                            .status
+                            .update(cx, |view, cx| view.set_staged(staged, cx));
                     }
                 }
                 Snapshot::Unstaged(unstaged) => {
@@ -165,23 +174,36 @@ impl Bridge {
                         "unstaged",
                         &unstaged.span,
                     ) {
-                        self.views.status.update(cx, |view, cx| {
-                            view.set_unstaged(unstaged);
-                            cx.notify();
-                        });
+                        self.views
+                            .repo
+                            .update(cx, |repo, cx| repo.set_unstaged(unstaged.clone(), cx));
+                        self.views
+                            .status
+                            .update(cx, |view, cx| view.set_unstaged(unstaged, cx));
                     }
                 }
-                // The banner shows the newest Job; a waiting Quit reads them on its own.
+                // The status bar shows the newest Job; a waiting Quit reads them on its own.
                 Snapshot::Job(job) => {
+                    let tab = self.views.tab;
                     self.views
                         .quit
-                        .update(cx, |view, cx| view.record_job(job.clone(), cx));
+                        .update(cx, |view, cx| view.record_job(tab, job.clone(), cx));
+                    self.views
+                        .status
+                        .update(cx, |view, cx| view.record_job(&job, cx));
+                    self.views
+                        .diff
+                        .update(cx, |view, cx| view.record_job(&job, cx));
                     self.views
                         .jobs
-                        .update(cx, |view, cx| view.record_job(job, cx));
+                        .update(cx, |view, cx| view.record_job(job.clone(), cx));
+                    self.views.operations.job_changed(&job, window, cx);
                 }
                 Snapshot::Counts(counts) => {
                     if not_older(&mut self.counts_shown, counts.generation) {
+                        self.views
+                            .repo
+                            .update(cx, |repo, cx| repo.set_counts(counts.clone(), cx));
                         self.views.refs.update(cx, |view, cx| {
                             view.set_counts(counts);
                             cx.notify();
@@ -202,6 +224,9 @@ impl Bridge {
                 }
                 Snapshot::Graph(graph) => {
                     if not_older(&mut self.graph_shown, graph.generation) {
+                        self.views
+                            .repo
+                            .update(cx, |repo, _| repo.set_graph(graph.clone()));
                         self.views
                             .graph
                             .update(cx, |view, cx| view.set_graph(graph, cx));
@@ -227,6 +252,9 @@ impl Bridge {
                         &commit.span,
                     ) {
                         self.views
+                            .status
+                            .update(cx, |view, cx| view.set_commit(&commit, cx));
+                        self.views
                             .details
                             .update(cx, |view, cx| view.set_commit(commit, cx));
                     }
@@ -238,8 +266,12 @@ impl Bridge {
                             .update(cx, |view, cx| view.set_diff(diff, cx));
                     }
                 }
-                // Nothing shows the accounts with a token yet.
-                Snapshot::Tokens(_) => {}
+                Snapshot::Tokens(tokens) => {
+                    self.views.tokens.update(cx, |shown, cx| {
+                        *shown = Some(tokens);
+                        cx.notify();
+                    });
+                }
                 Snapshot::Search(search) => {
                     if not_older(&mut self.search_shown, search.generation) {
                         self.views
@@ -249,7 +281,12 @@ impl Bridge {
                 }
                 // No panel asks for these yet.
                 Snapshot::FileHistory(_) | Snapshot::Blame(_) | Snapshot::Comparison(_) => {}
-                Snapshot::Quit => self.views.quit.update(cx, |view, cx| view.exit(cx)),
+                Snapshot::Quit => {
+                    let tab = self.views.tab;
+                    self.views
+                        .quit
+                        .update(cx, |view, cx| view.service_quit(tab, cx));
+                }
                 Snapshot::Untracked(untracked) => {
                     if newer(
                         &mut self.untracked_shown,
@@ -257,10 +294,12 @@ impl Bridge {
                         "untracked",
                         &untracked.span,
                     ) {
-                        self.views.status.update(cx, |view, cx| {
-                            view.set_untracked(untracked);
-                            cx.notify();
-                        });
+                        self.views
+                            .repo
+                            .update(cx, |repo, cx| repo.set_untracked(untracked.clone(), cx));
+                        self.views
+                            .status
+                            .update(cx, |view, cx| view.set_untracked(untracked, cx));
                     }
                 }
             }

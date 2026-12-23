@@ -16,6 +16,7 @@ use cairn_write::{Git, Invocation, JobClass};
 
 use super::{Harness, Seen, git, is_ended};
 /// A server that only lists one branch, and counts who asks.
+#[allow(unused_imports)] // not every test binary has a server
 pub use server::Server;
 use server::basic;
 

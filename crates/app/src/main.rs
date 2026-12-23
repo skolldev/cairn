@@ -1,7 +1,7 @@
 //! The Cairn GPUI binary.
 //!
-//! `cairn [repo-path]` opens a window on the repository and shows its refs and status. Without
-//! a path, it lists the recent repositories to choose from. `app` speaks to
+//! `cairn [path]` opens a window on the repository the path is in. Without a path, it opens the
+//! repositories of the last session, or lists the recent ones to choose from. `app` speaks to
 //! the Repo service only in Intents, and hears back only through Snapshots drained by the
 //! bridge. `RUST_LOG` filters the `tracing` output (default `info`).
 
@@ -9,7 +9,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod app_data;
+mod banner;
 mod bridge;
+mod clone_dialog;
+mod command_palette;
 mod commit_panel;
 #[cfg(windows)]
 mod console;
@@ -17,43 +21,64 @@ mod details_panel;
 mod diff_view;
 #[cfg(debug_assertions)]
 mod drive;
-mod fetch;
+mod file_list;
 #[cfg(debug_assertions)]
 mod frame_overlay;
 mod graph_view;
+mod icons;
 mod jobs;
 #[cfg(feature = "measure")]
 mod measure;
+mod open_file;
 mod operations;
 mod quit;
+mod reach;
 mod recent;
 mod refs_view;
 mod repo_model;
 mod selection;
+mod session;
 mod settings;
+mod settings_view;
+mod shortcuts;
+mod tabs;
 #[cfg(target_os = "macos")]
 mod terminate;
 #[cfg(test)]
 mod testing;
 mod theme;
+mod toolbar;
+mod welcome;
+mod when;
 mod workspace;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use gpui::{App, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use gpui_component::Root;
+use cairn_repo::Tokens;
+use gpui::{App, AppContext, WindowBounds, WindowOptions, point, px, size};
+use gpui_component::{Root, TitleBar};
 
 use recent::RecentRepos;
-use workspace::Workspace;
+use session::{LEAST_HEIGHT, LEAST_WIDTH, SessionFile};
+use tabs::{Launch, Tabs};
 
-/// Sets up what every window needs, before the first one opens.
-fn init(cx: &mut App) {
+/// Sets up what every window needs, before the first one opens, with the settings in `file`, or
+/// the defaults and nothing saved without one.
+fn init_with(file: Option<PathBuf>, cx: &mut App) {
     gpui_component::init(cx);
-    settings::init(cx);
-    theme::apply(true, cx);
+    settings::init(file, cx);
+    theme::follow_settings(cx);
     actions::bind_keys(cx);
+    diff_view::keys::bind(cx);
+    refs_view::bind_keys(cx);
+}
+
+/// The same for a test, which must not touch the user's own settings.
+#[cfg(test)]
+fn init(cx: &mut App) {
+    init_with(None, cx);
 }
 
 fn init_tracing() {
@@ -83,9 +108,10 @@ fn init_tracing() {
         .init();
 }
 
-/// Ends the app. By now nothing is left to ask about: the Repo service has quit, or the window
+/// Ends the app. By now nothing is left to ask about: every Repo service has quit, or the window
 /// is gone and there is nowhere to ask.
 fn exit(cx: &mut App) {
+    app_data::flush();
     #[cfg(target_os = "macos")]
     terminate::allow_exit();
     cx.quit();
@@ -103,45 +129,59 @@ fn main() -> ExitCode {
     init_tracing();
     #[cfg(feature = "measure")]
     measure::install_frame_source();
-    let path = std::env::args_os().nth(1).map(PathBuf::from);
+    // Absolute, because it may be written down for the next launch, from another folder.
+    let path = std::env::args_os()
+        .nth(1)
+        .map(|path| std::path::absolute(&path).unwrap_or_else(|_| PathBuf::from(path)));
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(icons::Icons)
         .run(move |cx: &mut App| {
             #[cfg(feature = "measure")]
             measure::mark(cairn_budget::probe::Mark::Launched);
-            init(cx);
+            init_with(app_data::dir().map(|dir| dir.join("settings.toml")), cx);
+            if let Some(dir) = app_data::dir() {
+                let index = dir.join("accounts");
+                settings_view::accounts::keep_in(move || Tokens::in_keyring(&index).ok(), cx);
+            }
+            #[cfg(target_os = "macos")]
+            cx.set_menus(actions::menus());
+            let session = SessionFile::load(SessionFile::default_file());
+            let place = session.last.window.and_then(|place| place.restore(cx));
+            let mut titlebar = TitleBar::title_bar_options();
+            titlebar.title = Some("Cairn".into());
+            // Centred in the toolbar, which is higher than a plain title bar.
+            titlebar.traffic_light_position = Some(point(px(12.), px(toolbar::HEIGHT / 2. - 7.)));
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(None, size(px(1280.), px(800.)), cx)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Cairn".into()),
-                    ..Default::default()
-                }),
+                window_bounds: Some(place.unwrap_or_else(|| {
+                    WindowBounds::centered(None, size(px(1280.), px(800.)), cx)
+                })),
+                titlebar: Some(titlebar),
+                window_min_size: Some(size(px(LEAST_WIDTH), px(LEAST_HEIGHT))),
                 focus: !driven(),
-                ..Default::default()
+                ..TitleBar::window_options()
             };
             let opening = cx.open_window(options, move |window, cx| {
                 #[cfg(feature = "measure")]
                 measure::mark(cairn_budget::probe::Mark::Window);
-                let workspace = cx.new(|cx| {
-                    #[allow(unused_mut)]
-                    let mut workspace = Workspace::new(
-                        path,
-                        RecentRepos::load(RecentRepos::default_file()),
-                        Rc::new(exit),
-                        window,
-                        cx,
-                    );
-                    #[cfg(feature = "measure")]
-                    workspace.probe_from_env(window, cx);
-                    workspace
-                });
+                let launch = Launch {
+                    path,
+                    recent: RecentRepos::load(RecentRepos::default_file()),
+                    session,
+                    exit: Rc::new(exit),
+                };
+                let tabs = cx.new(|cx| Tabs::new(launch, window, cx));
+                #[cfg(feature = "measure")]
+                tabs.read(cx)
+                    .active()
+                    .clone()
+                    .update(cx, |workspace, cx| workspace.probe_from_env(window, cx));
                 #[cfg(target_os = "macos")]
-                terminate::route_to_close_flow(workspace.read(cx).quit.clone(), window, cx);
+                terminate::route_to_close_flow(tabs.read(cx).quit.clone(), window, cx);
                 #[cfg(debug_assertions)]
                 if drive::enabled() {
                     drive::start(window.window_handle(), cx);
                 }
-                cx.new(|cx| Root::new(workspace, window, cx))
+                cx.new(|cx| Root::new(tabs, window, cx))
             });
             // Without its window Cairn would run on unseen, so a failure to open it is fatal.
             cx.spawn(async move |_| {

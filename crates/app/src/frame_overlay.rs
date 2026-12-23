@@ -5,9 +5,9 @@
 //! idle window shows the last frame it drew. These are CPU timings: presented-frame Budgets
 //! are measured with PresentMon and Instruments, never with this.
 //!
-//! Set `CAIRN_FRAME_OVERLAY=0` to hide it.
+//! Set `CAIRN_FRAME_OVERLAY=1` to show it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,21 @@ use gpui::{IntoElement, ParentElement, Styled, canvas, div, px, rgb};
 
 /// How long the worst frame stays on the overlay.
 const WORST_WINDOW: Duration = Duration::from_secs(1);
+
+thread_local! {
+    /// What every frame cost while a script measures them.
+    static MEASURED: RefCell<Option<Vec<Duration>>> = const { RefCell::new(None) };
+}
+
+/// Starts measuring what frames cost.
+pub fn start_measuring() {
+    MEASURED.set(Some(Vec::new()));
+}
+
+/// Ends that, and returns what each frame cost.
+pub fn measured() -> Vec<Duration> {
+    MEASURED.take().unwrap_or_default()
+}
 
 #[derive(Default)]
 pub struct FrameClock {
@@ -28,7 +43,7 @@ pub struct FrameClock {
 
 impl FrameClock {
     pub fn enabled() -> bool {
-        std::env::var_os("CAIRN_FRAME_OVERLAY").is_none_or(|v| v != "0")
+        std::env::var_os("CAIRN_FRAME_OVERLAY").is_some_and(|v| v != "0")
     }
 
     /// Call first thing in the root view's render.
@@ -49,6 +64,11 @@ impl FrameClock {
         if let Some(start) = self.render_start.take() {
             let cost = now - start;
             self.cost.set(cost);
+            MEASURED.with_borrow_mut(|costs| {
+                if let Some(costs) = costs {
+                    costs.push(cost);
+                }
+            });
             let (worst, at) = self.worst.get();
             if cost >= worst || at.is_none_or(|at| now - at > WORST_WINDOW) {
                 self.worst.set((cost, Some(now)));
