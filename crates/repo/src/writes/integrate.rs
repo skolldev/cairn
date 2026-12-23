@@ -6,8 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use super::Write;
+use super::paths::{in_the_way, on_disk};
 use super::rebase_plan::{self, Tips};
+use super::{Write, kept};
 use crate::state::Reading;
 use crate::{InProgress, MergeMode, Oid, PullMode, RepoPath, ResetMode, Side, status};
 
@@ -79,12 +80,54 @@ pub(super) fn revert(write: &mut Write, commits: &[Oid]) -> Result<(), String> {
 }
 
 pub(super) fn reset(write: &mut Write, to: &Oid, mode: ResetMode) -> Result<(), String> {
+    if mode == ResetMode::Hard {
+        keep_untracked(write, to)?;
+    }
     let mode = match mode {
         ResetMode::Soft => "--soft",
         ResetMode::Mixed => "--mixed",
         ResetMode::Hard => "--hard",
     };
     write.git(["reset", mode, to.as_str(), "--"]).map(drop)
+}
+
+/// Keeps a copy of the files outside the index that a hard reset to `to` replaces. git writes over
+/// a file it doesn't track, ignored or not, and removes a directory that is in a file's place,
+/// without a word of either.
+fn keep_untracked(write: &mut Write, to: &Oid) -> Result<(), String> {
+    let names = ["-z", "--name-only", "--no-renames", "--diff-filter=D"];
+    let ask = |args: &[&str]| write.list(&[args, &names[..]].concat(), &[]);
+    // What that commit has and the index doesn't, and what the index has and the disk doesn't.
+    let mut written = ask(&["diff-index", "--cached", to.as_str()])?;
+    written.extend(ask(&["diff-files"])?);
+    let mut lose = Vec::new();
+    for path in written {
+        match in_the_way(write.workdir, &path) {
+            Some(way) if way.ends_with(b"/") => {
+                for file in write.list(&["ls-files", "-o", "-z"], &[&way])? {
+                    // git lists a repository inside this one as a directory.
+                    if file.ends_with(b"/") {
+                        return Err(format!(
+                            "Nothing was reset, because git would delete the repository in {}.",
+                            String::from_utf8_lossy(&file)
+                        ));
+                    }
+                    lose.push(file);
+                }
+            }
+            Some(way) => lose.push(way),
+            None => {
+                let at = on_disk(write.workdir, &path);
+                if at.is_some_and(|at| at.symlink_metadata().is_ok_and(|meta| !meta.is_dir())) {
+                    lose.push(path);
+                }
+            }
+        }
+    }
+    lose.sort();
+    lose.dedup();
+    let lose: Vec<&[u8]> = lose.iter().map(Vec::as_slice).collect();
+    kept::keep(write, &lose)
 }
 
 /// What `git pull` does once it has fetched, except that a merge's message names the

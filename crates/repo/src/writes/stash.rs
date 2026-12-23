@@ -34,7 +34,7 @@ pub(super) fn push(
 /// Stashing puts back a tracked file that a directory took the place of, and git removes that
 /// directory to do it, with the untracked files the stash was told to leave out (`BUG: this
 /// nukes untracked files in the way` in git's `builtin/stash.c`).
-fn refuse_to_lose_untracked(write: &Write, paths: &[RepoPath]) -> Result<(), String> {
+pub(crate) fn refuse_to_lose_untracked(write: &Write, paths: &[RepoPath]) -> Result<(), String> {
     let paths: Vec<&[u8]> = paths.iter().map(RepoPath::as_bytes).collect();
     let deleted = write.list(
         &["diff-files", "-z", "--name-only", "--diff-filter=D"],

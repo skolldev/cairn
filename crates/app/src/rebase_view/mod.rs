@@ -552,7 +552,7 @@ impl RebaseView {
         if open.sent.is_some() || self.refusal(open, cx).is_some() {
             return;
         }
-        let stash = open.stash && self.operations.repo().read(cx).has_changes();
+        let stash = open.stash && quick::is_dirty(self.operations.repo().read(cx));
         let along = open.along && !open.follows.moved.is_empty();
         let write = LocalWrite::RebasePlan(open.plan.to_write(stash, along));
         if let Some(open) = &mut self.open {
@@ -752,7 +752,7 @@ impl RebaseView {
         let busy = open.sent.is_some();
         let refusal = self.refusal(open, cx);
         let warnings = self.warnings(open, cx);
-        let dirty = self.operations.repo().read(cx).has_changes();
+        let dirty = quick::is_dirty(self.operations.repo().read(cx));
         let stash = dirty.then(|| {
             div().debug_selector(|| "rebase:stash".to_owned()).child(
                 Checkbox::new("rebase-stash")

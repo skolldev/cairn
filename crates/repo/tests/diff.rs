@@ -191,6 +191,36 @@ fn a_renamed_file_is_compared_with_its_old_name_and_globs_in_names_match_themsel
     assert!(changed.clone().any(|l| l.kind == LineKind::Added));
 }
 
+/// A rename undone in a terminal leaves the old name with changes of its own.
+#[test]
+fn another_files_diff_never_answers_for_the_one_asked_about() {
+    let (_dir, repo) = repo();
+    std::fs::write(repo.join("other.rs"), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "other"]);
+    edit(&repo, "fn f5()", "fn five()");
+    git(&repo, &["add", "."]);
+    let harness = Harness::start();
+    open(&harness, &repo);
+    let mut asked = request(DiffSource::Staged, "other.rs");
+    asked.from = Some(RepoPath::new("code.rs"));
+    // Seen red: taking git's first answer when none has the name showed the lines of `code.rs`.
+    assert_eq!(show(&harness, &asked), None);
+
+    // Nor does a file in a directory that has the name now.
+    std::fs::remove_file(repo.join("other.rs")).unwrap();
+    std::fs::create_dir(repo.join("other.rs")).unwrap();
+    std::fs::write(repo.join("other.rs/inside"), "nothing alike\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "--quiet", "-m", "a directory"]);
+    let last = Oid::from_hex(git(&repo, &["rev-parse", "HEAD"]).trim());
+    let diff = show(&harness, &request(DiffSource::Commit(last), "other.rs")).unwrap();
+    assert_eq!(
+        (diff.old_path.clone(), diff.new_path.clone()),
+        (Some(RepoPath::new("other.rs")), None)
+    );
+}
+
 #[test]
 fn a_merge_is_compared_with_its_first_parent() {
     let (_dir, repo) = repo();

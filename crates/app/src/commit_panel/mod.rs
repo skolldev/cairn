@@ -804,6 +804,13 @@ impl CommitPanel {
             ),
         ];
         let read = self.unstaged.is_some() && self.untracked.is_some();
+        let nothing = if !self.staged_list.read(cx).items().is_empty() {
+            "Everything is staged"
+        } else if !self.conflicts_list.read(cx).items().is_empty() {
+            "Nothing else has changed"
+        } else {
+            "Nothing has changed"
+        };
         let failed = errors.iter().any(Option::is_some);
         v_flex()
             .size_full()
@@ -839,12 +846,7 @@ impl CommitPanel {
                     .min_h_0()
                     .relative()
                     .child(self.unstaged_list.clone())
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .child(quiet("Everything is staged", cx)),
-                    )
+                    .child(div().absolute().top_0().child(quiet(nothing, cx)))
                     .into_any_element()
             })
     }

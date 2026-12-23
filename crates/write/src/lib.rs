@@ -125,11 +125,37 @@ impl std::error::Error for RunError {
     }
 }
 
+/// What git takes from the environment in place of the repository it is told to work in, or of the
+/// paths it is given. git sets most of these for a hook or an alias, so a Cairn started from one
+/// inherits them, and every tab would read and write that one repository whatever it shows.
+const NOT_INHERITED: [&str; 17] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_QUARANTINE_PATH",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_LITERAL_PATHSPECS",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+];
+
 /// A command for `program` with the environment every git spawn gets: C locale, no
-/// terminal prompts, no editor, every `ssh` Prompt refused (ADR 0008), and on Windows no
+/// terminal prompts, no editor, no other repository, every `ssh` Prompt refused (ADR 0008), and on Windows no
 /// console window.
 fn git_command(program: &Path) -> Command {
     let mut cmd = Command::new(program);
+    for name in NOT_INHERITED {
+        cmd.env_remove(name);
+    }
     cmd.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0");
     // An editor is a Prompt too: a Job would wait on `code --wait` for as long as its window
     // is open. `:` is the editor git never runs, taking the text as it stands, and these two

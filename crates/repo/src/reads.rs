@@ -71,6 +71,7 @@ pub(crate) struct Shown {
 impl Reads {
     /// Forgets what the UI asked of the repository that was open.
     pub(crate) fn opened(&self, path: &Path) {
+        self.outbox.opened(path);
         self.counter.opened(path);
         self.grapher.opened(path);
         *self.shown.lock().unwrap() = Shown::default();
@@ -99,6 +100,13 @@ impl Reads {
     /// check `open` under its lock, so none can slip in after the Slots are emptied.
     pub(crate) fn close(&self) {
         *self.open.lock().unwrap() = None;
+        self.drop_jobs();
+        self.counter.close();
+        self.grapher.close();
+    }
+
+    /// Stops every running Read Job, and drops those that wait.
+    pub(crate) fn drop_jobs(&self) {
         for slot in [
             &self.refs_slot,
             &self.staged_slot,
@@ -120,8 +128,8 @@ impl Reads {
         ] {
             slot.drop_jobs();
         }
-        self.counter.close();
-        self.grapher.close();
+        self.counter.drop_jobs();
+        self.grapher.drop_jobs();
     }
 
     /// Refreshes what a finished Job can change, unless an Open has named another
@@ -161,8 +169,19 @@ impl Reads {
         }
     }
 
-    /// Reads everything an Open shows.
-    pub(crate) fn refresh(&self, path: &Path, asked: Asked) {
+    /// Reads everything an Open of `path` shows, unless another has come since.
+    pub(crate) fn first(&self, path: &Path, span: &tracing::Span) {
+        // Held across the submits, as `close` requires.
+        let open = self.open.lock().unwrap();
+        if open.as_deref() != Some(path) {
+            return;
+        }
+        let _entered = span.enter();
+        let asked = Asked {
+            running: Running::Supersede,
+            cause: "open",
+            span,
+        };
         self.refresh_refs(path, asked);
         self.refresh_status(path, asked);
         self.submit_state(path, asked);
@@ -314,8 +333,7 @@ impl Reads {
     }
 
     /// Reads again, in full, each Slot whose last Snapshot was an error (ADR 0009). Counts never
-    /// publish one. A Snapshot of the repository that was open before the last Open still
-    /// counts until that Open's read replaces it, which costs at most one extra read.
+    /// publish one.
     pub(crate) fn recheck(&self) {
         // Held across the submits, as `close` requires.
         let open = self.open.lock().unwrap();

@@ -124,3 +124,49 @@ fn a_resolved_rebase_goes_on_to_its_end(cx: &mut TestAppContext) {
         "rebased onto the other side"
     );
 }
+
+/// Without its lists the window can't tell that there is nothing to lose.
+#[gpui::test]
+fn abort_asks_when_the_changes_could_not_be_read(cx: &mut TestAppContext) {
+    hermetic();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = conflicted(dir.path(), "merge");
+    // The other file can't be compared, and so neither can any.
+    std::fs::write(repo.join("broken.txt"), "one\n").unwrap();
+    git(&repo, &["add", "broken.txt"]);
+    git(&repo, &["config", "filter.broken.clean", "exit 1"]);
+    git(&repo, &["config", "filter.broken.required", "true"]);
+    std::fs::write(
+        repo.join(".git/info/attributes"),
+        "broken.txt filter=broken\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("broken.txt"), "two\n").unwrap();
+    let mut app = open(cx, Some(&repo));
+    app.until("the strip and git's error show", |app| {
+        app.draw();
+        app.shown("in-progress") && app.shown("unread:unstaged")
+    });
+
+    app.click("in-progress:abort");
+    // Seen red: changes that weren't read were taken for none, and the merge was gone.
+    let asked = app.cx.update(gpui_component::WindowExt::has_active_dialog);
+    assert!(asked, "aborted without asking");
+    assert!(!app.asked_for(&LocalWrite::Abort));
+}
+
+#[gpui::test]
+fn a_double_click_skips_one_step_of_a_rebase(cx: &mut TestAppContext) {
+    hermetic();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = conflicted(dir.path(), "rebase");
+    let mut app = open(cx, Some(&repo));
+    app.stopped_with_a_conflict();
+
+    app.double_click("in-progress:skip");
+    app.strip_goes();
+    let skips = app.jobs_seen().into_iter();
+    let skips = skips.filter(|(kind, _)| *kind == JobKind::Write(LocalWrite::Skip));
+    // Seen red: both clicks skipped, and the second one the step after.
+    assert_eq!(skips.count(), 1);
+}

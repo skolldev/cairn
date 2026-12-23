@@ -404,7 +404,10 @@ pub enum ResetMode {
     Soft,
     /// Reset the index too.
     Mixed,
-    /// Reset the index and the worktree, losing uncommitted changes.
+    /// Reset the index and the worktree, losing uncommitted changes. A copy is kept first of the
+    /// untracked files it replaces, which [`JobSnapshot::restore_discarded`] offers back.
+    ///
+    /// [`JobSnapshot::restore_discarded`]: crate::JobSnapshot::restore_discarded
     Hard,
 }
 

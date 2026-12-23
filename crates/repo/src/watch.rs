@@ -27,9 +27,77 @@ pub(crate) struct Watcher {
     _inner: RecommendedWatcher,
 }
 
+/// Watches whichever repository the last Open named, from a thread of its own: an Open comes from
+/// the UI thread, and this reads the index and asks a disk that may be slow to answer or gone.
+#[derive(Clone, Default)]
+pub(crate) struct Watching(Arc<Mutex<Watched>>);
+
+#[derive(Default)]
+struct Watched {
+    /// Counts the Opens, so that one overtaken by the next leaves nothing behind.
+    newest: u64,
+    watcher: Option<Watcher>,
+    /// The newest Open's repository couldn't be watched.
+    failed: bool,
+}
+
+impl Watching {
+    /// Watches the repository at `path` in place of the last one, then runs `read`, which
+    /// starts its first reads, so that no change falls between the two. Neither happens once
+    /// another call has come.
+    pub(crate) fn start(
+        &self,
+        path: &Path,
+        reads: &Arc<Reads>,
+        read: impl FnOnce(&Reads) + Send + 'static,
+    ) {
+        let (turn, last) = self.next();
+        let watched = self.0.clone();
+        let (path, reads) = (path.to_path_buf(), Arc::downgrade(reads));
+        let watch = move || {
+            // Its late events are for a repository that is no longer open, which
+            // `refresh_if_open` ignores.
+            drop(last);
+            let watcher = start(&path, reads.clone());
+            {
+                let mut watched = watched.lock().unwrap();
+                if watched.newest != turn {
+                    return;
+                }
+                watched.failed = watcher.is_none();
+                watched.watcher = watcher;
+            }
+            if let Some(reads) = reads.upgrade() {
+                read(&reads);
+            }
+        };
+        std::thread::Builder::new()
+            .name("cairn-open".into())
+            .spawn(watch)
+            .expect("spawn the thread that opens a repository");
+    }
+
+    /// Stops watching.
+    pub(crate) fn stop(&self) {
+        drop(self.next().1);
+    }
+
+    /// Whether changes go unseen, because the open repository couldn't be watched.
+    pub(crate) fn failed(&self) -> bool {
+        self.0.lock().unwrap().failed
+    }
+
+    fn next(&self) -> (u64, Option<Watcher>) {
+        let mut watched = self.0.lock().unwrap();
+        watched.newest += 1;
+        watched.failed = false;
+        (watched.newest, watched.watcher.take())
+    }
+}
+
 /// Starts watching the repository at `workdir`, refreshing `reads` while that repository
 /// is still the open one. `None`, after logging why, if notify can't watch it.
-pub(crate) fn start(workdir: &Path, reads: Weak<Reads>) -> Option<Watcher> {
+fn start(workdir: &Path, reads: Weak<Reads>) -> Option<Watcher> {
     // notify reports resolved paths (on macOS a temp dir under /var arrives as
     // /private/var), so events are matched against the resolved root.
     let root = match workdir.canonicalize() {

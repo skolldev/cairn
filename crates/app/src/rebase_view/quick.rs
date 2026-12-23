@@ -12,6 +12,7 @@ use gpui::{App, Window};
 
 use super::plan::{Action, Plan};
 use crate::operations::{Answers, Form, Operations, Verdict, count};
+use crate::repo_model::RepoModel;
 
 /// What the user can do to one commit without making a plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,7 +163,7 @@ impl Operations {
         }
         // Only HEAD's own message: git amends the commit, whatever is uncommitted.
         let amends = how == Quick::Reword && row + 1 == plan.len();
-        let stash = !amends && self.repo().read(cx).has_changes();
+        let stash = !amends && is_dirty(self.repo().read(cx));
         // `rebase.updateRefs` is what the user wants of every rebase.
         let along = plan.range().update_refs.unwrap_or(false);
         let head = plan.range().head.clone();
@@ -328,6 +329,12 @@ impl Operations {
             _ => format!("Rebased {branch}."),
         }
     }
+}
+
+/// Whether git would refuse to start without a stash. Until the files were read that counts as a
+/// yes: with nothing to stash, git stashes nothing.
+pub(super) fn is_dirty(repo: &RepoModel) -> bool {
+    repo.uncommitted().is_none_or(|files| !files.is_empty())
 }
 
 pub(super) const STASHED: &str = "Your uncommitted changes are stashed meanwhile. They come back \
