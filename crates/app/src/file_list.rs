@@ -320,8 +320,7 @@ impl FileList {
 
     /// Selects this file alone and scrolls to it, without saying so.
     pub fn select(&mut self, path: &RepoPath, cx: &mut Context<Self>) {
-        let key = Key::File(path.clone());
-        if let Some(row) = self.rows.iter().position(|row| row.is(&key, &self.items)) {
+        if let Some(row) = self.row_of(&Key::File(path.clone())) {
             self.go_to(row, cx);
         }
     }
@@ -431,6 +430,12 @@ impl FileList {
             .items()
             .map(|item| self.items[item].path.clone())
             .collect()
+    }
+
+    /// Where the row that was drawn as `key` is now. A click lands on what the last frame showed,
+    /// and the list can be another one since.
+    fn row_of(&self, key: &Key) -> Option<usize> {
+        self.rows.iter().position(|row| row.is(key, &self.items))
     }
 
     fn select_row(&mut self, row: usize) {
@@ -632,6 +637,7 @@ impl FileList {
                         .child(items.len().to_string()),
                 ),
         };
+        let key = row.key(&self.items);
         let line = line.children(self.button.clone().map(|button| {
             div()
                 .flex_none()
@@ -643,7 +649,7 @@ impl FileList {
                 // Neither the press nor the click is the row's.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    Button::new(("act", ix))
+                    Button::new(SharedString::from(format!("act:{}", self.name(ix))))
                         .debug_selector(|| format!("{}:act:{}", self.id, self.name(ix)))
                         .ghost()
                         .xsmall()
@@ -652,8 +658,10 @@ impl FileList {
                         .tooltip(button.tooltip)
                         .on_click(cx.listener(move |list, _, _, cx| {
                             cx.stop_propagation();
-                            let paths = list.paths_in(ix);
-                            cx.emit(FileListEvent::Act(paths));
+                            if let Some(row) = list.row_of(&key) {
+                                let paths = list.paths_in(row);
+                                cx.emit(FileListEvent::Act(paths));
+                            }
                         })),
                 )
         }));
@@ -668,7 +676,7 @@ impl FileList {
             if self.open.as_ref() == Some(&self.items[*item].path));
         self.interactive(
             div()
-                .id(("file", ix))
+                .id(SharedString::from(format!("file:{}", self.name(ix))))
                 .debug_selector(|| match row {
                     Row::File { item, .. } => {
                         let item = &self.items[*item];
@@ -722,12 +730,21 @@ impl FileList {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let down = cx.listener(move |list, event: &MouseDownEvent, _, cx| {
-            list.mouse_down(ix, event, cx);
+        let key = self.rows[ix].key(&self.items);
+        let down = cx.listener({
+            let key = key.clone();
+            move |list, event: &MouseDownEvent, _, cx| {
+                if let Some(row) = list.row_of(&key) {
+                    list.mouse_down(row, event, cx);
+                }
+            }
         });
-        let element = element
-            .on_any_mouse_down(down)
-            .on_click(cx.listener(move |list, event, _, cx| list.click(ix, event, cx)));
+        let click = cx.listener(move |list, event, _, cx| {
+            if let Some(row) = list.row_of(&key) {
+                list.click(row, event, cx);
+            }
+        });
+        let element = element.on_any_mouse_down(down).on_click(click);
         let Row::File { item, .. } = &self.rows[ix] else {
             return element;
         };

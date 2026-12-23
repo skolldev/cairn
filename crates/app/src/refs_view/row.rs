@@ -154,15 +154,22 @@ impl RefsView {
                     row.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
                 }),
         };
+        // By its id, because the refs can have been read again since this frame was drawn, and
+        // another branch be in this place.
+        let (clicked, pressed) = (row.id(), row.id());
         let element = element
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                view.clicked(ix, event, window, cx);
+                if let Some(ix) = view.row_of(&clicked) {
+                    view.clicked(ix, event, window, cx);
+                }
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    view.open_row_menu(ix, event.position, window, cx);
+                    if let Some(ix) = view.row_of(&pressed) {
+                        view.open_row_menu(ix, event.position, window, cx);
+                    }
                 }),
             );
         div()

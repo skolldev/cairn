@@ -480,6 +480,7 @@ impl DiffView {
         };
         let acts = self.possible_acts(&staging);
         let reason = staging.err();
+        let drawn = self.layouts;
         // Waiting for a moment isn't worth a change of looks.
         let blocked = reason.is_some() && self.applying.is_none();
         row.children(acts.map(|act| {
@@ -508,7 +509,10 @@ impl DiffView {
                     _ => button,
                 })
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    view.act_on(act, target.clone(), window, cx);
+                    // In another diff the same number is another hunk.
+                    if view.layouts == drawn {
+                        view.act_on(act, target.clone(), window, cx);
+                    }
                 }));
             match reason.filter(|_| blocked) {
                 Some(reason) => button.tooltip(reason),
