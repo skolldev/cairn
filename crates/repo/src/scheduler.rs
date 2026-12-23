@@ -445,7 +445,12 @@ impl LaneShared {
 
 impl Drop for JobQueue {
     fn drop(&mut self) {
-        self.shared.closing.store(true, Ordering::Release);
+        {
+            // Under the lock, or a worker that has just looked and isn't waiting yet would miss
+            // the wake, and the join below would never end.
+            let _queue = self.shared.queue.lock().unwrap();
+            self.shared.closing.store(true, Ordering::Release);
+        }
         self.shared.ready.notify_all();
         if let Some(worker) = self.worker.take()
             && !self.abandoned.load(Ordering::Acquire)
