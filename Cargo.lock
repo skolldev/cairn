@@ -763,6 +763,9 @@ name = "cairn-graph"
 version = "0.0.0"
 dependencies = [
  "cairn-core",
+ "cairn-read",
+ "criterion",
+ "tempfile",
 ]
 
 [[package]]
@@ -770,7 +773,9 @@ name = "cairn-read"
 version = "0.0.0"
 dependencies = [
  "cairn-core",
+ "cairn-write",
  "gix",
+ "tempfile",
 ]
 
 [[package]]
