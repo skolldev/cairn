@@ -234,7 +234,10 @@ impl Operations {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let mut message = self.rebased(job, cx);
+        let Intent::Write(LocalWrite::UndoRebase(back)) = &undo else {
+            return;
+        };
+        let mut message = self.rebased(job, back);
         // git says both only where nobody reads it.
         let emptied = job
             .output

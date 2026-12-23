@@ -96,6 +96,23 @@ impl App<'_> {
         self.operate(|operations, window, cx| operations.change_commit(commit, how, window, cx));
     }
 
+    /// Waits for a marker, a Local write behind any that was sent so far, and checks that none of
+    /// them was a rebase.
+    fn never_rebased(&mut self) {
+        let marker = LocalWrite::CreateTag {
+            name: "marker".to_owned(),
+            at: None,
+            message: None,
+        };
+        self.operate(|operations, _, _| operations.write(marker.clone()));
+        self.until("the marker is written", |app| {
+            let marker = (JobKind::Write(marker.clone()), JobState::Done(Ok(())));
+            app.jobs_seen().contains(&marker)
+        });
+        let rebases = |kind: &JobKind| matches!(kind, JobKind::Write(LocalWrite::RebasePlan(_)));
+        assert!(!self.jobs_seen().iter().any(|(kind, _)| rebases(kind)));
+    }
+
     fn selected(&mut self) -> Selected {
         self.workspace.read_with(self.cx, |workspace, cx| {
             workspace.selection.read(cx).selected().clone()
@@ -195,7 +212,6 @@ fn a_plan_is_made_with_the_keyboard_and_becomes_what_it_showed(cx: &mut TestAppC
     // It opens at the commit it starts from, the lowest.
     assert!(app.shown("rebase:start:Start rebase"));
     app.press(START);
-    assert!(app.jobs_seen().is_empty(), "a plan without changes started");
 
     // `two` into `one`, with both messages, `three` away, and `four` above `five`.
     app.press("up s up d up alt-up");
@@ -215,7 +231,7 @@ fn a_plan_is_made_with_the_keyboard_and_becomes_what_it_showed(cx: &mut TestAppC
     app.press("end enter end");
     app.write_text(" pdfsre");
     app.press(START);
-    assert!(app.jobs_seen().is_empty(), "leaving a message started it");
+    app.never_rebased();
     app.makes(&[("new", "four"), ("new", "five"), ("new", "one pdfsre")]);
     assert!(app.shown("rebase:start:Start rebase: rewrites 3 commits, melds 1, drops 1"));
 
@@ -279,7 +295,7 @@ fn changes_to_the_plan_can_be_taken_back_and_cancel_asks_only_when_there_are_any
     assert!(app.shown("rebase:problem:0"));
     assert!(app.shown("rebase:impossible"));
     app.press(START);
-    assert!(app.jobs_seen().is_empty(), "a plan with a problem started");
+    app.never_rebased();
     let undo = if cfg!(target_os = "macos") {
         "cmd-z"
     } else {
@@ -336,7 +352,11 @@ fn a_commit_can_be_dragged_but_not_past_a_merge(cx: &mut TestAppContext) {
         ("same", "three"),
         ("same", "two"),
     ]);
-    // Far below the merge is as far as it can go: right above it, where it came from.
+    // Far below the merge is as far as it can go: right above it, where it came from. Seen red:
+    // the line at the pointer, where nothing would be dropped.
+    app.drag(&six, &row(&f, "HEAD~6"), true, false);
+    let (gap, merge) = (app.bounds("rebase:gap"), app.bounds(&row(&f, "HEAD~2")));
+    assert!(gap.unwrap().bottom() <= merge.unwrap().top());
     app.drag(&six, &row(&f, "HEAD~6"), true, true);
     app.makes(&[
         ("same", "seven"),
@@ -414,7 +434,7 @@ fn a_plan_ends_when_head_moves_and_can_be_made_again(cx: &mut TestAppContext) {
     f.commit("six.txt", "six", "six");
     app.wait_for("rebase:moved");
     app.press(START);
-    assert!(app.jobs_seen().is_empty(), "it started from an old HEAD");
+    app.never_rebased();
     app.click("rebase:again");
     app.until("the new commits are read", |app| {
         app.draw();
@@ -423,7 +443,7 @@ fn a_plan_ends_when_head_moves_and_can_be_made_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn one_commit_is_reworded_squashed_moved_and_dropped_from_its_menu(cx: &mut TestAppContext) {
+fn one_commit_is_reworded_squashed_and_moved_from_its_menu(cx: &mut TestAppContext) {
     let f = fixture();
     let mut app = f.open(cx);
     app.quick(f.id("HEAD~2"), Quick::Reword);
@@ -457,18 +477,23 @@ fn one_commit_is_reworded_squashed_moved_and_dropped_from_its_menu(cx: &mut Test
     app.until_ended();
     let message = git(&f.repo, &["log", "-1", "--format=%B", "HEAD~3"]);
     assert_eq!(message.trim_end(), "two\n\none");
+}
 
-    let before = f.id("HEAD");
+#[gpui::test]
+fn enter_never_drops_a_commit(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = f.open(cx);
     app.quick(f.id("HEAD~2"), Quick::Drop);
     app.until_asked();
+    // Seen red: a `Verdict` that isn't `danger`.
     app.press("enter");
     assert!(!app.shown("dialog:submit"));
-    assert_eq!(f.id("HEAD"), before, "Enter dropped a commit");
+    app.never_rebased();
     app.quick(f.id("HEAD~2"), Quick::Drop);
     app.until_asked();
     app.click("dialog:submit");
-    app.until("threefold is gone", |_| {
-        f.subjects() == ["four", "five", "two", "base"]
+    app.until("three is gone", |_| {
+        f.subjects() == ["five", "four", "two", "one", "base"]
     });
 }
 

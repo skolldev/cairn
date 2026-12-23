@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use cairn_repo::{
     Intent, JobKind, JobSnapshot, LocalWrite, Oid, RebaseAction, RebaseFrom, RebaseRange,
-    RebaseSnapshot,
+    RebaseSnapshot, RebaseUndo,
 };
 use gpui::{App, Window};
 
@@ -295,8 +295,9 @@ impl Operations {
     }
 
     /// What a finished rebase did, in a few words.
-    pub(crate) fn rebased(&self, job: &JobSnapshot, cx: &App) -> String {
-        let branch = self.repo().read(cx).head_name();
+    pub(crate) fn rebased(&self, job: &JobSnapshot, undo: &RebaseUndo) -> String {
+        // Not from the refs, which can still be those of the middle of the rebase.
+        let branch = undo.head.name.short();
         let JobKind::Write(write) = &job.kind else {
             return format!("Rebased {branch}.");
         };
