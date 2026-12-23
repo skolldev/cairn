@@ -54,6 +54,10 @@ _Avoid_: Operation, command
 Taking back what one Job, or the last command in the terminal, did: itself a Local write Job. It fails and changes nothing once the repository has moved on, or where uncommitted work would be lost.
 _Avoid_: Revert (git's own word for a commit that undoes another), Abort
 
+**Recent actions**:
+What moved HEAD lately, from its reflog: commits, switches, resets and the rest, whether a Job or the terminal made them. The user can go back to where HEAD was after any of them.
+_Avoid_: Reflog, history (that is the graph's)
+
 **Working tree row**:
 The first row of the graph, which stands for the files as they are now. It is always there, a child of HEAD, whether or not anything has changed.
 _Avoid_: WIP

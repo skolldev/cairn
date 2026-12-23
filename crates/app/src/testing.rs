@@ -359,6 +359,39 @@ impl App<'_> {
         self.draw();
     }
 
+    /// Waits until `selector` is drawn.
+    pub fn wait_for(&mut self, selector: &str) {
+        self.until(&format!("{selector} is shown"), |app| {
+            app.draw();
+            app.shown(selector)
+        });
+    }
+
+    /// Opens the context menu of what is drawn as `selector`.
+    pub fn right_click(&mut self, selector: &str) {
+        let position = self
+            .bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} isn't drawn"))
+            .center();
+        let (button, modifiers) = (MouseButton::Right, Modifiers::default());
+        self.cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers,
+            button,
+            click_count: 1,
+            first_mouse: false,
+        });
+        self.cx.simulate_event(MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count: 1,
+        });
+        self.cx.run_until_parked();
+        self.draw();
+        self.draw();
+    }
+
     /// Runs `before`, and clicks at each of `points` before the next frame is drawn. Elsewhere a
     /// test window draws whenever something has changed, but on a screen a click can come first,
     /// and what the last frame drew takes it.

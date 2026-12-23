@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use cairn_repo::{
     ChangeKind, ChangesSnapshot, Count, CountsSnapshot, FileChange, Generation, GraphSnapshot,
-    Head, History, InProgress, Oid, RefEntry, RefName, Refs, RefsSnapshot, RepoPath, RepoState,
-    StateSnapshot, UntrackedSnapshot,
+    Head, HeadMove, HeadMovesSnapshot, History, InProgress, Oid, RefEntry, RefName, Refs,
+    RefsSnapshot, Remote, RepoPath, RepoState, StateSnapshot, Submodule, SubmodulesSnapshot,
+    UntrackedSnapshot, Worktree,
 };
 use gpui::Context;
 
@@ -21,6 +22,8 @@ pub struct RepoModel {
     unstaged: Option<Arc<ChangesSnapshot>>,
     untracked: Option<Arc<UntrackedSnapshot>>,
     graph: Option<Arc<GraphSnapshot>>,
+    head_moves: Option<Arc<HeadMovesSnapshot>>,
+    submodules: Option<Arc<SubmodulesSnapshot>>,
     /// Its refs have been read since the Open, so an error now is a failed refresh, not a
     /// failed Open.
     opened: bool,
@@ -67,6 +70,16 @@ impl RepoModel {
         cx.notify();
     }
 
+    pub fn set_head_moves(&mut self, moves: Arc<HeadMovesSnapshot>, cx: &mut Context<Self>) {
+        self.head_moves = Some(moves);
+        cx.notify();
+    }
+
+    pub fn set_submodules(&mut self, submodules: Arc<SubmodulesSnapshot>, cx: &mut Context<Self>) {
+        self.submodules = Some(submodules);
+        cx.notify();
+    }
+
     /// Keeps the graph for [`history`](Self::history). It tells nobody, since it comes in many
     /// pieces and no panel but the graph's own shows it.
     pub fn set_graph(&mut self, graph: Arc<GraphSnapshot>) {
@@ -91,6 +104,34 @@ impl RepoModel {
     /// Which reading of the refs [`refs`](Self::refs) is.
     pub fn refs_generation(&self) -> Option<Generation> {
         self.refs.as_ref().map(|refs| refs.generation)
+    }
+
+    /// What moved HEAD lately, newest first, as far as it was read.
+    pub fn head_moves(&self) -> &[HeadMove] {
+        match self.head_moves.as_deref().map(|moves| &moves.result) {
+            Some(Ok(moves)) => moves,
+            _ => &[],
+        }
+    }
+
+    /// The repositories checked out inside this one, by path, as far as they were read.
+    pub fn submodules(&self) -> &[Submodule] {
+        match self.submodules.as_deref().map(|list| &list.result) {
+            Some(Ok(submodules)) => submodules,
+            _ => &[],
+        }
+    }
+
+    /// Every worktree of the repository, the main one first, or none when this is the only one.
+    pub fn worktrees(&self) -> &[Worktree] {
+        self.state().map_or(&[], |state| &state.worktrees)
+    }
+
+    /// The other worktree that has this local branch, by its short name. git lets no two have
+    /// the same.
+    pub fn elsewhere(&self, branch: &str) -> Option<&Worktree> {
+        let name = RefName::new(format!("refs/heads/{branch}"));
+        self.state()?.checked_out_elsewhere(&name)
     }
 
     pub fn state(&self) -> Option<&RepoState> {
@@ -201,10 +242,13 @@ impl RepoModel {
             .cloned()
     }
 
-    pub fn remote_url(&self, name: &str) -> Option<&str> {
+    pub fn remote(&self, name: &str) -> Option<&Remote> {
         let remotes = &self.state()?.remotes;
-        let remote = remotes.iter().find(|remote| remote.name == name)?;
-        Some(&remote.url)
+        remotes.iter().find(|remote| remote.name == name)
+    }
+
+    pub fn remote_url(&self, name: &str) -> Option<&str> {
+        Some(&self.remote(name)?.url)
     }
 
     /// A remote-tracking branch as its remote and its name there. A remote can have a slash in
@@ -290,6 +334,16 @@ impl RepoModel {
             }
         }
         Some(paths)
+    }
+
+    /// Whether git doesn't track this path: it is listed as such, or in a directory that is.
+    pub fn is_untracked(&self, path: &RepoPath) -> bool {
+        let listed = self.untracked();
+        listed.contains(path)
+            || listed.iter().any(|dir| {
+                let dir = dir.as_bytes();
+                dir.ends_with(b"/") && path.as_bytes().starts_with(dir)
+            })
     }
 
     pub fn untracked(&self) -> &[RepoPath] {

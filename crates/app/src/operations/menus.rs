@@ -50,7 +50,7 @@ impl Item {
         self
     }
 
-    fn danger(mut self) -> Self {
+    pub(super) fn danger(mut self) -> Self {
         self.danger = true;
         self
     }
@@ -92,7 +92,7 @@ impl Item {
     }
 }
 
-fn copy(menu: PopupMenu, label: &str, text: impl Into<String>) -> PopupMenu {
+pub(super) fn copy(menu: PopupMenu, label: &str, text: impl Into<String>) -> PopupMenu {
     let text = text.into();
     item(IconName::Copy, label).run(menu, move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -140,7 +140,7 @@ impl Operations {
             let name = branch.name.short().to_owned();
             menu = item(IconName::GitBranch, format!("Switch to {name}")).run(
                 menu,
-                self.does(move |this, _, _| this.send(Intent::Switch(name.clone()))),
+                self.does(move |this, window, cx| this.switch(&name, window, cx)),
             );
         }
         let detached = repo.branch().is_none().then_some("HEAD is on it");
@@ -337,7 +337,11 @@ impl Operations {
         let repo = self.repo.read(cx);
         let name = entry.name.short().to_owned();
         let current = repo.branch() == Some(&name);
-        let on_it = current.then_some("You are on it");
+        let on_it = if current {
+            Some("You are on it")
+        } else {
+            repo.elsewhere(&name).map(|_| "Another worktree has it")
+        };
         let upstream = entry.upstream.as_ref();
         let there = upstream
             .filter(|up| up.target.is_some())
@@ -381,6 +385,17 @@ impl Operations {
                 .separator()
         };
         let menu = self.made_from(menu, entry);
+        let menu = match repo.elsewhere(&name) {
+            None if current => menu,
+            None => item(IconName::FolderTree, "Check out in a new worktree…").run(menu, {
+                let name = name.clone();
+                self.does(move |this, window, cx| this.add_worktree(Some(&name), window, cx))
+            }),
+            Some(worktree) => item(IconName::FolderTree, "Open its worktree").run(menu, {
+                let path = worktree.path.clone();
+                self.does(move |this, window, cx| this.open_in_tab(&path, window, cx))
+            }),
+        };
         let menu = item(IconName::Pencil, "Rename…")
             .key(refs_view::Rename)
             .run(menu, {
@@ -756,6 +771,15 @@ impl Operations {
                 self.shown_in_graph(menu, "stashes", graph.stashes, |graph| {
                     graph.stashes = !graph.stashes;
                 })
+            }
+            Section::Worktrees => self.worktrees_menu(menu, cx),
+            Section::Submodules => {
+                let menu = item(IconName::RefreshCw, "Update all…").run(
+                    menu,
+                    self.does(|this, window, cx| this.update_submodules(Vec::new(), window, cx)),
+                );
+                item(IconName::Globe, "Take URLs from .gitmodules again")
+                    .run(menu, self.does(|this, _, _| this.sync_submodules()))
             }
         }
     }

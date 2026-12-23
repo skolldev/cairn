@@ -44,6 +44,13 @@ actions!(
         InteractiveRebase,
         StashChanges,
         PopStash,
+        UndoLast,
+        RedoLast,
+        RecentActions,
+        AddWorktree,
+        PruneWorktrees,
+        UpdateSubmodules,
+        SyncSubmodules,
         ContinueOperation,
         SkipStep,
         AbortOperation,
@@ -114,6 +121,13 @@ pub enum Needs {
     Forward,
     /// A merge, rebase, cherry-pick or revert that git stopped in.
     InProgress,
+    /// Something that can be undone.
+    Undo,
+    /// Something undone that can be done again.
+    Redo,
+    /// More than one worktree.
+    Worktrees,
+    Submodules,
 }
 
 /// A command as the user meets it.
@@ -189,6 +203,9 @@ pub const COMMANDS: &[Command] = &[
     command!(View, ToggleGitLog, "Toggle git log", ["secondary-j"], Repository, "jobs output history commands console"),
     command!(View, DismissFailure, "Dismiss error", [], Repository, "failure close"),
 
+    command!(Changes, UndoLast, "Undo", ["secondary-z"], Undo, "last action take back commit switch delete reset discard"),
+    command!(Changes, RedoLast, "Redo", ["secondary-shift-z"], Redo, "again"),
+    command!(Changes, RecentActions, "Recent actions…", ["secondary-shift-y"], Repository, "history reflog undo go back head"),
     command!(Changes, FocusCommitMessage, "Write commit message", ["secondary-shift-m"], Repository, "focus"),
     command!(Changes, Commit, "Commit", ["secondary-enter"], Repository, "save"),
     command!(Changes, StageAll, "Stage all changes", ["secondary-shift-a"], Repository, "add"),
@@ -198,6 +215,8 @@ pub const COMMANDS: &[Command] = &[
 
     command!(Branch, CreateBranch, "Create branch…", ["secondary-b"], Repository, "new switch checkout"),
     command!(Branch, InteractiveRebase, "Interactive rebase…", ["secondary-shift-i"], Repository, "reword squash fixup drop reorder edit history"),
+    command!(Branch, AddWorktree, "Add worktree…", [], Repository, "new folder checkout branch"),
+    command!(Branch, PruneWorktrees, "Forget missing worktrees…", [], Worktrees, "prune clean"),
     command!(Branch, ContinueOperation, "Continue merge or rebase", [], InProgress, "cherry-pick revert"),
     command!(Branch, SkipStep, "Skip this step", [], InProgress, "rebase cherry-pick revert"),
     command!(Branch, AbortOperation, "Abort merge or rebase", [], InProgress, "cherry-pick revert stop undo"),
@@ -205,15 +224,25 @@ pub const COMMANDS: &[Command] = &[
     command!(Remote, Fetch, "Fetch", ["secondary-shift-f"], Repository, "download update sync"),
     command!(Remote, Pull, "Pull", ["secondary-shift-l"], Branch, "download merge rebase sync"),
     command!(Remote, Push, "Push", ["secondary-shift-u"], Branch, "upload publish sync"),
+    command!(Remote, UpdateSubmodules, "Update submodules…", [], Submodules, "init clone checkout"),
+    command!(Remote, SyncSubmodules, "Sync submodule URLs", [], Submodules, "gitmodules remote"),
 ];
 
 /// Binds the default keys, app-wide: the window handles each command wherever focus is.
 pub fn bind_keys(cx: &mut App) {
     let mut bindings = Vec::new();
     for command in COMMANDS {
-        // Escape belongs to whatever is open on top of the window first.
-        let context = (command.keys == ["escape"])
-            .then(|| Rc::new(KeyBindingContextPredicate::parse("Cairn").expect("a valid context")));
+        let context = match command.keys {
+            // Escape belongs to whatever is open on top of the window first.
+            ["escape"] => Some("Cairn"),
+            // A text field has an undo of its own. When there is nothing left in it to undo, the
+            // key does nothing, rather than undo a commit.
+            _ if matches!(command.needs, Needs::Undo | Needs::Redo) => Some("Cairn && !Input"),
+            _ => None,
+        }
+        .map(|context| {
+            Rc::new(KeyBindingContextPredicate::parse(context).expect("a valid context"))
+        });
         for keys in command.keys {
             bindings.push(
                 KeyBinding::load(keys, command.action(), context.clone(), false, None, cx)

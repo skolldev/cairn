@@ -7,32 +7,40 @@ mod dialogs;
 mod files;
 mod follow_up;
 mod history;
-mod identity;
 mod menus;
 mod names;
 mod refs;
 mod remotes;
 mod stashes;
+mod submodules;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod undo;
 mod web;
+mod worktrees;
+#[cfg(test)]
+mod worktrees_tests;
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use cairn_repo::{Head, Intent, LocalWrite, PushRequest, RepoService, Seen};
-use gpui::{App, Entity, SharedString, Window};
+use gpui::{App, Entity, SharedString, WeakEntity, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
 
 use crate::rebase_view::Asked;
 use crate::repo_model::RepoModel;
 use crate::selection::Selection;
+use crate::tabs::Tabs;
 use follow_up::FollowUps;
 
 pub use dialogs::{Answers, Form, Verdict};
+pub use submodules::standing;
+pub use worktrees::checked_out;
 
 /// Cheap to clone: each panel holds its own.
 #[derive(Clone)]
@@ -40,6 +48,8 @@ pub struct Operations {
     service: Arc<RepoService>,
     repo: Entity<RepoModel>,
     selection: Entity<Selection>,
+    /// Where another repository opens, such as a worktree of this one.
+    tabs: WeakEntity<Tabs>,
     follow_ups: Rc<RefCell<FollowUps>>,
     rebase_asked: Rc<RefCell<Option<Asked>>>,
     planning: Rc<Cell<bool>>,
@@ -50,11 +60,13 @@ impl Operations {
         service: Arc<RepoService>,
         repo: Entity<RepoModel>,
         selection: Entity<Selection>,
+        tabs: WeakEntity<Tabs>,
     ) -> Self {
         Self {
             service,
             repo,
             selection,
+            tabs,
             follow_ups: Rc::default(),
             rebase_asked: Rc::default(),
             planning: Rc::default(),
@@ -85,6 +97,16 @@ impl Operations {
 
     pub fn write(&self, write: LocalWrite) {
         self.send(Intent::Write(write));
+    }
+
+    /// Opens the repository in this folder in the tab that has it, or in a new one.
+    pub fn open_in_tab(&self, path: &Path, window: &mut Window, cx: &mut App) {
+        let path = path.to_owned();
+        let tabs = self.tabs.clone();
+        // Deferred, because the tabs look at the workspace this is called from.
+        window.defer(cx, move |window, cx| {
+            let _ = tabs.update(cx, |tabs, cx| tabs.open(path, window, cx));
+        });
     }
 
     /// The write, unless what the user decided it on has moved since.

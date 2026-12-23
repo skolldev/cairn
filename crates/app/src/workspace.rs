@@ -16,7 +16,7 @@ use gpui::{
     NavigationDirection, ParentElement, Render, Styled, Subscription, WeakEntity, Window, div,
     prelude::*, px,
 };
-use gpui_component::{h_resizable, resizable_panel, v_resizable};
+use gpui_component::{WindowExt as _, h_resizable, resizable_panel, v_resizable};
 
 use crate::actions::{self, Needs};
 use crate::banner;
@@ -31,7 +31,9 @@ use crate::file_history::HistoryView;
 use crate::graph_view::GraphView;
 use crate::jobs::failure::FailurePanel;
 use crate::jobs::log::LogPanel;
+use crate::jobs::undo::TakeBack;
 use crate::jobs::{AskForToken, DeleteAnyway, JobEnded, JobsView, SendIntent, StopJob};
+use crate::lfs_notice;
 use crate::operations::Operations;
 use crate::quit::{self, QuitView, TabId};
 use crate::rebase_view::{AmendHead, RebaseView, Toggled};
@@ -44,6 +46,9 @@ use crate::settings_view::accounts::{self, ShownTokens};
 use crate::tabs::Tabs;
 use crate::theme::ActivePalette;
 use crate::welcome;
+
+/// How many of HEAD's moves Recent actions lists.
+const HEAD_MOVES: usize = 200;
 
 fn minutes(count: u32) -> Duration {
     Duration::from_secs(u64::from(count) * 60)
@@ -106,6 +111,8 @@ pub struct Workspace {
     graph_shown: GraphOptions,
     /// The tab is the one on screen.
     active: bool,
+    /// What the first look at the repository doesn't need has been asked for.
+    asked_for_the_rest: bool,
     /// How often the service was last asked to fetch by itself, in minutes.
     fetched_every: Option<u32>,
     /// Holds focus when nothing inside the window does, so that the window's shortcuts
@@ -139,7 +146,12 @@ impl Workspace {
         quit.update(cx, |quit, _| quit.add(host.tab, service.clone()));
         let repo = cx.new(|_| RepoModel::default());
         let selection = cx.new(|_| Selection::new(service.clone()));
-        let operations = Operations::new(service.clone(), repo.clone(), selection.clone());
+        let operations = Operations::new(
+            service.clone(),
+            repo.clone(),
+            selection.clone(),
+            host.tabs.clone(),
+        );
         let refs = cx.new(|cx| RefsView::new(operations.clone(), selection.clone(), window, cx));
         let graph = cx.new(|cx| GraphView::new(operations.clone(), selection.clone(), window, cx));
         let commit_panel =
@@ -172,14 +184,20 @@ impl Workspace {
         let failure = cx.new(|cx| FailurePanel::new(jobs.clone(), cx));
         let log = cx.new(|cx| LogPanel::new(jobs.clone(), cx));
         let subscriptions = vec![
-            cx.subscribe(&refs, |workspace, _, SwitchTo(branch), _| {
-                workspace.service.send(Intent::Switch(branch.clone()));
-            }),
-            cx.subscribe(&refs, |workspace, _, SwitchToRemote(remote), _| {
-                workspace
-                    .service
-                    .send(Intent::SwitchToRemote(remote.clone()));
-            }),
+            cx.subscribe_in(
+                &refs,
+                window,
+                |workspace, _, SwitchTo(branch), window, cx| {
+                    workspace.operations.switch(branch, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &refs,
+                window,
+                |workspace, _, SwitchToRemote(remote), window, cx| {
+                    workspace.operations.switch_to_remote(remote, window, cx);
+                },
+            ),
             cx.subscribe(&refs, |workspace, _, ShowCounts(branches), cx| {
                 workspace.visible = branches.clone();
                 workspace.show_counts(cx);
@@ -215,7 +233,9 @@ impl Workspace {
             cx.observe(&jobs, |_, _, cx| cx.notify()),
             cx.observe(&quit, |_, _, cx| cx.notify()),
             cx.observe(&recent, |_, _, cx| cx.notify()),
-            cx.observe(&repo, |workspace, _, cx| {
+            cx.observe_in(&repo, window, |workspace, _, window, cx| {
+                workspace.ask_for_the_rest(cx);
+                workspace.tell_of_lfs(window, cx);
                 workspace.show_counts(cx);
                 workspace.look_at_failure(cx);
                 cx.notify();
@@ -329,6 +349,7 @@ impl Workspace {
             counted: Vec::new(),
             graph_shown,
             active: true,
+            asked_for_the_rest: false,
             fetched_every,
             focus: cx.focus_handle(),
             _bridge: bridge,
@@ -347,6 +368,7 @@ impl Workspace {
         self.open_failure = None;
         self.visible.clear();
         self.counted.clear();
+        self.asked_for_the_rest = false;
         self.graph_shown.only.clear();
         if self.active {
             Settings::update(cx, |settings| settings.graph.only.clear());
@@ -391,6 +413,11 @@ impl Workspace {
             Settings::update(cx, |settings| settings.graph.only = only);
             self.service.send(Intent::Recheck);
         }
+    }
+
+    /// What has the focus when nothing in the tab does.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
     }
 
     /// Takes the focus, unless something in the tab has it, and passes it on to the graph.
@@ -610,6 +637,26 @@ impl Workspace {
                 .in_progress()
                 .is_none()
                 .then_some("Nothing is in progress"),
+            Needs::Undo => self
+                .jobs
+                .read(cx)
+                .next_undo(cx)
+                .is_none()
+                .then_some("There is nothing to undo"),
+            Needs::Redo => self
+                .jobs
+                .read(cx)
+                .next_redo(cx)
+                .is_none()
+                .then_some("There is nothing to do again"),
+            Needs::Worktrees => repo
+                .worktrees()
+                .is_empty()
+                .then_some("There is only this worktree"),
+            Needs::Submodules => repo
+                .submodules()
+                .is_empty()
+                .then_some("There are no submodules"),
         }
     }
 
@@ -647,6 +694,52 @@ impl Workspace {
     pub fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.allows(Needs::Repository, cx) {
             self.operations.stash(window, cx);
+        }
+    }
+
+    /// Reads what no panel needs for its first picture: what HEAD did lately, for Undo, and the
+    /// submodules. Both take git processes, so they come after everything that is waited for.
+    fn ask_for_the_rest(&mut self, cx: &mut Context<Self>) {
+        let repo = self.repo.read(cx);
+        let shown = repo.refs().is_some() && repo.state().is_some() && repo.changes().is_some();
+        if shown && !self.asked_for_the_rest {
+            self.asked_for_the_rest = true;
+            self.service.send(Intent::ShowHeadMoves(HEAD_MOVES));
+            self.service.send(Intent::ShowSubmodules(true));
+        }
+    }
+
+    /// Says once, for each repository, that its large files need a program that isn't there.
+    fn tell_of_lfs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let repo = self.repo.read(cx);
+        let lfs = repo.state().and_then(|state| state.lfs);
+        if let (Some(lfs), Some(workdir)) = (lfs, repo.workdir()) {
+            lfs_notice::tell(lfs, workdir.to_owned(), window, cx);
+        }
+    }
+
+    /// Asks, and takes back what was done last.
+    pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.jobs.read(cx).next_undo(cx);
+        self.take_back(next, window, cx);
+    }
+
+    pub fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.jobs.read(cx).next_redo(cx);
+        self.take_back(next, window, cx);
+    }
+
+    fn take_back(&mut self, next: Option<TakeBack>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = next
+            && !window.has_active_dialog(cx)
+        {
+            self.operations.take_back(next, window, cx);
+        }
+    }
+
+    pub fn add_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.allows(Needs::Repository, cx) {
+            self.operations.add_worktree(None, window, cx);
         }
     }
 
@@ -924,6 +1017,34 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &actions::PopStash, window, cx| this.pop_stash(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &actions::UndoLast, window, cx| {
+                this.undo(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::RedoLast, window, cx| {
+                this.redo(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::AddWorktree, window, cx| {
+                this.add_worktree(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::PruneWorktrees, window, cx| {
+                    if this.allows(Needs::Worktrees, cx) {
+                        this.operations.prune_worktrees(window, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::UpdateSubmodules, window, cx| {
+                    if this.allows(Needs::Submodules, cx) {
+                        this.operations.update_submodules(Vec::new(), window, cx);
+                    }
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::SyncSubmodules, _, cx| {
+                if this.allows(Needs::Submodules, cx) {
+                    this.operations.sync_submodules();
+                }
+            }))
             .on_action(cx.listener(|this, _: &actions::ContinueOperation, _, cx| {
                 banner::go_on(this, cx);
             }))

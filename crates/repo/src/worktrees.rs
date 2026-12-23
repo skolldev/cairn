@@ -27,6 +27,8 @@ pub(crate) fn read(workdir: &Path, common_dir: &Path, ask: Ask) -> Result<Vec<Wo
         let text = || String::from_utf8_lossy(value).into_owned();
         if key == b"worktree" {
             let path = PathBuf::from(os(value.to_vec()).ok_or("a worktree's path isn't UTF-8")?);
+            // git writes slashes on Windows, where everything else has backslashes.
+            let path: PathBuf = path.components().collect();
             worktrees.push(Worktree {
                 is_main: worktrees.is_empty(),
                 is_current: here.is_some() && path.canonicalize().ok() == here,

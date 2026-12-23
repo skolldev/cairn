@@ -63,6 +63,9 @@ pub struct Bridge {
     staged_shown: Option<Generation>,
     unstaged_shown: Option<Generation>,
     untracked_shown: Option<Generation>,
+    untracked_in_shown: Option<Generation>,
+    head_moves_shown: Option<Generation>,
+    submodules_shown: Option<Generation>,
     /// The counts Slot publishes a generation more than once, so an equal one is newer too.
     counts_shown: Option<Generation>,
     state_shown: Option<Generation>,
@@ -108,6 +111,9 @@ impl Bridge {
             staged_shown: None,
             unstaged_shown: None,
             untracked_shown: None,
+            untracked_in_shown: None,
+            head_moves_shown: None,
+            submodules_shown: None,
             counts_shown: None,
             state_shown: None,
             commits_shown: None,
@@ -308,6 +314,42 @@ impl Bridge {
                         cx.notify();
                     });
                 }
+                Snapshot::HeadMoves(moves) => {
+                    if newer(
+                        &mut self.head_moves_shown,
+                        moves.generation,
+                        "head_moves",
+                        &moves.span,
+                    ) {
+                        self.views
+                            .repo
+                            .update(cx, |repo, cx| repo.set_head_moves(moves, cx));
+                    }
+                }
+                Snapshot::Submodules(list) => {
+                    if newer(
+                        &mut self.submodules_shown,
+                        list.generation,
+                        "submodules",
+                        &list.span,
+                    ) {
+                        self.views
+                            .repo
+                            .update(cx, |repo, cx| repo.set_submodules(list, cx));
+                    }
+                }
+                Snapshot::UntrackedIn(list) => {
+                    if newer(
+                        &mut self.untracked_in_shown,
+                        list.generation,
+                        "untracked_in",
+                        &list.span,
+                    ) {
+                        self.views
+                            .status
+                            .update(cx, |view, cx| view.set_untracked_in(list, cx));
+                    }
+                }
                 Snapshot::Conflict(conflict) => {
                     if not_older(&mut self.conflict_shown, conflict.generation) {
                         self.views
@@ -315,7 +357,6 @@ impl Bridge {
                             .update(cx, |view, cx| view.set_conflict(conflict, window, cx));
                     }
                 }
-                Snapshot::UntrackedIn(_) | Snapshot::HeadMoves(_) | Snapshot::Submodules(_) => {}
                 Snapshot::Search(search) => {
                     if not_older(&mut self.search_shown, search.generation) {
                         self.views

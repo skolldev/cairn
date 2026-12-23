@@ -89,6 +89,9 @@ These are all of them. The app lists them too, under Settings, and the command p
 | Blame | `Ctrl+Alt+B` | `Cmd+Option+B` |
 | Toggle git log | `Ctrl+J` | `Cmd+J` |
 | **Changes** | | |
+| Undo | `Ctrl+Z` | `Cmd+Z` |
+| Redo | `Ctrl+Shift+Z` | `Cmd+Shift+Z` |
+| Recent actions… | `Ctrl+Shift+Y` | `Cmd+Shift+Y` |
 | Write commit message | `Ctrl+Shift+M` | `Cmd+Shift+M` |
 | Commit | `Ctrl+Enter` | `Cmd+Enter` |
 | Stage all changes | `Ctrl+Shift+A` | `Cmd+Shift+A` |

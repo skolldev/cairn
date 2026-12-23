@@ -139,13 +139,6 @@ impl App<'_> {
         self.jobs_seen().pop().unwrap()
     }
 
-    fn wait_for(&mut self, selector: &str) {
-        self.until(&format!("{selector} is shown"), |app| {
-            app.draw();
-            app.shown(selector)
-        });
-    }
-
     /// Whether the outcome shows these commits, from the newest on.
     fn makes(&mut self, commits: &[(&str, &str)]) {
         assert!(

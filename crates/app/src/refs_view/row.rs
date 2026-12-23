@@ -2,13 +2,13 @@
 
 use cairn_repo::{Count, RefName};
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementId, FontWeight, IntoElement, MouseButton,
+    AnyElement, AnyView, App, ClickEvent, Context, ElementId, FontWeight, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Styled, Window, div,
     prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 
 use super::rows::{Row, Section};
 use super::{ROW_HEIGHT, RefsView};
@@ -138,6 +138,8 @@ impl RefsView {
                 }
             }
             Row::Ref { .. } => self.ref_row(element, row, cx),
+            Row::Worktree(worktree) => self.worktree_row(element, worktree, cx),
+            Row::Submodule(submodule) => self.submodule_row(element, submodule, cx),
             Row::Stash { index, message, .. } => element
                 .child(icon(IconName::Archive, palette.muted))
                 .child(label_of(message.clone()))
@@ -231,18 +233,25 @@ impl RefsView {
             Section::Remotes => !graph.remotes,
             Section::Tags => !graph.tags,
             Section::Stashes => !graph.stashes,
+            Section::Worktrees | Section::Submodules => false,
         };
         let add = match section {
             Section::Local => "Create branch",
             Section::Remotes => "Add remote",
             Section::Tags => "Create tag",
             Section::Stashes => "Stash changes",
+            Section::Worktrees => "Add worktree",
+            Section::Submodules => "Update submodules",
+        };
+        let sign = match section {
+            Section::Submodules => IconName::RefreshCw,
+            _ => IconName::Plus,
         };
         let title = section.title();
         let operations = self.operations.clone();
         let button = Button::new(SharedString::from(format!("add:{title}")))
             .debug_selector(move || format!("sidebar:add:{title}"))
-            .icon(Icon::new(IconName::Plus).text_color(palette.muted))
+            .icon(Icon::new(sign).text_color(palette.muted))
             .xsmall()
             .ghost()
             .tab_stop(false)
@@ -254,6 +263,8 @@ impl RefsView {
                     Section::Remotes => operations.add_remote(window, cx),
                     Section::Tags => operations.create_tag(None, window, cx),
                     Section::Stashes => operations.stash(window, cx),
+                    Section::Worktrees => operations.add_worktree(None, window, cx),
+                    Section::Submodules => operations.update_submodules(Vec::new(), window, cx),
                 }
             });
         element
@@ -360,28 +371,29 @@ impl RefsView {
         } else {
             element.child(icon(kind, palette.muted))
         };
+        // git refuses to switch to it here, so it says so before the user tries.
+        let elsewhere = (self.worktrees.iter())
+            .find(|worktree| !worktree.is_current && worktree.branch.as_ref() == Some(name));
+        let mark = elsewhere.map(|_| {
+            let selector = format!("sidebar:elsewhere:{name}");
+            div()
+                .debug_selector(|| selector)
+                .flex_none()
+                .child(icon(IconName::FolderTree, palette.muted))
+        });
         let lines = [
             Some(name.short().to_owned()),
+            elsewhere.map(|worktree| format!("Checked out in {}", worktree.path.display())),
             tracking,
             Some(format!("At {}", commit.short(10))),
         ];
         let element = element
             .child(label_of(label.clone()))
+            .children(mark)
             .children(badge)
             // Over an open menu it would cover the menu's items.
             .when(self.menu.is_none(), |row| {
-                row.tooltip(move |window, cx| {
-                    let lines: Vec<String> = lines.iter().flatten().cloned().collect();
-                    Tooltip::element(move |_, cx| {
-                        let muted = cx.palette().muted;
-                        v_flex().children(lines.iter().enumerate().map(|(ix, line)| {
-                            div()
-                                .when(ix > 0, |line| line.text_color(muted))
-                                .child(line.clone())
-                        }))
-                    })
-                    .build(window, cx)
-                })
+                row.tooltip(described(lines.iter().flatten().cloned().collect()))
             });
         if name.is_local_branch() || name.is_remote_branch() {
             self.draggable(element, name, cx)
@@ -426,13 +438,33 @@ impl RefsView {
     }
 }
 
-fn icon(name: IconName, color: gpui::Hsla) -> impl IntoElement {
+pub(super) fn icon(name: IconName, color: gpui::Hsla) -> impl IntoElement {
     Icon::new(name).size(px(14.)).flex_none().text_color(color)
+}
+
+/// A tooltip of a name, and under it what else there is to say.
+pub(super) fn described(lines: Vec<String>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |window, cx| {
+        // A double-click can have opened a dialog by now, which this would cover.
+        if window.has_active_dialog(cx) {
+            return cx.new(|_| gpui::Empty).into();
+        }
+        let lines = lines.clone();
+        Tooltip::element(move |_, cx| {
+            let muted = cx.palette().muted;
+            v_flex().children(lines.iter().enumerate().map(|(ix, line)| {
+                div()
+                    .when(ix > 0, |line| line.text_color(muted))
+                    .child(line.clone())
+            }))
+        })
+        .build(window, cx)
+    }
 }
 
 /// A name that gives way when the row is too narrow, in its middle: branches often differ
 /// only at the end.
-fn label_of(text: impl Into<SharedString>) -> impl IntoElement {
+pub(super) fn label_of(text: impl Into<SharedString>) -> impl IntoElement {
     div()
         .flex_1()
         .min_w_0()

@@ -713,32 +713,3 @@ fn a_resolved_merge_commits_with_gits_message(cx: &mut TestAppContext) {
         2
     );
 }
-
-#[gpui::test]
-fn without_an_identity_the_box_asks_for_one_and_then_commits(cx: &mut TestAppContext) {
-    let f = changed(&["a.txt"]);
-    git(&f.repo, &["add", "a.txt"]);
-    git(&f.repo, &["config", "--unset", "user.name"]);
-    git(&f.repo, &["config", "--unset", "user.email"]);
-    git(&f.repo, &["config", "user.useConfigOnly", "true"]);
-    let mut app = opened(cx, &f.repo);
-    app.until_shown("count:Staged:1");
-    app.type_message("Say two");
-    app.keys(COMMIT);
-    app.until_shown("commit:set-identity");
-
-    app.click("commit:set-identity");
-    app.draw();
-    app.cx.simulate_input("Ada Lovelace");
-    app.keys("tab");
-    app.cx.simulate_input("ada@example.com");
-    // Only in this repository: the other tests share the home folder.
-    app.click("dialog:toggle:everywhere");
-    app.click("dialog:submit");
-    app.until_gone("commit:failure");
-    app.click("commit:message");
-    app.keys(COMMIT);
-    app.until("the commit is made", |_| head_message(&f.repo) == "Say two");
-    let author = git(&f.repo, &["log", "-1", "--format=%an <%ae>"]);
-    assert_eq!(author.trim(), "Ada Lovelace <ada@example.com>");
-}

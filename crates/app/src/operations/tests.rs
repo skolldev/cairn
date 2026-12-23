@@ -220,11 +220,11 @@ fn enter_never_deletes_a_branch_with_commits_of_its_own(cx: &mut TestAppContext)
     app.click("dialog:submit");
     app.until("it is gone and offered back", |app| {
         app.draw();
-        app.shown("offer:Restore branch")
+        app.shown("undo:undo")
     });
     assert!(!has(&f.repo, "refs/heads/spike"));
 
-    app.click("offer:Restore branch");
+    app.click("undo:undo");
     app.until("it is back", |app| {
         app.draw();
         app.shown("sidebar:refs/heads/spike")
@@ -317,9 +317,9 @@ fn several_branches_are_selected_and_deleted_together(cx: &mut TestAppContext) {
 
     app.until("all of them are offered back", |app| {
         app.draw();
-        app.shown("offer:Restore branches")
+        app.shown("undo:undo")
     });
-    app.click("offer:Restore branches");
+    app.click("undo:undo");
     app.until("they are back", |app| {
         app.draw();
         ["a", "b", "c"]

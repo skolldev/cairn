@@ -1,6 +1,6 @@
 //! Branches and tags: making, naming and deleting them.
 
-use cairn_repo::{Intent, JobKind, LocalWrite, Oid, PushRequest, RefEntry, RefName, Seen};
+use cairn_repo::{JobKind, LocalWrite, Oid, PushRequest, RefEntry, RefName, Seen};
 use gpui::{App, Window};
 
 use super::dialogs::{Answers, Form, Verdict};
@@ -281,7 +281,6 @@ impl Operations {
         let this = self.clone();
         form.check(check)
             .open(&self.repo, window, cx, move |answers, _, _| {
-                this.forget_deleted();
                 for branch in &doomed {
                     let force = branch.only_here.is_some_and(|n| n > 0);
                     this.delete_now(&branch.name, &branch.target, force);
@@ -297,20 +296,17 @@ impl Operations {
             });
     }
 
-    /// Sends the deletion, and offers the branch back once it is gone.
+    /// Sends the deletion, which the window then offers back.
     fn delete_now(&self, name: &str, target: &Oid, force: bool) {
-        let write = LocalWrite::DeleteBranch {
-            name: name.to_owned(),
-            force,
-        };
-        let (name, target) = (name.to_owned(), target.clone());
-        // What was said to be lost, and what is offered back, is what the branch had then.
+        // What was said to be lost is what the branch had then.
         let full = RefName::new(format!("refs/heads/{name}"));
-        let seen = vec![Seen::Ref(full, target.clone())];
-        self.after(JobKind::Write(write.clone()), move |this, window, cx| {
-            this.offer_undelete(&name, target, window, cx);
-        });
-        self.write_if_still(seen, write);
+        self.write_if_still(
+            vec![Seen::Ref(full, target.clone())],
+            LocalWrite::DeleteBranch {
+                name: name.to_owned(),
+                force,
+            },
+        );
     }
 
     /// git wouldn't delete it: it has commits nothing it was compared with has.
@@ -345,7 +341,6 @@ impl Operations {
             window,
             cx,
             move |_, _, _| {
-                this.forget_deleted();
                 this.delete_now(&name, &target, true);
             },
         );
@@ -469,9 +464,9 @@ impl Operations {
     /// tag's commit, detached, after saying what that means.
     pub fn check_out(&self, name: &RefName, window: &mut Window, cx: &mut App) {
         if name.is_local_branch() {
-            self.send(Intent::Switch(name.short().to_owned()));
+            self.switch(name.short(), window, cx);
         } else if name.is_remote_branch() {
-            self.send(Intent::SwitchToRemote(name.clone()));
+            self.switch_to_remote(name, window, cx);
         } else if let Some(entry) = self.repo.read(cx).find(name) {
             let commit = entry.peeled.as_ref().unwrap_or(&entry.target).clone();
             self.check_out_commit(commit, window, cx);

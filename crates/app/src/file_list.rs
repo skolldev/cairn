@@ -7,7 +7,7 @@
 
 mod rows;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -28,7 +28,7 @@ use gpui_component::{Icon, IconName, Selectable, Sizable, h_flex};
 use crate::actions;
 use crate::settings::Settings;
 use crate::theme::{ActivePalette, Palette};
-use rows::{Key, Row};
+use rows::{Directories, Key, Row};
 
 pub const ROW_HEIGHT: Pixels = px(24.);
 const INDENT: f32 = 14.;
@@ -124,9 +124,11 @@ pub enum FileListEvent {
     Act(Vec<RepoPath>),
     /// Dropped these files here from another list.
     Dropped(Vec<RepoPath>),
+    /// Opened this untracked directory to see its files, or closed it.
+    Expand { directory: RepoPath, open: bool },
 }
 
-type Menu = Rc<dyn Fn(PopupMenu, &[FileItem], &mut Window, &mut App) -> PopupMenu>;
+type Menu = Rc<dyn Fn(PopupMenu, &[FileItem], &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
 type Below = Rc<dyn Fn(&FileItem, Pixels, &mut Window, &mut App) -> AnyElement>;
 
 /// What a dragged row carries to the list it is dropped on.
@@ -154,6 +156,9 @@ pub struct FileList {
     as_tree: bool,
     /// The folders the user closed.
     closed: HashSet<RepoPath>,
+    /// Untracked directories open and close, and those that are open.
+    expands: bool,
+    directories: Directories,
     selected: HashSet<RepoPath>,
     /// The row the keyboard moves from, and the one a Shift-selection starts at.
     cursor: Option<usize>,
@@ -187,6 +192,8 @@ impl FileList {
             rows: Vec::new(),
             as_tree: false,
             closed: HashSet::new(),
+            expands: false,
+            directories: HashMap::new(),
             selected: HashSet::new(),
             cursor: None,
             anchor: None,
@@ -206,7 +213,8 @@ impl FileList {
     /// Builds the context menu for the files selected.
     pub fn menu(
         mut self,
-        build: impl Fn(PopupMenu, &[FileItem], &mut Window, &mut App) -> PopupMenu + 'static,
+        build: impl Fn(PopupMenu, &[FileItem], &mut Window, &mut Context<PopupMenu>) -> PopupMenu
+        + 'static,
     ) -> Self {
         self.menu = Some(Rc::new(build));
         self
@@ -226,6 +234,39 @@ impl FileList {
     pub fn takes_drops(mut self) -> Self {
         self.takes_drops = true;
         self
+    }
+
+    /// Lets untracked directories be opened: [`FileListEvent::Expand`]. Its panel then adds their
+    /// files to the items.
+    pub fn expands(mut self) -> Self {
+        self.expands = true;
+        self
+    }
+
+    /// The untracked directories among the items that are open, each with a line to say under its
+    /// files.
+    pub fn set_directories(
+        &mut self,
+        directories: HashMap<RepoPath, Option<SharedString>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.directories != directories {
+            let kept = self.kept();
+            self.directories = directories;
+            self.rebuild(kept);
+            cx.notify();
+        }
+    }
+
+    /// How many files there are to see: an open directory counts as those listed in it.
+    pub fn count(&self) -> usize {
+        let items = &self.items;
+        let listed = |(at, item): &(usize, &FileItem)| {
+            let next = items.get(at + 1);
+            item.is_directory()
+                && next.is_some_and(|next| next.path.as_bytes().starts_with(item.path.as_bytes()))
+        };
+        items.len() - items.iter().enumerate().filter(listed).count()
     }
 
     pub fn row_height(&self) -> Pixels {
@@ -271,8 +312,12 @@ impl FileList {
         &self.items
     }
 
+    /// Whether this file is in the list, or in a directory that is.
     pub fn contains(&self, path: &RepoPath) -> bool {
-        self.item(path).is_some()
+        self.items.iter().any(|item| {
+            item.path == *path
+                || item.is_directory() && path.as_bytes().starts_with(item.path.as_bytes())
+        })
     }
 
     pub fn item(&self, path: &RepoPath) -> Option<&FileItem> {
@@ -289,17 +334,16 @@ impl FileList {
     pub fn current(&self) -> Option<&FileItem> {
         match self.rows.get(self.cursor?)? {
             Row::File { item, .. } => Some(&self.items[*item]),
-            Row::Folder { .. } => None,
+            Row::Folder { .. } | Row::Note { .. } => None,
         }
     }
 
-    /// The files selected, in the list's order.
+    /// The files selected, in the list's order. A directory stands for all that is in it.
     pub fn selected(&self) -> Vec<FileItem> {
-        self.items
-            .iter()
-            .filter(|item| self.selected.contains(&item.path) && !self.leaving.contains(&item.path))
-            .cloned()
-            .collect()
+        let selected = self.items.iter().filter(|item| {
+            self.selected.contains(&item.path) && !self.leaving.contains(&item.path)
+        });
+        outermost(selected).cloned().collect()
     }
 
     pub fn set_open(&mut self, open: Option<RepoPath>, cx: &mut Context<Self>) {
@@ -360,10 +404,14 @@ impl FileList {
 
     /// Whether everything in this row is leaving.
     fn is_leaving(&self, row: usize) -> bool {
-        !self.leaving.is_empty()
-            && self.rows[row]
-                .items()
-                .all(|item| self.leaving.contains(&self.items[item].path))
+        let leaves = |item: usize| self.leaving.contains(&self.items[item].path);
+        match &self.rows[row] {
+            _ if self.leaving.is_empty() => false,
+            // What is in a directory leaves with it.
+            Row::File { item, under, .. } => leaves(*item) || under.is_some_and(leaves),
+            Row::Folder { items, .. } => items.clone().all(leaves),
+            Row::Note { directory, .. } => leaves(*directory),
+        }
     }
 
     fn go_to(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -381,9 +429,9 @@ impl FileList {
 
     fn rebuild(&mut self, kept: [Option<(usize, Key)>; 2]) {
         self.rows = if self.as_tree {
-            rows::tree(&self.items, &self.closed)
+            rows::tree(&self.items, &self.closed, &self.directories)
         } else {
-            rows::flat(&self.items)
+            rows::flat(&self.items, &self.directories)
         };
         [self.cursor, self.anchor] = kept.map(|kept| {
             let (at, key) = kept?;
@@ -401,8 +449,31 @@ impl FileList {
         }
     }
 
+    /// The untracked directory in this row, if it opens, and whether it is open.
+    fn directory(&self, row: usize) -> Option<(&RepoPath, bool)> {
+        let Row::File {
+            item, under: None, ..
+        } = &self.rows[row]
+        else {
+            return None;
+        };
+        let item = &self.items[*item];
+        (self.expands && item.is_directory())
+            .then(|| (&item.path, self.directories.contains_key(&item.path)))
+    }
+
     /// Opens or closes the folder in this row.
     fn toggle_folder(&mut self, row: usize, open: Option<bool>, cx: &mut Context<Self>) {
+        if let Some((directory, is_open)) = self.directory(row) {
+            if open != Some(is_open) {
+                let directory = directory.clone();
+                cx.emit(FileListEvent::Expand {
+                    directory,
+                    open: !is_open,
+                });
+            }
+            return;
+        }
         let Row::Folder {
             path,
             open: is_open,
@@ -478,6 +549,13 @@ impl FileList {
             None if rows < 0 => last,
             None => 0,
         };
+        // A note is only there to be read.
+        let is_note = |row: usize| matches!(self.rows.get(row), Some(Row::Note { .. }));
+        let to = match to {
+            to if !is_note(to) => to,
+            to if rows > 0 && to < last => to + 1,
+            to => to.saturating_sub(1),
+        };
         self.move_to(to, extend, cx);
     }
 
@@ -533,7 +611,8 @@ impl FileList {
     /// Left, in a tree: closes the open folder under the cursor, or goes to the one around it.
     fn close_or_go_up(&mut self, cx: &mut Context<Self>) {
         let Some(cursor) = self.cursor else { return };
-        if matches!(self.rows[cursor], Row::Folder { open: true, .. }) {
+        let directory = self.directory(cursor).is_some_and(|(_, open)| open);
+        if directory || matches!(self.rows[cursor], Row::Folder { open: true, .. }) {
             self.toggle_folder(cursor, Some(false), cx);
             return;
         }
@@ -580,7 +659,7 @@ impl FileList {
         if modifiers.shift || modifiers.secondary(cx) {
             return;
         }
-        if let Row::Folder { .. } = self.rows[row] {
+        if matches!(self.rows[row], Row::Folder { .. }) || self.directory(row).is_some() {
             self.move_to(row, false, cx);
             self.toggle_folder(row, None, cx);
         } else if event.click_count() == 2 {
@@ -593,6 +672,22 @@ impl FileList {
     fn row(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = cx.palette().clone();
         let row = &self.rows[ix];
+        if let Row::Note { depth, text, .. } = row {
+            return div()
+                .debug_selector(|| format!("{}:note:{}", self.id, self.name(ix)))
+                .h(self.row_height())
+                .flex()
+                .items_center()
+                .pl(px(28. + INDENT * *depth as f32))
+                .pr_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_xs()
+                .text_color(palette.muted)
+                .when(self.is_leaving(ix), |row| row.opacity(0.45))
+                .child(text.clone())
+                .into_any_element();
+        }
         let items = row.items();
         let selected = !self.selected.is_empty()
             && items.len() <= self.selected.len()
@@ -608,7 +703,12 @@ impl FileList {
             .pl(px(10. + INDENT * row.depth() as f32))
             .gap(px(6.));
         let line = match row {
-            Row::File { item, .. } => self.file(line, &self.items[*item], &palette),
+            Row::File { item, under, .. } => {
+                let within = under.map_or(0, |under| self.items[under].path.as_bytes().len());
+                let open = self.directory(ix).map(|(_, open)| open);
+                self.file(line, &self.items[*item], within, open, &palette)
+            }
+            Row::Note { .. } => line,
             Row::Folder {
                 label, items, open, ..
             } => line
@@ -682,7 +782,7 @@ impl FileList {
                         let item = &self.items[*item];
                         format!("status:{}:{}", item.letter, item.path)
                     }
-                    Row::Folder { path, .. } => format!("folder:{path}"),
+                    _ => format!("folder:{}", self.name(ix)),
                 })
                 .group(group)
                 .relative()
@@ -720,6 +820,7 @@ impl FileList {
         match &self.rows[row] {
             Row::File { item, .. } => self.items[*item].path.to_string(),
             Row::Folder { path, .. } => path.to_string(),
+            Row::Note { directory, .. } => self.items[*directory].path.to_string(),
         }
     }
 
@@ -782,9 +883,17 @@ impl FileList {
             })
     }
 
-    /// A file's line: the letter, then its name, then its folder.
-    fn file(&self, line: Div, item: &FileItem, palette: &Palette) -> Div {
-        let (folder, name) = rows::split(&item.path);
+    /// A file's line: the letter, then its name, then its folder, from the byte `within` on. The
+    /// row of a directory that opens is told whether it is.
+    fn file(
+        &self,
+        line: Div,
+        item: &FileItem,
+        within: usize,
+        open: Option<bool>,
+        palette: &Palette,
+    ) -> Div {
+        let (folder, name) = rows::split(&RepoPath::new(&item.path.as_bytes()[within..]));
         // The folders above it already say where it is.
         let folder = if self.as_tree { String::new() } else { folder };
         let (name_before, folder_before) = match &item.from {
@@ -828,6 +937,17 @@ impl FileList {
                 .text_color(letter_color(item.letter, palette))
                 .child(SharedString::from(item.letter.to_string())),
         )
+        .children(open.map(|open| {
+            let chevron = if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            };
+            Icon::new(chevron)
+                .xsmall()
+                .flex_none()
+                .text_color(palette.muted)
+        }))
         .child(
             h_flex()
                 .debug_selector(|| format!("{}:{}", self.id, item.path))
@@ -876,6 +996,23 @@ impl Render for DragLabel {
             .text_size(px(13.))
             .child(files(self.0))
     }
+}
+
+/// `items`, sorted by path, without those that are in a directory among them.
+pub fn outermost<'i>(
+    items: impl IntoIterator<Item = &'i FileItem>,
+) -> impl Iterator<Item = &'i FileItem> {
+    let mut around: Option<&FileItem> = None;
+    items.into_iter().filter(move |item| {
+        let inside = around.is_some_and(|directory| {
+            let path = directory.path.as_bytes();
+            item.path.as_bytes().starts_with(path)
+        });
+        if !inside && item.is_directory() {
+            around = Some(item);
+        }
+        !inside
+    })
 }
 
 /// A rename is two paths to git, and undoing or stashing only one of them leaves half of it.
