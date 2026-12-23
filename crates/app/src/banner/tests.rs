@@ -83,9 +83,7 @@ fn a_conflict_blocks_continue_and_abort_asks_before_it_throws_work_away(cx: &mut
 
     app.click("in-progress:abort");
     // Seen red: `abort` without its question.
-    let asked = app
-        .cx
-        .update(|window, cx| gpui_component::WindowExt::has_active_dialog(window, cx));
+    let asked = app.cx.update(gpui_component::WindowExt::has_active_dialog);
     assert!(asked, "aborted without asking");
     assert!(!app.asked_for(&LocalWrite::Abort));
 
