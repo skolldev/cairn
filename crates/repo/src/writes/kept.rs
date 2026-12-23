@@ -19,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cairn_write::{Git, Invocation, JobClass};
 
 use super::Write;
-use super::paths::{in_the_way, lines, on_disk};
+use super::paths::{MOST_NAMED, in_the_way, lines, on_disk};
 use crate::Oid;
 use crate::status::c_quote;
 
@@ -116,10 +116,21 @@ fn offer(write: &mut Write, id: &str) {
 const TOO_LARGE: &str = "Nothing was changed. No copy can be kept of files this large, so they \
                          would be gone for good:\n";
 
-/// The files of an [`TOO_LARGE`] error, as many as it names, each a line.
-pub(crate) fn too_large(error: &str) -> Option<Vec<String>> {
+/// The files a [`TOO_LARGE`] error names, and how many more there are.
+pub(crate) fn too_large(error: &str) -> Option<(Vec<String>, usize)> {
     let named = error.strip_prefix(TOO_LARGE)?.lines();
-    Some(named.map(|line| line.trim_start().to_owned()).collect())
+    let mut files: Vec<String> = named
+        .filter_map(|line| Some(line.strip_prefix("  ")?.to_owned()))
+        .collect();
+    let more = |line: &String| {
+        line.strip_prefix("and ")?
+            .strip_suffix(" more")?
+            .parse()
+            .ok()
+    };
+    let more = files.get(MOST_NAMED).and_then(more).unwrap_or(0);
+    files.truncate(MOST_NAMED);
+    Some((files, more))
 }
 
 /// Commits these files as they are now, on top of `parent`, and returns the commit. Files that

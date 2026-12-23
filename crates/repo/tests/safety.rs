@@ -616,13 +616,13 @@ fn nothing_is_thrown_away_without_a_copy_until_it_was_named_and_agreed_to() {
     for write in writes {
         // Seen red: each went ahead, and only the git log said that the file was gone for good.
         let job = s.write(write.clone());
-        let (files, anyway) = job.too_large_to_keep().expect("the files that would go");
-        assert_eq!(files, ["large"]);
+        let lost = job.too_large_to_keep().expect("the files that would go");
+        assert_eq!((&lost.files[..], lost.more), (&["large".to_owned()][..], 0));
         assert_eq!(s.repo.join("large").metadata().unwrap().len(), 33 << 20);
         assert_eq!(s.read("small"), "x\n");
         assert_eq!(s.git(&["rev-parse", "HEAD"]).trim(), first.as_str());
 
-        let job = s.write(anyway);
+        let job = s.write(lost.anyway);
         assert_eq!(job.state, JobState::Done(Ok(())), "{write:?}");
         let gone = "Too large to keep a copy of, and gone for good:\n  large\n";
         assert!(job.output.contains(gone), "{}", job.output);
@@ -633,4 +633,15 @@ fn nothing_is_thrown_away_without_a_copy_until_it_was_named_and_agreed_to() {
         }
     }
     assert!(!s.exists("small") && !s.exists("large"));
+
+    let names: Vec<String> = (0..23).map(|n| format!("{n:02}")).collect();
+    names.iter().for_each(|name| large(&s, name));
+    let job = s.write(LocalWrite::Discard(
+        names
+            .iter()
+            .map(|name| RepoPath::new(name.as_str()))
+            .collect(),
+    ));
+    let lost = job.too_large_to_keep().unwrap();
+    assert_eq!((lost.files.len(), lost.more), (20, 3));
 }

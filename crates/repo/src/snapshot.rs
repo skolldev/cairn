@@ -197,6 +197,16 @@ pub struct JobSnapshot {
     pub(crate) undo: Option<Undo>,
 }
 
+/// What [`JobSnapshot::too_large_to_keep`] warns of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LostForGood {
+    pub files: Vec<String>,
+    /// How many there are beside those named.
+    pub more: usize,
+    /// The write that loses them.
+    pub anyway: LocalWrite,
+}
+
 impl JobSnapshot {
     /// The Stash and switch this Job offers: only a switch git refused because local
     /// changes would be overwritten, and not the switch of a Stash and switch. It stashes
@@ -339,13 +349,17 @@ impl JobSnapshot {
 
     /// The files this Job would have thrown away for good, having no way to keep a copy of ones so
     /// large, and the write that goes ahead all the same. It changed nothing. Offer that behind a
-    /// confirmation that names them. Of very many files the last line says how many more.
-    pub fn too_large_to_keep(&self) -> Option<(Vec<String>, LocalWrite)> {
+    /// confirmation that names them.
+    pub fn too_large_to_keep(&self) -> Option<LostForGood> {
         let (JobKind::Write(write), JobState::Done(Err(error))) = (&self.kind, &self.state) else {
             return None;
         };
-        let files = writes::too_large(error)?;
-        Some((files, LocalWrite::WithoutCopy(Box::new(write.clone()))))
+        let (files, more) = writes::too_large(error)?;
+        Some(LostForGood {
+            files,
+            more,
+            anyway: LocalWrite::WithoutCopy(Box::new(write.clone())),
+        })
     }
 
     /// What a Local write changes, whatever it does with local changes in its way.

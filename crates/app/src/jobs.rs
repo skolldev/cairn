@@ -504,6 +504,7 @@ fn write_title(write: &LocalWrite) -> String {
         LocalWrite::RemoveRemote(name) => return format!("git remote remove {name}"),
         LocalWrite::WriteCommitGraph => "commit-graph write",
         LocalWrite::SetIdentity { .. } => "config user.name and user.email",
+        LocalWrite::WithoutCopy(inner) => return write_title(inner),
         LocalWrite::Autostash(inner) => {
             return match write_title(inner).split_once(' ') {
                 Some((git, command)) => format!("{git} {command} --autostash"),

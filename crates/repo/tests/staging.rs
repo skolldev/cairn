@@ -426,8 +426,7 @@ fn a_file_too_large_to_copy_is_named_in_the_output() {
     drop(large);
     s.put("small", "x\n");
     let refused = s.write(LocalWrite::Discard(paths(["large", "small"])));
-    let (_, anyway) = refused.too_large_to_keep().unwrap();
-    let job = s.done(anyway);
+    let job = s.done(refused.too_large_to_keep().unwrap().anyway);
     assert!(
         job.output
             .contains("Too large to keep a copy of, and gone for good:\n  large\n"),

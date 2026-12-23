@@ -2,7 +2,8 @@
 //! discarding changes, which goes with them for what it can lose.
 
 use cairn_repo::{
-    Head, Intent, JobKind, LocalWrite, MergeMode, Oid, RefEntry, RefName, RepoPath, ResetMode,
+    Head, Intent, JobKind, LocalWrite, LostForGood, MergeMode, Oid, RefEntry, RefName, RepoPath,
+    ResetMode,
 };
 use gpui::{App, SharedString, Window};
 
@@ -321,7 +322,7 @@ impl Operations {
                 };
                 verdict = verdict.lose(which);
             }
-            verdict.note("Cairn keeps a copy of all but very large files, and offers it back.")
+            verdict.note("Cairn keeps a copy, and offers it back.")
         };
         let this = self.clone();
         Form::new(title)
@@ -329,6 +330,44 @@ impl Operations {
             .open(&self.repo, window, cx, move |_, _, _| {
                 this.write(LocalWrite::Discard(paths.clone()));
             });
+    }
+
+    /// The Job of a discard, a restore or a reset did nothing, because it can't keep a copy of
+    /// some files. Asks whether to do it all the same, which loses them.
+    pub(super) fn lose_for_good(&self, lost: LostForGood, window: &mut Window, cx: &mut App) {
+        let LostForGood {
+            files,
+            more,
+            anyway,
+        } = lost;
+        let button = match anyway.plain() {
+            LocalWrite::Reset { .. } => "Reset anyway",
+            LocalWrite::RestoreFile { .. } => "Restore anyway",
+            _ => "Discard anyway",
+        };
+        let what = match files.len() + more {
+            1 => {
+                "It is too large for Cairn to keep a copy of, and will be gone for good.".to_owned()
+            }
+            n => format!(
+                "These {n} files are too large for Cairn to keep a copy of, and will be gone for good."
+            ),
+        };
+        let check = move |_: &Answers, _: &App| {
+            Verdict::ready(button)
+                .danger()
+                .list(files.clone())
+                .and_more(more)
+                .lose(what.clone())
+                .note("Nothing has been changed yet.")
+        };
+        let (this, seen) = (self.clone(), self.head_seen(cx));
+        Form::new("No copy can be kept").check(check).open(
+            &self.repo,
+            window,
+            cx,
+            move |_, _, _| this.write_if_still(seen.clone(), anyway.clone()),
+        );
     }
 
     /// Switches to a branch, and does `then` once that has worked: the way to do something to a

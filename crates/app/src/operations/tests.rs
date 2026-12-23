@@ -807,3 +807,32 @@ fn a_force_never_replaces_commits_the_user_hasnt_seen(cx: &mut TestAppContext) {
     });
     assert_eq!(rev(&f.origin, "topic"), theirs);
 }
+
+#[gpui::test]
+fn a_file_no_copy_can_be_kept_of_is_named_before_it_goes(cx: &mut TestAppContext) {
+    let f = fixture();
+    let large = f.repo.join("large");
+    let file = std::fs::File::create(&large).unwrap();
+    file.set_len(33 << 20).unwrap();
+    drop(file);
+    let mut app = f.open(cx);
+    let discard = |app: &mut App| {
+        app.operate(|operations, window, cx| {
+            operations.discard(vec![RepoPath::new("large")], window, cx);
+        });
+        app.click("dialog:submit");
+        app.until("it asks again", |app| {
+            app.draw();
+            app.shown("dialog:note:Nothing has been changed yet.")
+        });
+    };
+    discard(&mut app);
+    // Seen red: it was gone, and the dialog had only said "all but very large files".
+    assert!(large.exists());
+    app.press("escape");
+    app.until_writes_ran(&f.repo);
+    assert!(large.exists());
+    discard(&mut app);
+    app.click("dialog:submit");
+    app.until("it is gone", |_| !large.exists());
+}

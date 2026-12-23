@@ -137,12 +137,14 @@ fn holds_files(dir: &Path) -> bool {
     })
 }
 
-/// Paths as lines for the user, up to a number anyone would read.
+/// More paths than anyone would read.
+pub(super) const MOST_NAMED: usize = 20;
+
+/// Paths as lines for the user, up to that many.
 pub(super) fn lines<'p>(paths: impl IntoIterator<Item = &'p [u8]>) -> String {
-    const MOST: usize = 20;
     let mut paths = paths.into_iter();
     let mut text = String::new();
-    for path in paths.by_ref().take(MOST) {
+    for path in paths.by_ref().take(MOST_NAMED) {
         text += &format!("  {}\n", String::from_utf8_lossy(path));
     }
     match paths.count() {

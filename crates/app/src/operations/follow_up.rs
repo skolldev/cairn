@@ -89,6 +89,12 @@ impl Operations {
             // Its panel offers the deletion again once the dialog was cancelled.
             return false;
         }
+        if let Some(lost) = job.too_large_to_keep()
+            && !window.has_active_dialog(cx)
+        {
+            self.lose_for_good(lost, window, cx);
+            return true;
+        }
         match &job.kind {
             JobKind::Push(push) => match job.push_rejected() {
                 Some(PushRejection::Behind) => self.push_rejected(push, error, window, cx),

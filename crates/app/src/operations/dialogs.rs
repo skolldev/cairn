@@ -73,6 +73,8 @@ pub struct Verdict {
     notes: Vec<(Tone, SharedString)>,
     /// What is about to go, by name.
     list: Vec<SharedString>,
+    /// How many more go that aren't in the list.
+    unlisted: usize,
     button: SharedString,
     danger: bool,
     command: Option<String>,
@@ -158,6 +160,11 @@ impl Verdict {
 
     pub fn list(mut self, names: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
         self.list = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn and_more(mut self, unlisted: usize) -> Self {
+        self.unlisted = unlisted;
         self
     }
 }
@@ -673,7 +680,7 @@ impl Render for FormView {
             Some(Problem::With(None, reason)) => Some(reason.clone()),
             _ => None,
         };
-        let more = verdict.list.len().saturating_sub(LISTED);
+        let more = verdict.list.len().saturating_sub(LISTED) + verdict.unlisted;
         let list = (!verdict.list.is_empty()).then(|| {
             v_flex()
                 .debug_selector(|| "dialog:list".to_owned())
