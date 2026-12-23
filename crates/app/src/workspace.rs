@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use cairn_repo::{Intent, RepoService};
 use gpui::{
-    AnyElement, App, Context, Entity, IntoElement, ParentElement, PathPromptOptions, Render,
-    Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable as _, IntoElement, ParentElement,
+    PathPromptOptions, Render, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::{h_resizable, resizable_panel};
 
@@ -101,7 +101,13 @@ impl Workspace {
             cx.subscribe(&jobs, |workspace, _, StopJob(id), _| {
                 workspace.service.send(Intent::Stop(*id));
             }),
-            cx.observe(&selection, |_, _, cx| cx.notify()),
+            cx.observe_in(&selection, window, |workspace, _, window, cx| {
+                workspace.settle_focus(window, cx);
+                cx.notify();
+            }),
+            cx.observe_in(&graph, window, |workspace, _, window, cx| {
+                workspace.settle_focus(window, cx);
+            }),
             // Coming back to the window is when the user looks again, often after fixing in a
             // terminal what a read failed on (ADR 0009). The service ignores it with nothing
             // open.
@@ -214,6 +220,29 @@ impl Workspace {
         self.graph.update(cx, |graph, cx| graph.opening(cx));
         self.service.send(Intent::Open(path));
         cx.notify();
+    }
+
+    /// Gives the keyboard to the graph when nothing else has it, and takes it back while an open
+    /// diff is in the graph's place: keys sent to an element that isn't drawn reach nothing.
+    fn settle_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let graph = self.graph.focus_handle(cx);
+        let shows_graph = self.opened && self.selection.read(cx).file().is_none();
+        if shows_graph && self.focus.is_focused(window) {
+            window.focus(&graph, cx);
+        } else if !shows_graph && graph.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    /// Runs a command of the graph, which an open diff gives its place back to first.
+    fn in_graph(
+        &mut self,
+        cx: &mut Context<Self>,
+        command: impl FnOnce(&mut GraphView, &mut Context<GraphView>),
+    ) {
+        self.selection
+            .update(cx, |selection, cx| selection.close_file(cx));
+        self.graph.update(cx, command);
     }
 
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -339,6 +368,23 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &actions::Fetch, _, cx| this.fetch(cx)))
             .on_action(cx.listener(|this, _: &actions::OpenRepository, _, cx| {
                 this.choose_repo(cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::FindCommit, window, cx| {
+                this.in_graph(cx, |graph, cx| graph.find_commit(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::GoToHead, window, cx| {
+                this.in_graph(cx, |graph, cx| graph.go_to_head(window, cx));
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::ShowWorkingTree, window, cx| {
+                    this.in_graph(cx, |graph, cx| graph.show_working_tree(window, cx));
+                }),
+            )
+            .on_action(cx.listener(|this, _: &actions::SelectNext, _, cx| {
+                this.in_graph(cx, |graph, cx| graph.move_selection(1, cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::SelectPrevious, _, cx| {
+                this.in_graph(cx, |graph, cx| graph.move_selection(-1, cx));
             }))
             .on_action(cx.listener(|this, _: &actions::CloseFile, _, cx| {
                 this.selection

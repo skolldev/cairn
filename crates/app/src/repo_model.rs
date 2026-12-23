@@ -6,8 +6,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cairn_repo::{
-    ChangesSnapshot, Count, CountsSnapshot, GraphSnapshot, Head, History, InProgress, Oid,
-    RefEntry, RefName, Refs, RefsSnapshot, RepoPath, RepoState, StateSnapshot, UntrackedSnapshot,
+    ChangeKind, ChangesSnapshot, Count, CountsSnapshot, FileChange, Generation, GraphSnapshot,
+    Head, History, InProgress, Oid, RefEntry, RefName, Refs, RefsSnapshot, RepoPath, RepoState,
+    StateSnapshot, UntrackedSnapshot,
 };
 use gpui::Context;
 
@@ -20,6 +21,15 @@ pub struct RepoModel {
     unstaged: Option<Arc<ChangesSnapshot>>,
     untracked: Option<Arc<UntrackedSnapshot>>,
     graph: Option<Arc<GraphSnapshot>>,
+}
+
+/// How many files have uncommitted changes, of each kind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub staged: usize,
+    pub unstaged: usize,
+    pub untracked: usize,
+    pub conflicted: usize,
 }
 
 impl RepoModel {
@@ -72,6 +82,11 @@ impl RepoModel {
 
     pub fn refs(&self) -> Option<&Refs> {
         self.refs.as_ref()?.result.as_ref().ok()
+    }
+
+    /// Which reading of the refs [`refs`](Self::refs) is.
+    pub fn refs_generation(&self) -> Option<Generation> {
+        self.refs.as_ref().map(|refs| refs.generation)
     }
 
     pub fn state(&self) -> Option<&RepoState> {
@@ -201,6 +216,24 @@ impl RepoModel {
     /// What git stopped in the middle of.
     pub fn in_progress(&self) -> Option<&InProgress> {
         self.state()?.in_progress.as_ref()
+    }
+
+    /// What is uncommitted. `None` until the staged and the unstaged files were read.
+    pub fn changes(&self) -> Option<Changes> {
+        let staged = self.staged.as_ref()?.result.as_ref().ok()?;
+        let unstaged = self.unstaged.as_ref()?.result.as_ref().ok()?;
+        let conflicts = |files: &[FileChange]| {
+            let unmerged = files.iter().filter(|f| f.kind == ChangeKind::Unmerged);
+            unmerged.count()
+        };
+        let (ours, theirs) = (conflicts(staged), conflicts(unstaged));
+        Some(Changes {
+            staged: staged.len() - ours,
+            unstaged: unstaged.len() - theirs,
+            untracked: self.untracked().len(),
+            // A file in conflict can be listed on both sides.
+            conflicted: ours.max(theirs),
+        })
     }
 
     /// The tracked files with uncommitted changes, staged or not. `None` until they were read.
