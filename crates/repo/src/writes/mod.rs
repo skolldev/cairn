@@ -4,7 +4,7 @@ pub(crate) mod branches;
 mod commit;
 mod discard;
 mod index;
-mod integrate;
+pub(crate) mod integrate;
 mod kept;
 mod paths;
 mod remotes;
@@ -25,7 +25,13 @@ pub(crate) struct Write<'a> {
     pub(crate) workdir: &'a Path,
     pub(crate) gate: &'a StartGate,
     pub(crate) output: &'a mut dyn FnMut(&[u8]),
+    /// git puts local changes away for a rebase or a merge, and back when it has ended.
+    pub(crate) autostash: bool,
 }
+
+/// What git says when it couldn't put them back. It counts as success all the same, though the
+/// user's changes are no longer in their files.
+const STILL_STASHED: &str = "Your changes are safe in the stash.";
 
 impl Write<'_> {
     /// Runs git to its end, showing what it and its hooks write. A failure is git's own words.
@@ -34,7 +40,11 @@ impl Write<'_> {
         I: IntoIterator,
         I::Item: Into<std::ffi::OsString>,
     {
-        self.run(Invocation::new(JobClass::LocalWrite, self.workdir).args(args))
+        let mut git = Invocation::new(JobClass::LocalWrite, self.workdir);
+        if self.autostash {
+            git = git.args(["-c", "rebase.autoStash=true", "-c", "merge.autoStash=true"]);
+        }
+        self.run(git.args(args))
     }
 
     /// Like [`git`](Self::git), with `stdin` as git's input.
@@ -76,16 +86,13 @@ impl Write<'_> {
             .map_err(|e| e.to_string())?
             .run_streaming(&invocation.through(self.gate), &mut *self.output)
             .map_err(|e| e.to_string())?;
-        if out.status.success() {
+        let stderr = out.stderr_text();
+        if out.status.success() && !stderr.contains(STILL_STASHED) {
             return Ok(out);
         }
         // Some commands explain a failure on stdout, such as a merge's conflicts and a commit
         // with nothing staged, and some say nothing at all.
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            out.stderr_text()
-        );
+        let said = format!("{}{stderr}", String::from_utf8_lossy(&out.stdout));
         Err(if said.trim().is_empty() {
             format!("git failed with {}", out.status)
         } else {
@@ -130,7 +137,9 @@ impl LocalWrite {
             // These take the remote's branches along.
             | LocalWrite::RenameRemote { .. }
             | LocalWrite::RemoveRemote(_) => Refresh::Refs,
-            LocalWrite::AddRemote { .. } | LocalWrite::SetRemoteUrl { .. } => Refresh::State,
+            LocalWrite::AddRemote { .. }
+            | LocalWrite::SetRemoteUrl { .. }
+            | LocalWrite::SetIdentity { .. } => Refresh::State,
             LocalWrite::MarkResolved(_)
             | LocalWrite::TakeSide { .. }
             | LocalWrite::OpenMergetool(_) => Refresh::Status,
@@ -176,6 +185,15 @@ impl LocalWrite {
             LocalWrite::Continue { message } => integrate::go_on(write, message.as_deref()),
             LocalWrite::Skip => integrate::skip(write),
             LocalWrite::Abort => integrate::abort(write),
+            LocalWrite::SetIdentity {
+                name,
+                email,
+                everywhere,
+            } => commit::set_identity(write, name, email, *everywhere),
+            LocalWrite::Autostash(inner) => {
+                write.autostash = true;
+                inner.run(write)
+            }
             LocalWrite::MarkResolved(paths) => integrate::mark_resolved(write, paths),
             LocalWrite::TakeSide { paths, side } => integrate::take_side(write, paths, *side),
             LocalWrite::OpenMergetool(path) => integrate::mergetool(write, path),

@@ -9,7 +9,7 @@ use cairn_graph::Layout;
 use crate::Intent;
 use crate::SwitchTarget;
 use crate::network::{self, PushRejection};
-use crate::writes::branches;
+use crate::writes::{branches, integrate};
 use crate::{
     AuthFailure, CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions,
     LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery,
@@ -217,6 +217,40 @@ impl JobSnapshot {
             (JobKind::Push(_), JobState::Done(Err(error))) => network::rejection(error),
             _ => None,
         }
+    }
+
+    /// Whether git stopped because changes conflict, and left the files for the user to resolve.
+    /// Nothing went wrong then: [`RepoState::in_progress`] says what goes on once they have.
+    pub fn stopped_in_conflicts(&self) -> bool {
+        let (JobKind::Write(write), JobState::Done(Err(error))) = (&self.kind, &self.state) else {
+            return false;
+        };
+        let applies = matches!(
+            write.plain(),
+            LocalWrite::Merge { .. }
+                | LocalWrite::Rebase { .. }
+                | LocalWrite::CherryPick(_)
+                | LocalWrite::Revert(_)
+                | LocalWrite::IntegrateUpstream(_)
+                | LocalWrite::StashApply { .. }
+                | LocalWrite::Continue { .. }
+                | LocalWrite::Skip
+        );
+        applies && error.contains("CONFLICT (")
+    }
+
+    /// The same merge or rebase with local changes stashed meanwhile, if git refused it only
+    /// because there are some.
+    pub fn autostash(&self) -> Option<Intent> {
+        let (JobKind::Write(write), JobState::Done(Err(error))) = (&self.kind, &self.state) else {
+            return None;
+        };
+        let takes_it = matches!(
+            write,
+            LocalWrite::Merge { .. } | LocalWrite::Rebase { .. } | LocalWrite::IntegrateUpstream(_)
+        );
+        (takes_it && integrate::is_dirty(error))
+            .then(|| Intent::Write(LocalWrite::Autostash(Box::new(write.clone()))))
     }
 
     /// The links the remote printed, such as GitHub's to create a pull request, in order. The

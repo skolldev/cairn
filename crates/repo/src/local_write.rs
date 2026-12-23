@@ -99,6 +99,20 @@ pub enum LocalWrite {
     },
     /// The second Job of a Pull: bring HEAD up to its upstream, just fetched.
     IntegrateUpstream(PullMode),
+    /// Set `user.name` and `user.email`, without which git makes no commit: in the user's own
+    /// config when `everywhere`, or else in this repository's.
+    SetIdentity {
+        name: String,
+        email: String,
+        everywhere: bool,
+    },
+    /// Any of [`Merge`](Self::Merge), [`Rebase`](Self::Rebase) and
+    /// [`IntegrateUpstream`](Self::IntegrateUpstream) in spite of local changes: git stashes them
+    /// first, and puts them back once it has ended, however many conflicts it stops in before.
+    /// If they conflict themselves, they stay in the stash and the Job fails with git's word on
+    /// it, though the rest is done. [`JobSnapshot::autostash`](crate::JobSnapshot::autostash)
+    /// says when a failed Job offers this.
+    Autostash(Box<LocalWrite>),
     /// Go on with the merge, rebase, cherry-pick or revert git stopped in, with this commit
     /// message, or the one git prepared. A step of `git am`, or of a rebase that runs on it,
     /// takes no other message than its patch's.
@@ -167,6 +181,14 @@ impl LocalWrite {
             }
         }
         Self::Unstage(paths)
+    }
+
+    /// What it does, whether or not local changes are stashed for it.
+    pub fn plain(&self) -> &Self {
+        match self {
+            Self::Autostash(inner) => inner,
+            write => write,
+        }
     }
 }
 

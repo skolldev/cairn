@@ -152,6 +152,7 @@ impl Writes {
                     workdir,
                     gate,
                     output,
+                    autostash: false,
                 })
             },
             refresh,
@@ -179,6 +180,7 @@ impl Writes {
                     workdir,
                     gate,
                     output,
+                    autostash: false,
                 };
                 let head = run.ask(["symbolic-ref", "--quiet", "HEAD"])?;
                 let head = String::from_utf8_lossy(&head.stdout).trim_end().to_owned();
@@ -209,6 +211,7 @@ impl Writes {
                         workdir,
                         gate,
                         output,
+                        autostash: false,
                     },
                     &path,
                 )
