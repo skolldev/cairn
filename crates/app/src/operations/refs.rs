@@ -82,7 +82,7 @@ impl Operations {
         }
         let refs = self.repo.read(cx).refs();
         let existing = refs.map_or(&[][..], |refs| &refs.local);
-        names::branch_problem(name)
+        names::problem_with(name)
             .or_else(|| names::clash(name, existing.iter().map(|entry| entry.name.short())))
     }
 
@@ -104,7 +104,7 @@ impl Operations {
                     .iter()
                     .map(|entry| entry.name.short())
                     .filter(|name| *name != from);
-                let problem = names::branch_problem(to).or_else(|| names::clash(to, others));
+                let problem = names::problem_with(to).or_else(|| names::clash(to, others));
                 let mut verdict = Verdict::ready("Rename branch")
                     .problem("name", problem.filter(|_| !to.is_empty()))
                     .missing(to.is_empty() || to == from)
@@ -492,7 +492,7 @@ impl Operations {
                 let name = answers.text("name");
                 let refs = this.repo.read(cx).refs();
                 let existing = refs.map_or(&[][..], |refs| &refs.tags);
-                let problem = names::tag_problem(name)
+                let problem = names::problem_with(name)
                     .or_else(|| names::clash(name, existing.iter().map(|tag| tag.name.short())));
                 Verdict::ready(if answers.on("push") {
                     "Create and push"

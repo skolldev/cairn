@@ -87,8 +87,7 @@ impl RefsView {
         let element = h_flex()
             .id(ElementId::Name(SharedString::from(id)))
             .debug_selector(|| selector)
-            .h(px(ROW_HEIGHT))
-            .mx_1()
+            .size_full()
             .pl(px(4. + INDENT * depth))
             .pr_1()
             .gap(px(6.))
@@ -96,7 +95,7 @@ impl RefsView {
             .border_1()
             .border_color(gpui::transparent_black())
             .whitespace_nowrap()
-            .hover(|row| row.bg(palette.row_hover))
+            .when(!selected, |row| row.hover(|row| row.bg(palette.row_hover)))
             .when(selected && focused, |row| row.bg(palette.row_selected))
             .when(selected && !focused, |row| row.bg(palette.button))
             .when(has_cursor && focused && self.selected.len() > 1, |row| {
@@ -150,12 +149,12 @@ impl RefsView {
                         .text_color(palette.muted)
                         .child(index.to_string()),
                 )
-                .tooltip({
+                .when(self.menu.is_none(), |row| {
                     let text = format!("stash@{{{index}}}: {message}");
-                    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                    row.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
                 }),
         };
-        element
+        let element = element
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 view.clicked(ix, event, window, cx);
             }))
@@ -165,7 +164,12 @@ impl RefsView {
                     cx.stop_propagation();
                     view.open_row_menu(ix, event.position, window, cx);
                 }),
-            )
+            );
+        div()
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .px_1()
+            .child(element)
             .into_any_element()
     }
 
@@ -357,17 +361,20 @@ impl RefsView {
         let element = element
             .child(label_of(label.clone()))
             .children(badge)
-            .tooltip(move |window, cx| {
-                let lines: Vec<String> = lines.iter().flatten().cloned().collect();
-                Tooltip::element(move |_, cx| {
-                    let muted = cx.palette().muted;
-                    v_flex().children(lines.iter().enumerate().map(|(ix, line)| {
-                        div()
-                            .when(ix > 0, |line| line.text_color(muted))
-                            .child(line.clone())
-                    }))
+            // Over an open menu it would cover the menu's items.
+            .when(self.menu.is_none(), |row| {
+                row.tooltip(move |window, cx| {
+                    let lines: Vec<String> = lines.iter().flatten().cloned().collect();
+                    Tooltip::element(move |_, cx| {
+                        let muted = cx.palette().muted;
+                        v_flex().children(lines.iter().enumerate().map(|(ix, line)| {
+                            div()
+                                .when(ix > 0, |line| line.text_color(muted))
+                                .child(line.clone())
+                        }))
+                    })
+                    .build(window, cx)
                 })
-                .build(window, cx)
             });
         if name.is_local_branch() || name.is_remote_branch() {
             self.draggable(element, name, cx)

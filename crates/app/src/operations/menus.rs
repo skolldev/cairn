@@ -260,9 +260,11 @@ impl Operations {
             let name = name.clone();
             self.does(move |this, window, cx| this.set_upstream(&name, window, cx))
         });
-        let menu = self
-            .onto_head(menu.separator(), &name, on_it, cx)
-            .separator();
+        let menu = if current {
+            menu.separator()
+        } else {
+            self.onto_head(menu.separator(), &name, cx).separator()
+        };
         let menu = self.made_from(menu, entry, &name);
         let menu = item(IconName::Pencil, "Rename…")
             .key(refs_view::Rename)
@@ -295,9 +297,7 @@ impl Operations {
                 let full = full.clone();
                 self.does(move |this, window, cx| this.check_out(&full, window, cx))
             });
-        let menu = self
-            .onto_head(menu.separator(), &short, None, cx)
-            .separator();
+        let menu = self.onto_head(menu.separator(), &short, cx).separator();
         let menu = self.made_from(menu, entry, &short);
         let label = match &there {
             Some((remote, _)) => format!("Delete on {remote}…"),
@@ -340,9 +340,7 @@ impl Operations {
                 self.does(move |this, _, _| this.push_tag(&remote, &name)),
             );
         }
-        let menu = self
-            .onto_head(menu.separator(), &name, None, cx)
-            .separator();
+        let menu = self.onto_head(menu.separator(), &name, cx).separator();
         let at = format!("tags/{name}");
         let menu = item(
             IconName::GitBranchPlus,
@@ -369,19 +367,12 @@ impl Operations {
     }
 
     /// Merge and Rebase, which both act on the branch the user is on.
-    fn onto_head(
-        &self,
-        menu: PopupMenu,
-        what: &str,
-        unless: Option<&'static str>,
-        cx: &App,
-    ) -> PopupMenu {
+    fn onto_head(&self, menu: PopupMenu, what: &str, cx: &App) -> PopupMenu {
         let head = self.repo.read(cx).head_name();
         let busy = self.busy(cx);
         let merged = what.to_owned();
         let onto = what.to_owned();
         let menu = item(IconName::GitMerge, format!("Merge into {head}…"))
-            .unless(unless)
             .unless(busy.clone())
             .run(
                 menu,

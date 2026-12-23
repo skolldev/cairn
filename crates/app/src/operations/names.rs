@@ -1,24 +1,15 @@
 //! What git accepts as a name, asked on every keystroke of a dialog, so without spawning git:
 //! the rules of `git check-ref-format`, and the clash between a name and those that exist.
 
-/// Why git refuses this name for a branch, or `None` when it takes it.
-pub fn branch_problem(name: &str) -> Option<String> {
-    // Each names HEAD to `git branch`, whatever `check-ref-format` says of it as a ref.
-    if name == "HEAD" || name == "@" {
-        return Some(format!("“{name}” is git's name for the current commit"));
-    }
-    problem(name)
-}
-
-/// The same for a tag.
-pub fn tag_problem(name: &str) -> Option<String> {
+/// Why git refuses this name for a branch or a tag, or `None` when it takes it.
+pub fn problem_with(name: &str) -> Option<String> {
     if name == "HEAD" {
         return Some("“HEAD” is git's name for the current commit".to_owned());
     }
     problem(name)
 }
 
-/// The same for a remote, whose name is a folder of refs.
+/// The same for a remote, whose name is a folder of refs and may be `HEAD`.
 pub fn remote_problem(name: &str) -> Option<String> {
     problem(name)
 }
@@ -164,7 +155,7 @@ mod tests {
             "@",
             "heads/HEAD",
         ] {
-            let problem = branch_problem(name);
+            let problem = problem_with(name);
             // Seen red: without the `@{` rule, git refuses `a@{b` and this took it.
             assert_eq!(
                 problem.is_none(),

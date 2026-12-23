@@ -109,7 +109,7 @@ impl Operations {
                     .missing(name.is_empty())
                     .problem(
                         "name",
-                        names::branch_problem(name).filter(|_| !name.is_empty()),
+                        names::problem_with(name).filter(|_| !name.is_empty()),
                     )
                     .command(Some(command::push(&make(answers))).filter(|_| !name.is_empty()))
             }
