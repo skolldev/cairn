@@ -38,10 +38,12 @@ fn an_identity_can_be_set_and_its_absence_is_told() {
         let error = session.fails(set(" <> ", "ada@cairn.invalid"));
         assert!(error.contains("needs a name"), "{error}");
         session.succeeds(set("-Ada Lovelace ", "ada@cairn.invalid"));
-        let state = session.state_where("Ada", |s| s.user_name.is_some());
+        let state = session.state_where("Ada", |s| {
+            // A read between the two writes has only the name.
+            s.user_email.as_deref() == Some("ada@cairn.invalid")
+        });
         assert!(state.has_identity);
         assert_eq!(state.user_name.as_deref(), Some("-Ada Lovelace"));
-        assert_eq!(state.user_email.as_deref(), Some("ada@cairn.invalid"));
         sandbox.write("file.txt", "one\n");
         session.succeeds(LocalWrite::StageAll);
         session.succeeds(LocalWrite::Commit(cairn_repo::CommitRequest {
