@@ -515,15 +515,29 @@ pub struct Opened {
 pub fn open(harness: &Harness, repo: &Path) -> Opened {
     harness.service.send(Intent::Open(repo.to_path_buf()));
     let (mut refs, mut staged, mut unstaged, mut untracked) = (None, None, None, None);
+    let (mut state, mut graph) = (false, false);
     harness.drain_until(|s| {
         match s {
-            Snapshot::Refs(r) if r.workdir == repo => refs = Some(r.generation),
+            Snapshot::Refs(r) if r.workdir == repo => {
+                refs = Some(r.generation);
+                // Without refs there is nothing to walk from.
+                graph |= r.result.is_err();
+            }
+            Snapshot::State(s) if s.workdir == repo => state = true,
+            Snapshot::Graph(g) if g.workdir == repo => {
+                graph |= g.result.as_ref().map_or(true, |history| history.complete);
+            }
             Snapshot::Staged(s) if s.workdir == repo => staged = Some(s.generation),
             Snapshot::Unstaged(s) if s.workdir == repo => unstaged = Some(s.generation),
             Snapshot::Untracked(s) if s.workdir == repo => untracked = Some(s.generation),
             _ => {}
         }
-        refs.is_some() && staged.is_some() && unstaged.is_some() && untracked.is_some()
+        refs.is_some()
+            && staged.is_some()
+            && unstaged.is_some()
+            && untracked.is_some()
+            && state
+            && graph
     });
     Opened {
         refs: refs.unwrap(),

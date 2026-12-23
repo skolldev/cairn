@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Cairn</string>
+	<key>CFBundleExecutable</key>
+	<string>cairn</string>
+	<key>CFBundleIconFile</key>
+	<string>cairn</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.skolldev.cairn</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Cairn</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<!-- Finder starts apps with a PATH that lacks Homebrew. git's own hooks, filters and credential
+	     helpers would then not be found, and neither would a git installed there. -->
+	<key>LSEnvironment</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<!-- GPUI compiles its shaders for macOS 12. package.sh builds for the same. -->
+	<key>LSMinimumSystemVersion</key>
+	<string>@MINIMUM@</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<!-- What macOS shows when git, run by Cairn, first reads a repository in these folders. -->
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Cairn opens repositories you keep on your Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Cairn opens repositories you keep in Documents.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Cairn opens repositories you keep in Downloads.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Cairn opens repositories you keep on network volumes.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Cairn opens repositories you keep on removable volumes.</string>
+</dict>
+</plist>

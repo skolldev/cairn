@@ -1,5 +1,6 @@
 //! The Staged and Unstaged lists, read through the git CLI runner (#13 put both on it).
 
+use std::iter::Peekable;
 use std::path::Path;
 
 use cairn_core::{ChangeKind, FileChange, RepoPath};
@@ -20,7 +21,7 @@ pub(crate) fn staged(workdir: &Path, stop: &Stop) -> Result<Vec<FileChange>, Str
         false => against_head,
     };
     let out = out.success().map_err(text)?;
-    let mut changes: Vec<FileChange> = parse_raw(&out)?.into_iter().map(Raw::into_change).collect();
+    let mut changes: Vec<FileChange> = raw(&out)?.into_iter().map(Raw::into_change).collect();
     changes.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(changes)
 }
@@ -125,7 +126,7 @@ fn unstaged_of(
         .map_err(text)?
         .success()
         .map_err(text)?;
-    let mut raw = parse_raw(&out)?;
+    let mut raw = raw(&out)?;
     // For an unmerged path `diff-files` writes a `U` record, then one comparing a stage with
     // the file. `git status` lists the path once, as unmerged.
     let unmerged: Vec<RepoPath> = raw
@@ -259,18 +260,40 @@ impl Raw {
     }
 }
 
+/// Takes the changes at the front of a `-z --raw` output, up to a record that isn't one, such as
+/// the first of `--numstat`.
+pub(crate) fn parse_raw<'a>(
+    records: &mut Peekable<impl Iterator<Item = &'a [u8]>>,
+) -> Result<Vec<FileChange>, String> {
+    Ok(raw_records(records)?
+        .into_iter()
+        .map(Raw::into_change)
+        .collect())
+}
+
 /// Parses `-z` raw output: `:srcmode dstmode srcoid dstoid STATUS[score]`, then the path,
 /// then for a rename the destination path, each its own record.
-fn parse_raw(out: &Output) -> Result<Vec<Raw>, String> {
-    let malformed = |what: &[u8]| {
-        format!(
-            "unexpected git diff output: {:?}",
-            String::from_utf8_lossy(what)
-        )
-    };
-    let mut records = out.records();
+fn raw(out: &Output) -> Result<Vec<Raw>, String> {
+    let mut records = out.records().peekable();
+    let parsed = raw_records(&mut records)?;
+    match records.next() {
+        None => Ok(parsed),
+        Some(record) => Err(malformed(record)),
+    }
+}
+
+fn malformed(what: &[u8]) -> String {
+    format!(
+        "unexpected git diff output: {:?}",
+        String::from_utf8_lossy(what)
+    )
+}
+
+fn raw_records<'a>(
+    records: &mut Peekable<impl Iterator<Item = &'a [u8]>>,
+) -> Result<Vec<Raw>, String> {
     let mut parsed = Vec::new();
-    while let Some(header) = records.next() {
+    while let Some(header) = records.next_if(|record| record.starts_with(b":")) {
         let fields: Vec<&str> =
             std::str::from_utf8(header.strip_prefix(b":").ok_or_else(|| malformed(header))?)
                 .map_err(|_| malformed(header))?

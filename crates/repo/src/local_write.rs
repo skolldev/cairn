@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use crate::{Oid, RefName, RepoPath};
+use cairn_diff::Selection;
+
+use crate::{DiffRequest, FileDiff, Oid, RefName, RepoPath};
 
 /// One change to the local repository. Paths are never empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,9 +16,14 @@ pub enum LocalWrite {
     /// Take these files' staged changes back out of the index. The worktree stays as it is.
     Unstage(Vec<RepoPath>),
     UnstageAll,
-    /// Apply part of a file's diff, as `cairn_diff::patch` cut it.
-    ApplyPatch {
-        patch: Arc<[u8]>,
+    /// Stage, unstage or discard part of a file's diff. The Job reads the diff again and fails,
+    /// changing nothing, if it is no longer what the user `saw`: `git apply` would otherwise find
+    /// a similar place for the lines and put them there without a word.
+    ApplyPart {
+        /// The diff they were looking at. It must not ignore whitespace.
+        request: DiffRequest,
+        saw: Arc<FileDiff>,
+        part: Selection,
         to: PatchTarget,
     },
     /// Throw away these files' unstaged changes. An untracked file is deleted. It can't be
@@ -127,7 +134,7 @@ pub enum LocalWrite {
     WriteCommitGraph,
 }
 
-/// What [`LocalWrite::ApplyPatch`] applies its patch to.
+/// What [`LocalWrite::ApplyPart`] does with the part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchTarget {
     /// Into the index.

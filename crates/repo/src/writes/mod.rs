@@ -116,7 +116,12 @@ impl LocalWrite {
             LocalWrite::StageAll => index::stage_all(write),
             LocalWrite::Unstage(paths) => index::unstage(write, paths),
             LocalWrite::UnstageAll => index::unstage_all(write),
-            LocalWrite::ApplyPatch { patch, to } => index::apply(write, patch, *to),
+            LocalWrite::ApplyPart {
+                request,
+                saw,
+                part,
+                to,
+            } => index::apply_part(write, request, saw, part, *to),
             LocalWrite::Discard(paths) => index::discard(write, paths),
             LocalWrite::Commit(request) => commit::commit(write, request),
             LocalWrite::SwitchDetached(id) => branches::switch_detached(write, id),
