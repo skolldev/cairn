@@ -149,7 +149,7 @@ impl Writes {
         follows: Option<JobId>,
     ) {
         let refresh = write.refresh();
-        let undoable = Undoable::of(&write);
+        let undoable = Undoable::of(write.plain());
         self.queue_undoable(
             JobKind::Write(write.shown()),
             span,
@@ -160,6 +160,7 @@ impl Writes {
                     workdir,
                     gate,
                     output,
+                    autostash: false,
                 })
             },
             refresh,
@@ -188,6 +189,7 @@ impl Writes {
                     workdir,
                     gate,
                     output,
+                    autostash: false,
                 };
                 let head = run.ask(["symbolic-ref", "--quiet", "HEAD"])?;
                 let head = String::from_utf8_lossy(&head.stdout).trim_end().to_owned();
@@ -217,6 +219,7 @@ impl Writes {
                         workdir,
                         gate,
                         output,
+                        autostash: false,
                     },
                     &path,
                 )
@@ -267,6 +270,7 @@ impl Writes {
                 workdir,
                 gate,
                 output: &mut silent,
+                autostash: false,
             };
             let before = undoable.and_then(|undoable| undoable.before(&asks));
             run(workdir, gate, output)?;

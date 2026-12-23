@@ -131,7 +131,7 @@ impl CommandPalette {
             .filter(|command| !command.action().partial_eq(&actions::CommandPalette))
             .map(|command| Entry {
                 does: Does::Run(command),
-                label: command.title.into(),
+                label: workspace.title_of(command, cx),
                 detail: match command.needs {
                     Needs::Undo => jobs.next_undo(cx).map(|next| next.title.into()),
                     Needs::Redo => jobs.next_redo(cx).map(|next| next.title.into()),

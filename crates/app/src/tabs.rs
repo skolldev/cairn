@@ -37,6 +37,9 @@ use crate::workspace::{Host, Workspace};
 /// How long the window rests after a move or resize before its place is saved.
 const SETTLED: Duration = Duration::from_millis(500);
 
+/// Longer than a dialog takes to go.
+const FADED: Duration = Duration::from_millis(300);
+
 /// What the window starts from.
 pub struct Launch {
     /// The repository named on the command line. It wins over the last session's.
@@ -109,6 +112,18 @@ impl Tabs {
             }),
             cx.observe(&quit, |_, _, cx| cx.notify()),
             cx.observe(&recent, |_, _, cx| cx.notify()),
+            cx.on_focus_lost(window, |_, window, cx| {
+                // A closing dialog gives the focus back itself, once it has faded.
+                if window.focused(cx).is_some() {
+                    cx.on_next_frame(window, Self::catch_focus);
+                    cx.notify();
+                }
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(FADED).await;
+                    let _ = this.update_in(cx, Self::catch_focus);
+                })
+                .detach();
+            }),
             cx.observe_window_appearance(window, |_, _, cx| theme::follow_settings(cx)),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.save_place = Some(cx.spawn_in(window, async move |this, cx| {
@@ -465,6 +480,24 @@ impl Tabs {
                 .clone()
                 .update(cx, |workspace, cx| workspace.focus(window, cx));
             cx.notify();
+        }
+    }
+
+    /// Takes the focus when what had it is gone, such as the button of a dialog, or the menu a
+    /// dialog was opened from. Without it no shortcut would do anything until the next click.
+    fn catch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let held = window
+            .focused(cx)
+            .is_some_and(|focus| focus.is_rendered(window));
+        if held || window.has_active_dialog(cx) {
+            return;
+        }
+        match self.settings.clone() {
+            Some(settings) => settings.update(cx, |settings, cx| settings.focus(window, cx)),
+            None => self
+                .active()
+                .clone()
+                .update(cx, |workspace, cx| workspace.focus(window, cx)),
         }
     }
 

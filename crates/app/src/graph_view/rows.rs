@@ -41,7 +41,13 @@ struct DragLanes;
 struct DragPan;
 
 /// Builds its content once it knows how much room there is, and gives it all of that.
-struct Fill<F>(Option<F>);
+pub struct Fill<F>(Option<F>);
+
+impl<F> Fill<F> {
+    pub fn new(build: F) -> Self {
+        Self(Some(build))
+    }
+}
 
 impl<F> Element for Fill<F>
 where
@@ -117,20 +123,20 @@ struct Columns {
 
 impl Columns {
     /// Shares out what is right of the lanes. The subject keeps 240 px before any other column
-    /// comes in, and gets most of what is left after them.
+    /// comes in, and 340 px before the id does, and gets most of what is left after them.
     fn new(room: f32) -> Self {
         let mut subject = room;
-        let mut take = |width: f32| {
-            let fits = subject - width - GAP >= 240.;
+        let mut take = |width: f32, kept: f32| {
+            let fits = subject - width - GAP >= kept;
             if fits {
                 subject -= width + GAP;
             }
             fits.then_some(width)
         };
-        let date = take(78.);
-        let author = date.and_then(|_| take(110.));
+        let date = take(78., 240.);
+        let author = date.and_then(|_| take(110., 240.));
         // The least of them never comes in before a wider one.
-        let sha = author.and_then(|_| take(56.));
+        let sha = author.and_then(|_| take(56., 340.));
         let more = ((subject - 240.) * 0.2).clamp(0., 60.);
         Self {
             subject: subject - author.map_or(0., |_| more),
@@ -180,11 +186,11 @@ impl GraphView {
                     cx.notify();
                 }),
             )
-            .child(Fill(Some(
+            .child(Fill::new(
                 move |bounds, window: &mut Window, cx: &mut App| {
                     view.update(cx, |view, cx| view.frame(bounds, window, cx))
                 },
-            )))
+            ))
             .into_any_element()
     }
 
@@ -240,6 +246,10 @@ impl GraphView {
             return;
         };
         self.search_moved_on();
+        if event.modifiers.secondary(cx) {
+            self.compare_with_row(row, cx);
+            return;
+        }
         self.select_row(row, cx);
         if event.click_count == 2 {
             self.switch_to_selected(window, cx);
@@ -314,11 +324,12 @@ impl GraphView {
 
         let hovered = self.pointer.and_then(|at| self.row_under(at.y));
         let selected = self.selected_row();
+        let compared = self.compared_row();
         let focused = self.focus.is_focused(window) || self.search.is_some() || self.menu.is_some();
         let tint = {
             let palette = palette.clone();
             move |row: usize| {
-                if Some(row) == selected {
+                if Some(row) == selected || Some(row) == compared {
                     let strength = if focused { 1. } else { 0.55 };
                     Some(palette.row_selected.opacity(strength))
                 } else if Some(row) == hovered {
@@ -871,7 +882,8 @@ mod tests {
             )
         };
         assert_eq!(shown(1200.), (true, true, true));
-        assert_eq!(shown(570.), (true, true, true));
+        assert_eq!(shown(680.), (true, true, true));
+        assert_eq!(shown(600.), (true, true, false));
         assert_eq!(shown(500.), (true, true, false));
         assert_eq!(shown(380.), (true, false, false));
         assert_eq!(shown(240.), (false, false, false));

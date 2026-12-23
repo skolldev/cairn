@@ -389,8 +389,9 @@ impl CommitBox {
         }
     }
 
-    /// Follows the Job this box started, in whichever repository it runs.
-    pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) {
+    /// Follows the Job this box started, in whichever repository it runs. Returns whether it
+    /// failed and the box says so.
+    pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) -> bool {
         self.last_job = self.last_job.max(Some(job.id));
         self.identity
             .update(cx, |identity, cx| identity.record_job(job, cx));
@@ -400,26 +401,28 @@ impl CommitBox {
         } else if let Some(draft) = self.drafts.get_mut(&job.workdir) {
             draft
         } else {
-            return;
+            return false;
         };
-        let Some(sent) = &mut draft.sent else { return };
+        let Some(sent) = &mut draft.sent else {
+            return false;
+        };
         if sent.job != Some(job.id)
             && (sent.job.is_some() || sent.after >= Some(job.id) || sent.kind() != job.kind)
         {
-            return;
+            return false;
         }
         sent.job = Some(job.id);
         let result = match &job.state {
             JobState::Queued | JobState::Running => {
                 sent.output = job.progress.clone();
                 cx.notify();
-                return;
+                return false;
             }
             JobState::Done(result) => Some(result),
             JobState::Stopped => None,
         };
         let Some(sent) = draft.sent.take() else {
-            return;
+            return false;
         };
         match result {
             None => {}
@@ -455,6 +458,7 @@ impl CommitBox {
             }
         }
         cx.notify();
+        open && self.draft.failure.is_some()
     }
 
     fn send(&mut self, request: CommitRequest, staging: bool) {
@@ -740,6 +744,20 @@ impl CommitBox {
         template.into_iter().chain(signs).collect()
     }
 
+    /// Whether a commit made now would be on no branch, with something there to commit.
+    fn leaves_no_branch(&self, cx: &App) -> bool {
+        let repo = self.operations.repo().read(cx);
+        let detached = matches!(repo.refs().map(|r| &r.head), Some(Head::Detached { .. }));
+        detached && repo.in_progress().is_none() && self.counts.staged + self.counts.unstaged > 0
+    }
+
+    /// Whether the upstream already has the commit an amend replaces.
+    fn amends_what_is_pushed(&self, cx: &App) -> bool {
+        let repo = self.operations.repo().read(cx);
+        let count = repo.head_entry().and_then(|head| repo.count(head));
+        self.draft.amend.is_some() && count.is_some_and(|count| count.ahead == 0)
+    }
+
     fn options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.weak_entity();
         let (sign_off, no_verify) = (self.draft.sign_off, self.draft.no_verify);
@@ -837,6 +855,21 @@ impl Render for CommitBox {
             )
             .child(self.switches(cx))
             .children(asks_who.then(|| self.identity.clone()))
+            .when(self.leaves_no_branch(cx), |this| {
+                this.child(
+                    line(
+                        "HEAD is detached: no branch will have this commit until you create one."
+                            .to_owned(),
+                    )
+                    .debug_selector(|| "commit:detached".to_owned()),
+                )
+            })
+            .when(self.amends_what_is_pushed(cx), |this| {
+                this.child(
+                    line("This commit is pushed. Amended, it takes a force push.".to_owned())
+                        .debug_selector(|| "commit:amend-pushed".to_owned()),
+                )
+            })
             .children(self.hint.clone().map(|hint| {
                 line(hint)
                     .debug_selector(|| "commit:hint".to_owned())

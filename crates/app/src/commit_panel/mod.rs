@@ -264,8 +264,10 @@ impl CommitPanel {
         }
     }
 
-    pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) {
-        self.commit_box
+    /// Returns whether the Job failed and the panel, on screen now, says so.
+    pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) -> bool {
+        let said = self
+            .commit_box
             .update(cx, |commit_box, cx| commit_box.record_job(job, cx));
         if let JobKind::Write(write) = &job.kind {
             self.note_part_staged(write, &job.state, cx);
@@ -275,6 +277,7 @@ impl CommitPanel {
         {
             self.moved(write, result.is_ok(), cx);
         }
+        said && *self.selection.read(cx).selected() == Selected::WorkingTree
     }
 
     /// Commits what is staged with the message in the box, or says there why it can't.
@@ -822,7 +825,7 @@ fn file_menu(
         List::Staged => menu.item(act(format!("Unstage{several}"))).item(stash),
     };
     file_list::path_menu(
-        menu.separator(),
+        operations.file_items(menu.separator(), selected, None),
         operations.repo().read(cx).workdir(),
         selected,
     )

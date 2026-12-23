@@ -695,11 +695,15 @@ impl RefsView {
                 let short = target.short(10).to_owned();
                 let commit = target.clone();
                 let inner = short.clone();
+                let said = match self.operations.repo().read(cx).rebasing() {
+                    Some(branch) => format!("Rebasing {branch}, at {short}"),
+                    None => format!("HEAD detached at {short}"),
+                };
                 Some(
                     div()
                         .debug_selector(|| "sidebar:detached".to_owned())
                         .child(
-                            row(format!("HEAD detached at {short}"))
+                            row(said)
                                 .debug_selector(move || format!("sidebar:detached:{inner}"))
                                 .cursor_pointer()
                                 .hover(|row| row.bg(palette.row_hover))

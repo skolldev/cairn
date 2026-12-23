@@ -145,6 +145,7 @@ pub struct App<'a> {
     /// The tab on screen, as of the last wait, click or frame.
     pub workspace: Entity<Workspace>,
     pub exited: Rc<Cell<bool>>,
+    _end: EndOfTest,
 }
 
 /// The window, opening `repo` if given, with a recent list that is never saved.
@@ -193,12 +194,31 @@ pub fn open_with<'a>(
         gpui_component::Root::new(tabs, window, cx)
     });
     let tabs = tabs.borrow_mut().take().expect("the window was made");
+    let end = EndOfTest(cx.cx.clone(), gpui::VisualContext::window_handle(cx));
     let workspace = tabs.read_with(cx, |tabs, _| tabs.active().clone());
     App {
         cx,
         tabs,
         workspace,
         exited,
+        _end: end,
+    }
+}
+
+/// GPUI's test context leaks its app, and with it every Repo service, 14 threads each, which macOS
+/// runs out of. So a test's window goes when the test ends. Declared last in [`App`], because a
+/// view is let go only once the test's own handles on it are.
+struct EndOfTest(gpui::TestAppContext, gpui::AnyWindowHandle);
+
+impl Drop for EndOfTest {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let _ = self
+            .1
+            .update(&mut self.0, |_, window, _| window.remove_window());
+        self.0.run_until_parked();
     }
 }
 
@@ -353,12 +373,19 @@ impl App<'_> {
             .bounds(selector)
             .unwrap_or_else(|| panic!("{selector} isn't drawn"))
             .center();
+        let (button, modifiers) = (MouseButton::Right, Modifiers::default());
         self.cx.simulate_event(MouseDownEvent {
             position,
-            modifiers: Modifiers::default(),
-            button: MouseButton::Right,
+            modifiers,
+            button,
             click_count: 1,
             first_mouse: false,
+        });
+        self.cx.simulate_event(MouseUpEvent {
+            position,
+            modifiers,
+            button,
+            click_count: 1,
         });
         self.cx.run_until_parked();
         self.draw();

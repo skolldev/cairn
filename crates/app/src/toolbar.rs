@@ -257,10 +257,13 @@ fn branch(
     labels: bool,
     cx: &Context<Tabs>,
 ) -> Option<impl IntoElement + use<>> {
-    let refs = workspace.repo.read(cx).refs()?;
-    let (icon, name) = match &refs.head {
-        Head::Branch { name, .. } => (IconName::GitBranch, name.short().to_owned()),
-        Head::Detached { target } => (
+    let repo = workspace.repo.read(cx);
+    let (icon, name) = match (&repo.refs()?.head, repo.rebasing()) {
+        (Head::Branch { name, .. }, _) => (IconName::GitBranch, name.short().to_owned()),
+        (Head::Detached { .. }, Some(branch)) => {
+            (IconName::GitBranch, format!("{branch} (rebasing)"))
+        }
+        (Head::Detached { target }, None) => (
             IconName::GitCommitHorizontal,
             format!("{} (detached)", target.short(8)),
         ),
@@ -294,11 +297,10 @@ fn tools(workspace: &Workspace, labels: bool, cx: &Context<Tabs>) -> Vec<AnyElem
                 .update(cx, |workspace, cx| run(workspace, window, cx));
         })
     };
-    let pulling = jobs.running(|kind| {
-        matches!(
-            kind,
-            JobKind::PullFetch | JobKind::Write(LocalWrite::IntegrateUpstream(_))
-        )
+    let pulling = jobs.running(|kind| match kind {
+        JobKind::PullFetch => true,
+        JobKind::Write(write) => matches!(write.plain(), LocalWrite::IntegrateUpstream(_)),
+        _ => false,
     });
     let pull = Tool {
         id: "pull",

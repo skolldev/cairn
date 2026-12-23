@@ -15,9 +15,9 @@ use std::time::Duration;
 use cairn_repo::{CommitFile, FileChange, LineStats, RepoPath};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    Render, ScrollStrategy, SharedString, Stateful, Styled, UniformListScrollHandle, Window, div,
-    prelude::*, px, uniform_list,
+    Focusable, IntoElement, KeyContext, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, Render, ScrollStrategy, SharedString, Stateful, Styled, UniformListScrollHandle,
+    Window, div, prelude::*, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -836,6 +836,12 @@ impl FileList {
         let path = item.path.clone();
         element
             .tooltip(move |window, cx| {
+                // A right click doesn't take back a tooltip that is on its way, which would then
+                // cover the menu.
+                let menu_open = |context: &KeyContext| context.contains("PopupMenu");
+                if window.context_stack().iter().any(menu_open) {
+                    return cx.new(|_| gpui::Empty).into();
+                }
                 let item = item.clone();
                 Tooltip::element(move |_, cx| {
                     div()

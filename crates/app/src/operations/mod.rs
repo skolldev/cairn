@@ -4,6 +4,7 @@
 
 mod command;
 mod dialogs;
+mod files;
 mod follow_up;
 mod history;
 mod menus;
@@ -32,6 +33,7 @@ use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
 
 use crate::repo_model::RepoModel;
+use crate::selection::Selection;
 use crate::tabs::Tabs;
 use follow_up::FollowUps;
 
@@ -43,16 +45,23 @@ pub use worktrees::checked_out;
 pub struct Operations {
     service: Arc<RepoService>,
     repo: Entity<RepoModel>,
+    selection: Entity<Selection>,
     /// Where another repository opens, such as a worktree of this one.
     tabs: WeakEntity<Tabs>,
     follow_ups: Rc<RefCell<FollowUps>>,
 }
 
 impl Operations {
-    pub fn new(service: Arc<RepoService>, repo: Entity<RepoModel>, tabs: WeakEntity<Tabs>) -> Self {
+    pub fn new(
+        service: Arc<RepoService>,
+        repo: Entity<RepoModel>,
+        selection: Entity<Selection>,
+        tabs: WeakEntity<Tabs>,
+    ) -> Self {
         Self {
             service,
             repo,
+            selection,
             tabs,
             follow_ups: Rc::default(),
         }

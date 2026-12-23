@@ -180,6 +180,10 @@ pub struct DiffRequest {
     /// Lines of context around a change. git's own default is 3.
     pub context: u32,
     pub ignore_whitespace: bool,
+    /// Read it though it has more lines than anyone is likely to read. Without this such a diff
+    /// answers [`DiffBody::TooLarge`](crate::DiffBody::TooLarge), and so does one so long that
+    /// it could never be scrolled through, whatever this says.
+    pub unlimited: bool,
 }
 
 /// The two sides of a diff.
@@ -208,7 +212,7 @@ pub struct FileHistoryRequest {
 }
 
 /// One file's blame.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BlameRequest {
     /// The file's path in that commit, or in the working tree.
     pub path: RepoPath,

@@ -120,3 +120,45 @@ fn show(
         });
     window.push_notification(note, cx);
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use crate::testing::{hermetic, open, repo_with_commit};
+
+    #[gpui::test]
+    fn a_repository_with_lfs_files_says_so_once(cx: &mut TestAppContext) {
+        hermetic();
+        let dir = tempfile::tempdir().unwrap();
+        let (plain, large) = (
+            repo_with_commit(dir.path(), "plain"),
+            repo_with_commit(dir.path(), "large"),
+        );
+        std::fs::write(large.join(".gitattributes"), "*.psd filter=lfs\n").unwrap();
+        let mut app = open(cx, Some(&plain));
+        app.wait_for("sidebar:refs/heads/main");
+        app.wait_for("commit:message");
+        assert!(!app.shown("lfs"));
+
+        // The tests' git config sets no LFS up, whether or not this machine has it.
+        app.open_in_window(&large);
+        app.wait_for("lfs");
+        app.click("lfs:dismiss");
+        app.until("it has gone", |app| {
+            app.draw();
+            !app.shown("lfs")
+        });
+        // Its state is read again after every change, and that is no news.
+        std::fs::write(large.join("file.txt"), "two\n").unwrap();
+        crate::testing::git(&large, &["commit", "--quiet", "-am", "two"]);
+        app.wait_for("status:?:.gitattributes");
+        app.until("the commit is seen", |app| {
+            app.workspace.read_with(app.cx, |workspace, cx| {
+                workspace.repo.read(cx).head_moves().len() == 2
+            })
+        });
+        app.draw();
+        assert!(!app.shown("lfs"));
+    }
+}

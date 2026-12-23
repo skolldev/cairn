@@ -10,7 +10,7 @@ use crate::Intent;
 use crate::Submodule;
 use crate::SwitchTarget;
 use crate::network::{self, PushRejection};
-use crate::writes::{branches, worktrees};
+use crate::writes::{branches, integrate, worktrees};
 use crate::{
     AuthFailure, Blame, CommitDetails, CommitSummary, Compared, DiffRequest, FileChange, FileDiff,
     FileHistory, GraphOptions, HeadMove, LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs,
@@ -241,6 +241,40 @@ impl JobSnapshot {
         }
     }
 
+    /// Whether git stopped because changes conflict, and left the files for the user to resolve.
+    /// Nothing went wrong then: [`RepoState::in_progress`] says what goes on once they have.
+    pub fn stopped_in_conflicts(&self) -> bool {
+        let (JobKind::Write(write), JobState::Done(Err(error))) = (&self.kind, &self.state) else {
+            return false;
+        };
+        let applies = matches!(
+            write.plain(),
+            LocalWrite::Merge { .. }
+                | LocalWrite::Rebase { .. }
+                | LocalWrite::CherryPick(_)
+                | LocalWrite::Revert(_)
+                | LocalWrite::IntegrateUpstream(_)
+                | LocalWrite::StashApply { .. }
+                | LocalWrite::Continue { .. }
+                | LocalWrite::Skip
+        );
+        applies && error.contains("CONFLICT (")
+    }
+
+    /// The same merge or rebase with local changes stashed meanwhile, if git refused it only
+    /// because there are some.
+    pub fn autostash(&self) -> Option<Intent> {
+        let (JobKind::Write(write), JobState::Done(Err(error))) = (&self.kind, &self.state) else {
+            return None;
+        };
+        let takes_it = matches!(
+            write,
+            LocalWrite::Merge { .. } | LocalWrite::Rebase { .. } | LocalWrite::IntegrateUpstream(_)
+        );
+        (takes_it && integrate::is_dirty(error))
+            .then(|| Intent::Write(LocalWrite::Autostash(Box::new(write.clone()))))
+    }
+
     /// The links the remote printed, such as GitHub's to create a pull request, in order. The
     /// remote chose them, so show each in full and open it only when the user asks.
     pub fn remote_links(&self) -> Vec<String> {
@@ -258,20 +292,27 @@ impl JobSnapshot {
     /// later, its Job fails if the repository has moved on, and changes nothing.
     pub fn undo(&self) -> Option<Undo> {
         let discarded = || {
+            let what = match &self.kind {
+                JobKind::Write(LocalWrite::RestoreFile { path, .. }) => {
+                    format!("Bring back {path} as it was")
+                }
+                _ => "Bring back what was discarded".to_owned(),
+            };
             Some(Undo {
-                what: "Bring back what was discarded".to_owned(),
+                what,
                 intent: self.restore_discarded()?,
             })
         };
         self.undo.clone().or_else(discarded)
     }
 
-    /// Undoes what this Job discarded, if it has ended and kept a copy.
+    /// Undoes what this Job discarded or wrote over, if it has ended and kept a copy.
     pub fn restore_discarded(&self) -> Option<Intent> {
         let discards = matches!(
             self.kind,
             JobKind::Write(
                 LocalWrite::Discard(_)
+                    | LocalWrite::RestoreFile { .. }
                     | LocalWrite::ApplyPart {
                         to: PatchTarget::Discard,
                         ..
@@ -377,6 +418,16 @@ pub struct DiffAnswer {
     pub request: DiffRequest,
     /// `None` when the two sides are the same, as after the last change was staged.
     pub diff: Option<Arc<FileDiff>>,
+    /// Both sides' content, when git calls the file binary and its name says that it is a
+    /// picture. Not when one of them is too big to show.
+    pub picture: Option<Sides>,
+}
+
+/// A file's content before and after, `None` where it isn't there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sides {
+    pub old: Option<Arc<[u8]>>,
+    pub new: Option<Arc<[u8]>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

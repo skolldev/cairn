@@ -41,6 +41,10 @@ impl Operations {
                         count(n, "file")
                     ));
                 }
+                if untracked > 0 && answers.on("untracked") {
+                    verdict = verdict
+                        .note("Files git doesn't track are put away too, and leave the folder.");
+                }
                 verdict
             }
         };

@@ -9,19 +9,22 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable as _, IntoElement,
-    ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription, Window, div,
-    prelude::*, px,
+    KeyDownEvent, ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription,
+    Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::DialogEntrance;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{
+    IndentInline, Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState,
+};
 use gpui_component::radio::{Radio, RadioGroup};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 
+use crate::actions::Commit;
 use crate::icons::IconName;
 use crate::repo_model::RepoModel;
 use crate::theme::ActivePalette;
@@ -168,6 +171,8 @@ enum Field {
         suggest: Option<Suggest>,
         /// It is a folder, which the system's own dialog can choose.
         folder: bool,
+        /// It has more than one line, and Enter starts the next.
+        several_lines: bool,
     },
     Toggle {
         key: &'static str,
@@ -219,7 +224,16 @@ impl Form {
             placeholder: placeholder.into(),
             suggest: None,
             folder: false,
+            several_lines: false,
         });
+        self
+    }
+
+    /// Lets the text field added last have several lines.
+    pub fn several_lines(mut self) -> Self {
+        if let Some(Field::Text { several_lines, .. }) = self.fields.last_mut() {
+            *several_lines = true;
+        }
         self
     }
 
@@ -277,6 +291,21 @@ impl Form {
         cx: &mut App,
         submit: impl Fn(&Answers, &mut Window, &mut App) + 'static,
     ) {
+        let repo = repo.clone();
+        // Deferred: a menu that was clicked gives the focus back first, and that is where it goes
+        // again when the dialog closes.
+        window.defer(cx, move |window, cx| {
+            self.open_now(&repo, window, cx, submit)
+        });
+    }
+
+    fn open_now(
+        self,
+        repo: &Entity<RepoModel>,
+        window: &mut Window,
+        cx: &mut App,
+        submit: impl Fn(&Answers, &mut Window, &mut App) + 'static,
+    ) {
         let title = self.title.clone();
         let has_text = (self.fields.iter()).any(|field| matches!(field, Field::Text { .. }));
         let submit: Submit = Rc::new(submit);
@@ -314,6 +343,8 @@ impl Form {
 struct FormView {
     form: Form,
     inputs: HashMap<&'static str, Entity<InputState>>,
+    /// The fields with several lines.
+    areas: HashMap<&'static str, Entity<TextareaState>>,
     answers: Answers,
     /// The user has changed something, so that problems are worth pointing out.
     touched: bool,
@@ -333,10 +364,39 @@ impl FormView {
     ) -> Self {
         let mut answers = Answers::default();
         let mut inputs = HashMap::new();
+        let mut areas = HashMap::new();
         // What the answers are checked against can change under an open dialog.
         let mut subscriptions = vec![cx.observe(repo, |_, _, cx| cx.notify())];
         for field in &form.fields {
             match field {
+                Field::Text {
+                    key,
+                    value,
+                    placeholder,
+                    several_lines: true,
+                    ..
+                } => {
+                    let key = *key;
+                    let area = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .auto_grow(3, 8)
+                            .placeholder(placeholder.clone())
+                            .default_value(value.clone())
+                    });
+                    subscriptions.push(cx.subscribe(
+                        &area,
+                        move |view: &mut Self, area, event, cx| {
+                            if let InputEvent::Change = event {
+                                let value = area.read(cx).value().to_string();
+                                view.answers.texts.insert(key, value);
+                                view.touched = true;
+                                cx.notify();
+                            }
+                        },
+                    ));
+                    answers.texts.insert(key, value.clone());
+                    areas.insert(key, area);
+                }
                 Field::Text {
                     key,
                     value,
@@ -374,6 +434,7 @@ impl FormView {
         Self {
             form,
             inputs,
+            areas,
             answers,
             touched: false,
             submit,
@@ -526,13 +587,16 @@ impl FormView {
                         h_flex()
                             .gap_1()
                             .debug_selector(move || format!("dialog:field:{key}"))
-                            .child(
-                                Input::new(&self.inputs[key])
-                                    .small()
-                                    .when(wrong.is_some(), |input| {
-                                        input.border_color(palette.danger)
-                                    }),
-                            )
+                            .map(|this| match self.areas.get(key) {
+                                Some(area) => this.child(Textarea::new(area).small()),
+                                None => this.child(
+                                    Input::new(&self.inputs[key])
+                                        .small()
+                                        .when(wrong.is_some(), |input| {
+                                            input.border_color(palette.danger)
+                                        }),
+                                ),
+                            })
                             .children(folder.then(|| {
                                 Button::new((key, 0_usize))
                                     .small()
@@ -701,11 +765,34 @@ impl Render for FormView {
                             .truncate()
                             .font_family(mono)
                             .text_size(px(12.))
-                            .child(command),
+                            // On one line, as it is only there to be recognised.
+                            .child(command.replace('\n', "↵ ")),
                     )
                     .child(Icon::new(IconName::Copy).size(px(12.)))
             });
         v_flex()
+            // Where Enter starts a line, this gives the answers.
+            .on_action(cx.listener(|view, _: &Commit, window, cx| view.enter(window, cx)))
+            // Tab goes on to the next field, also from one with several lines.
+            .capture_action(|_: &IndentInline, window, cx| {
+                window.focus_next(cx);
+                cx.stop_propagation();
+            })
+            .capture_action(|_: &OutdentInline, window, cx| {
+                window.focus_prev(cx);
+                cx.stop_propagation();
+            })
+            // Enter gives the answers from a checkbox too, where Space changes it.
+            .capture_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                let writing = (view.inputs.values().map(|input| input.focus_handle(cx)))
+                    .chain(view.areas.values().map(|area| area.focus_handle(cx)))
+                    .any(|focus| focus.is_focused(window));
+                let key = &event.keystroke;
+                if !writing && key.key == "enter" && !key.modifiers.modified() {
+                    cx.stop_propagation();
+                    view.enter(window, cx);
+                }
+            }))
             .gap_3()
             .children(self.form.about.iter().map(|line| div().child(line.clone())))
             .children(fields)

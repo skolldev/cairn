@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Uses a debug build of Cairn from a script and takes pictures of its window (Windows only).
 
-    scripts/drive.py [--exe target/debug/cairn.exe] [--out DIR] [--size 1280x800] [REPO] <<'END'
+    scripts/drive.py [--exe target/debug/cairn.exe] [--out DIR] [--size 1280x800] [--theme dark|light] [REPO] <<'END'
     shot start
     click 600 200
     wait 300
@@ -33,6 +33,7 @@ def main():
     parser.add_argument("--exe", default=str(HERE.parent / "target/debug/cairn.exe"))
     parser.add_argument("--out", default=".")
     parser.add_argument("--size", default="1280x800")
+    parser.add_argument("--theme", choices=["dark", "light"])
     args = parser.parse_args()
     out = pathlib.Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -40,6 +41,10 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="cairn-drive-") as home, open(out / "cairn.log", "w", encoding="utf-8") as log:
         env = dict(os.environ, CAIRN_DRIVE="1", APPDATA=home, LOCALAPPDATA=home)
+        if args.theme:
+            settings = pathlib.Path(home) / "Cairn" / "settings.toml"
+            settings.parent.mkdir()
+            settings.write_text(f'theme = "{args.theme}"\n', encoding="utf-8")
         cairn = subprocess.Popen(
             [args.exe] + ([args.repo] if args.repo else []),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, env=env, text=True, encoding="utf-8",

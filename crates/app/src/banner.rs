@@ -183,8 +183,9 @@ pub fn abort(workspace: &Workspace, window: &mut Window, cx: &mut Context<Worksp
     } else {
         "Conflicts you resolved and other changes made since it began are lost."
     };
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    window.open_alert_dialog(cx, move |alert, _, cx| {
         let operations = operations.clone();
+        let alert = alert.bg(cx.palette().raised).text_size(px(13.));
         alert.title(title.clone()).description(detail).button_props(
             DialogButtonProps::default()
                 .ok_text("Abort")

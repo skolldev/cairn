@@ -38,6 +38,7 @@ pub(super) fn is_offered(job: &JobSnapshot) -> bool {
     let hides = matches!(
         write,
         LocalWrite::Discard(_)
+            | LocalWrite::RestoreFile { .. }
             | LocalWrite::ApplyPart {
                 to: PatchTarget::Discard,
                 ..
@@ -69,6 +70,9 @@ pub(super) fn said(jobs: &[&JobSnapshot]) -> String {
             [path] => format!("Discarded {path}"),
             paths => format!("Discarded {} files", paths.len()),
         },
+        (LocalWrite::RestoreFile { path, from }, _) => {
+            format!("Restored {path} from {}", from.short(7))
+        }
         (_, Some(UndoStep::RestoreBranch { name, at, .. })) => {
             format!("Deleted {name}, which was at {}", at.short(7))
         }

@@ -9,6 +9,8 @@ mod document;
 mod geometry;
 mod header;
 pub mod keys;
+mod pictures;
+pub mod plain;
 mod staging;
 mod states;
 #[cfg(test)]
@@ -21,7 +23,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cairn_repo::{DiffAnswer, DiffBody, DiffRequest, DiffSnapshot, DiffSource, FileDiff};
+use cairn_repo::{DiffAnswer, DiffBody, DiffRequest, DiffSnapshot, DiffSource, FileDiff, Sides};
 use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement, MouseDownEvent,
     MouseMoveEvent, ParentElement, Pixels, Point, Render, SharedString, Styled, Subscription, Task,
@@ -38,6 +40,9 @@ use crate::theme::{ActivePalette, Palette};
 use body::{Chars, DiffRowsElement, Drawn, Spot};
 use document::{At, Document, Options, Side};
 use geometry::{Geometry, Metrics, Numbers, Scroll};
+use pictures::Pictures;
+
+pub use body::thousands;
 use staging::Applying;
 
 /// Lines of context a file opens with, git's own default.
@@ -75,6 +80,12 @@ pub struct DiffView {
     /// Lines of context to show, and the lines shown beyond it, by number on the new side.
     context: u32,
     revealed: Vec<Range<u32>>,
+    /// The user wants the open file's diff however long it is.
+    unlimited: bool,
+
+    pictures: Option<Pictures>,
+    /// The pictures of the diff shown, on their way.
+    decoding: Option<Task<()>>,
 
     geometry: Geometry,
     metrics: Option<Metrics>,
@@ -96,6 +107,8 @@ pub struct DiffView {
     hovered: Option<(usize, Side)>,
 
     applying: Option<Applying>,
+    /// It shows whole files for another view, and no diff.
+    plain: Option<plain::Plain>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -179,6 +192,15 @@ impl DiffView {
                 cx.notify();
             }),
         ];
+        Self::empty(operations, selection, subscriptions, cx)
+    }
+
+    fn empty(
+        operations: Operations,
+        selection: Entity<Selection>,
+        subscriptions: Vec<Subscription>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             operations,
             selection,
@@ -193,6 +215,9 @@ impl DiffView {
             layouts: 0,
             context: CONTEXT,
             revealed: Vec::new(),
+            unlimited: false,
+            pictures: None,
+            decoding: None,
             geometry: Geometry::default(),
             metrics: None,
             scroll: Scroll::default(),
@@ -206,6 +231,7 @@ impl DiffView {
             drag: None,
             hovered: None,
             applying: None,
+            plain: None,
             _subscriptions: subscriptions,
         }
     }
@@ -232,6 +258,8 @@ impl DiffView {
         }
         if self.open.is_none() {
             self.shown = None;
+            self.decoding = None;
+            self.set_pictures(None, cx);
             self.reset();
             self.drawn = HashMap::new();
             self.slow_timer = None;
@@ -242,6 +270,7 @@ impl DiffView {
             }
         } else if !same_file {
             self.reset();
+            self.set_pictures(None, cx);
             self.slow = false;
             self.slow_timer = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(LINGER).await;
@@ -257,6 +286,7 @@ impl DiffView {
     /// Forgets everything that was about the file open before.
     fn reset(&mut self) {
         self.context = self.open.as_ref().map_or(CONTEXT, |open| open.context);
+        self.unlimited = false;
         self.revealed.clear();
         self.picked = None;
         self.chars = None;
@@ -286,6 +316,7 @@ impl DiffView {
         let mut request = open.clone();
         request.ignore_whitespace = self.settings.ignore_whitespace;
         request.context = request.context.max(self.context);
+        request.unlimited = self.unlimited;
         if self.revealed.is_empty() {
             request.context = self.context;
         }
@@ -349,6 +380,7 @@ impl DiffView {
             }
             _ => {
                 self.show(request, Some(diff), Body::State, cx);
+                self.show_pictures(answer.picture.clone(), cx);
                 return;
             }
         };
@@ -385,6 +417,23 @@ impl DiffView {
                 if view.layouts == id && view.open.as_ref() == Some(&request) {
                     view.show(request, Some(diff), rows(document), cx);
                 }
+            });
+        }));
+    }
+
+    /// Shows the two sides of a changed picture once they are decoded.
+    fn show_pictures(&mut self, sides: Option<Sides>, cx: &mut Context<Self>) {
+        let Some(sides) = sides else {
+            self.set_pictures(None, cx);
+            return;
+        };
+        let decoded = cx.background_spawn(async move { Pictures::decode(&sides) });
+        // Dropped, and so forgotten, when another answer is shown first.
+        self.decoding = Some(cx.spawn(async move |this, cx| {
+            let pictures = decoded.await;
+            let _ = this.update(cx, |view, cx| {
+                view.decoding = None;
+                view.set_pictures(pictures, cx);
             });
         }));
     }
@@ -428,6 +477,7 @@ impl DiffView {
         let answer = DiffAnswer {
             request: request.clone(),
             diff: Some(diff.clone()),
+            picture: None,
         };
         let own = document::text_of(diff);
         // Large ones take the same way as a new diff, and the old layout stays until then.
@@ -470,6 +520,7 @@ impl DiffView {
         let place = self.is_current().then(|| self.place()).flatten();
         let applied = self.applying.take();
         self.layout = None;
+        self.decoding = None;
         self.shown = Some(Shown {
             request,
             diff,
@@ -1009,6 +1060,18 @@ impl DiffView {
     }
 }
 
+/// What a view with no diff has in place of a question.
+fn no_request() -> DiffRequest {
+    DiffRequest {
+        source: DiffSource::Untracked,
+        path: cairn_repo::RepoPath::new(""),
+        from: None,
+        context: 0,
+        ignore_whitespace: false,
+        unlimited: false,
+    }
+}
+
 /// Whether two requests are about the same file and the same sides of it. An untracked file is the
 /// same one once some of it is staged.
 fn is_same_file(before: &DiffRequest, now: &DiffRequest) -> bool {
@@ -1032,12 +1095,12 @@ impl Focusable for DiffView {
 }
 
 impl Render for DiffView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_cursor_in_view();
         let palette = cx.palette().clone();
-        let header = self.header(cx).into_any_element();
+        let header = (self.plain.is_none()).then(|| self.header(cx).into_any_element());
         let conflict = self.conflict(cx);
-        let content = match self.state(cx) {
+        let content = match self.state(window, cx) {
             Some(state) => state,
             None => div()
                 .relative()
@@ -1047,7 +1110,18 @@ impl Render for DiffView {
                 .child(Scrollbar::horizontal(&self.scroll).id("diff-scroll-x"))
                 .context_menu({
                     let view = cx.entity();
-                    move |menu, _, cx| view.read(cx).menu(menu)
+                    move |menu, window, cx| {
+                        let (menu, own) = {
+                            let view = view.read(cx);
+                            let own = view.plain.as_ref().zip(view.cursor);
+                            let own = own.map(|(plain, line)| (plain.menu.clone(), line));
+                            (view.menu(menu), own)
+                        };
+                        match own {
+                            Some((add, line)) => add(menu, line, window, cx),
+                            None => menu,
+                        }
+                    }
                 })
                 .into_any_element(),
         };
@@ -1061,7 +1135,11 @@ impl Render for DiffView {
         let root = div()
             .id("diff")
             .debug_selector(|| "diff".to_owned())
-            .key_context(keys::CONTEXT)
+            .key_context(
+                self.plain
+                    .as_ref()
+                    .map_or(keys::CONTEXT, |plain| plain.context),
+            )
             .track_focus(&self.focus)
             .on_action(cx.listener(|view, _: &crate::actions::CloseFile, _, cx| {
                 if !view.escape(cx) {
@@ -1075,7 +1153,12 @@ impl Render for DiffView {
             )
             .on_action(
                 cx.listener(|view, _: &crate::actions::ToggleWhitespace, _, cx| {
-                    view.toggle_whitespace(cx);
+                    // Not a diff's to ignore: the view around it has its own way.
+                    if view.plain.is_some() {
+                        cx.propagate();
+                    } else {
+                        view.toggle_whitespace(cx);
+                    }
                 }),
             );
         on!(root,
@@ -1107,7 +1190,7 @@ impl Render for DiffView {
         .flex()
         .flex_col()
         .bg(palette.background)
-        .child(header)
+        .children(header)
         .children(conflict)
         .child(div().flex_1().min_h_0().child(content))
     }

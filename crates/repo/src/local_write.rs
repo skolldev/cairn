@@ -48,6 +48,17 @@ pub enum LocalWrite {
     /// Put back what a Job discarded, from the copy it kept. Changes nothing if one of the files
     /// has changed since.
     RestoreDiscarded(Oid),
+    /// Write this file into the worktree as it was in the commit `from`, over whatever is there:
+    /// `git restore --source=<from> -- <path>`. The index stays as it is, so the difference shows
+    /// as unstaged. The caller confirms it first.
+    ///
+    /// A copy of what was there is kept, and offered back, as of a [`Discard`](Self::Discard).
+    /// Fails, changing nothing, if the commit doesn't have the file, or if a directory with files
+    /// in it is in its place.
+    RestoreFile {
+        path: RepoPath,
+        from: Oid,
+    },
     Commit(CommitRequest),
     /// `git switch --detach` to this commit.
     SwitchDetached(Oid),
@@ -101,6 +112,13 @@ pub enum LocalWrite {
     },
     /// The second Job of a Pull: bring HEAD up to its upstream, just fetched.
     IntegrateUpstream(PullMode),
+    /// Any of [`Merge`](Self::Merge), [`Rebase`](Self::Rebase) and
+    /// [`IntegrateUpstream`](Self::IntegrateUpstream) in spite of local changes: git stashes them
+    /// first, and puts them back once it has ended, however many conflicts it stops in before.
+    /// If they conflict themselves, they stay in the stash and the Job fails with git's word on
+    /// it, though the rest is done. [`JobSnapshot::autostash`](crate::JobSnapshot::autostash)
+    /// says when a failed Job offers this.
+    Autostash(Box<LocalWrite>),
     /// Go on with the merge, rebase, cherry-pick or revert git stopped in, with this commit
     /// message, or the one git prepared. A step of `git am`, or of a rebase that runs on it,
     /// takes no other message than its patch's.
@@ -214,6 +232,14 @@ impl LocalWrite {
             }
         }
         Self::Unstage(paths)
+    }
+
+    /// What it does, whether or not local changes are stashed for it.
+    pub fn plain(&self) -> &Self {
+        match self {
+            Self::Autostash(inner) => inner,
+            write => write,
+        }
     }
 
     /// This write as a Job's Snapshot names it, with no credentials in a URL.

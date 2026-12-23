@@ -197,6 +197,7 @@ impl Operations {
                 })
             })
             .separator();
+        let menu = self.compare_commit(menu, &id, cx);
         let menu = match self.web(None, cx) {
             Some(web) => open(
                 menu,
@@ -301,6 +302,7 @@ impl Operations {
                 self.does(move |this, window, cx| this.delete_branch(&name, window, cx))
             })
             .separator();
+        let menu = self.compare_ref(menu, entry, cx);
         let menu = self.in_graph(menu, &entry.name, cx).separator();
         let menu = self.on_the_web(menu, there, cx);
         copy(menu, "Copy name", name)
@@ -331,6 +333,7 @@ impl Operations {
                 self.does(move |this, window, cx| this.delete_remote_branch(&full, window, cx))
             })
             .separator();
+        let menu = self.compare_ref(menu, entry, cx);
         let menu = self.in_graph(menu, &full, cx).separator();
         let menu = self.on_the_web(menu, there, cx);
         copy(menu, "Copy name", short)
@@ -378,6 +381,7 @@ impl Operations {
                 self.does(move |this, window, cx| this.delete_tag(&name, window, cx))
             })
             .separator();
+        let menu = self.compare_ref(menu, entry, cx);
         let menu = self.in_graph(menu, &full, cx).separator();
         let menu = match self.web(None, cx) {
             Some(web) => open(menu, format!("Open on {}", web.site()), web.tag(&name)),

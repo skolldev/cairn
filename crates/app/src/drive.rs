@@ -3,13 +3,13 @@
 //! them and takes the pictures. Positions are in logical pixels from the window's top left,
 //! below its title bar.
 //!
-//! `click X Y [COUNT]`, `right X Y`, `move X Y`, `drag X1 Y1 X2 Y2`, `scroll X Y LINES`,
+//! `click X Y [COUNT]`, `ctrl X Y` (a click with Ctrl, or with Cmd on macOS), `right X Y`, `move X Y`, `drag X1 Y1 X2 Y2`, `scroll X Y LINES`,
 //! `key KEYSTROKE`, `type TEXT`, `size W H`, `quit`. `flick X Y PIXELS FRAMES` scrolls by that much
 //! in each frame, and prints what the frames cost to build and paint: see `frame_overlay`.
 
 use gpui::{
-    AnyWindowHandle, App, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, point, px, size,
+    AnyWindowHandle, App, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, point, px, size,
 };
 
 pub fn enabled() -> bool {
@@ -52,6 +52,19 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
                 click(MouseButton::Left, at(0), at(0), click_count, window, cx);
             }
         }
+        "ctrl" => {
+            move_to(at(0), None, window, cx);
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: at(0),
+                    modifiers: gpui::Modifiers::secondary_key(cx),
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        }
         "right" => click(MouseButton::Right, at(0), at(0), 1, window, cx),
         "drag" => click(MouseButton::Left, at(0), at(2), 1, window, cx),
         "move" => move_to(at(0), None, window, cx),
@@ -70,7 +83,9 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
         // It wants a `&'static str`, and a script presses few keys.
         "key" => match Keystroke::parse(Box::leak(rest.to_owned().into_boxed_str())) {
             Ok(keystroke) => {
-                window.dispatch_keystroke(keystroke, cx);
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                // A focused button is pressed when its key is let go.
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
             }
             Err(e) => eprintln!("drive: {e}"),
         },

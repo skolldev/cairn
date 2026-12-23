@@ -108,6 +108,7 @@ impl GraphView {
                     .menu("Stash changes…", Box::new(actions::StashChanges))
                 });
             }
+            Selected::Comparison(_) => {}
             Selected::Commit(commit) => {
                 let badges = self.badges.get(&Key::of(&commit)).to_vec();
                 // A stash is a commit only to git.
@@ -211,6 +212,7 @@ impl GraphView {
                 return;
             }
             Selected::Commit(commit) => commit,
+            Selected::Comparison(_) => return,
         };
         let badges = self.badges.get(&Key::of(&commit)).to_vec();
         let stays = |badge: &Badge| matches!(badge.kind, Kind::Current | Kind::Stash);

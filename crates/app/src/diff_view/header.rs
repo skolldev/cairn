@@ -15,7 +15,7 @@ use super::geometry::HEADING;
 use super::keys::{self, CONTEXT};
 use super::staging::{Act, Staging, Target, count};
 use super::{CONTEXTS, DiffView, WHOLE_FILE};
-use crate::actions::{CloseFile, ToggleDiffLayout, ToggleWhitespace};
+use crate::actions::{BlameFile, CloseFile, FileHistory, ToggleDiffLayout, ToggleWhitespace};
 use crate::settings::DiffLayout;
 use crate::theme::{ActivePalette, Palette};
 
@@ -53,6 +53,26 @@ impl DiffView {
                     .map(|open| self.title(open, diff, &palette)),
             )
             .child(self.tools(cx))
+    }
+
+    /// Whether git knows the file, so that there is something to say of who changed it.
+    fn is_tracked(&self) -> bool {
+        let source = self.open.as_ref().map(|open| &open.source);
+        source.is_some_and(|source| *source != DiffSource::Untracked)
+    }
+
+    /// Whether the file is there to be blamed, and not deleted.
+    pub fn can_be_blamed(&self) -> bool {
+        let deleted = |shown: &super::Shown| {
+            let diff = shown.diff.as_deref();
+            diff.is_some_and(|diff| diff.new_path.is_none())
+        };
+        self.is_tracked() && !(self.is_current() && self.shown.as_ref().is_some_and(deleted))
+    }
+
+    /// Whether it shows one version of the file whose history is open.
+    fn in_history(&self, cx: &gpui::App) -> bool {
+        self.selection.read(cx).history().is_some()
     }
 
     /// The file, what happened to it, and what is compared.
@@ -215,18 +235,35 @@ impl DiffView {
                     .on_click(cx.listener(|view, _, _, cx| view.toggle_wrap(cx))),
             )
             .child(gap())
+            .when(!self.in_history(cx), |tools| {
+                tools.child(
+                    tool("diff-history", IconName::FileClock, &FileHistory)
+                        .disabled(!self.is_tracked())
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(FileHistory), cx);
+                        }),
+                )
+            })
+            .child(
+                tool("diff-blame", IconName::UserSearch, &BlameFile)
+                    .disabled(!self.can_be_blamed())
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(BlameFile), cx)),
+            )
             .child(
                 tool("diff-edit", IconName::SquarePen, &keys::OpenInEditor)
                     .on_click(cx.listener(|view, _, window, cx| view.open_in_editor(window, cx))),
             )
-            .child(
-                tool("diff-close", IconName::X, &CloseFile).on_click(cx.listener(
-                    |view, _, _, cx| {
-                        view.selection
-                            .update(cx, |selection, cx| selection.close_file(cx));
-                    },
-                )),
-            )
+            // The history around it has one of its own.
+            .when(!self.in_history(cx), |tools| {
+                tools.child(
+                    tool("diff-close", IconName::X, &CloseFile).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.selection
+                                .update(cx, |selection, cx| selection.close_file(cx));
+                        },
+                    )),
+                )
+            })
     }
 
     /// The row above a hunk: what was left out, git's `@@` line, and what can be done to it.
@@ -289,6 +326,7 @@ impl DiffView {
                     .min_w_0()
                     .flex()
                     .gap_3()
+                    .pr_3()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .font_family(mono)
@@ -404,6 +442,9 @@ impl DiffView {
         let mut menu = menu
             .action_context(self.focus.clone())
             .menu("Copy", Box::new(keys::CopySelection));
+        if self.plain.is_some() {
+            return menu;
+        }
         if let (Some(staging), Some(target)) = (self.staging(), self.target()) {
             let what = match &target {
                 Target::Lines(lines) => count(lines.len()),
@@ -415,7 +456,11 @@ impl DiffView {
                 menu = menu.menu_with_enable(label, act.action(), staging.is_ok());
             }
         }
+        let tracked = self.is_tracked();
         menu.separator()
+            .menu_with_enable("File history", Box::new(FileHistory), tracked)
+            .menu_with_enable("Blame", Box::new(BlameFile), self.can_be_blamed())
+            .separator()
             .menu("Open in editor", Box::new(keys::OpenInEditor))
     }
 
