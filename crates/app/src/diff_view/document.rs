@@ -309,7 +309,9 @@ impl Document {
         let own = self.rows.get(row)?.lines().find_map(number);
         own.or_else(|| {
             let part = &self.parts[self.part_of(row)?];
-            let above = self.rows[part.rows.start..row].iter().rev();
+            // A part's heading is above its rows, and where its first line is.
+            let start = part.rows.start;
+            let above = self.rows[start..row.max(start)].iter().rev();
             let above = above.flat_map(|row| row.lines()).find_map(number);
             let start = match side {
                 Side::Old => part.old,
@@ -693,6 +695,26 @@ mod tests {
         assert_eq!(document.below.as_ref().unwrap().lines, 35..41);
         assert_eq!(document.changes.len(), 2);
         assert_eq!((document.added, document.removed), (2, 2));
+    }
+
+    #[test]
+    fn every_row_has_a_place_in_the_file_a_heading_too() {
+        for split in [false, true] {
+            let mut options = options(3, 40);
+            options.split = split;
+            let document = Document::new(wide(), options);
+            let heading = document.parts[1].rows.start - 1;
+            assert_eq!(document.rows[heading], Row::Heading(1));
+            // Seen red: looking for a line above the heading in its own part was a panic, as
+            // when lines were chosen by dragging onto one and the layout then changed.
+            for side in [Side::Old, Side::New] {
+                assert_eq!(document.number_of(side, heading), Some(28));
+                let rows = 0..document.rows.len();
+                assert!(rows.clone().all(|row| {
+                    document.number_of(side, row).is_some() || document.rows[row] == Row::Tail
+                }));
+            }
+        }
     }
 
     #[test]
