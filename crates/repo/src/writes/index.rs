@@ -36,11 +36,10 @@ fn is_plain_directory(write: &Write, path: &[u8]) -> bool {
         })
 }
 
+type Paths<'p> = Vec<&'p [u8]>;
+
 /// Splits off the paths the index has as submodules.
-fn submodules<'p>(
-    write: &Write,
-    paths: Vec<&'p [u8]>,
-) -> Result<(Vec<&'p [u8]>, Vec<&'p [u8]>), String> {
+fn submodules<'p>(write: &Write, paths: Paths<'p>) -> Result<(Paths<'p>, Paths<'p>), String> {
     if paths.is_empty() {
         return Ok((Vec::new(), paths));
     }
