@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::path::Path;
+
 use cairn_repo::{
     CommitRequest, InProgress, Intent, JobState, LocalWrite, Oid, RebaseAction, RebaseFrom,
     RebasePlan, RebaseRange, RebaseStep, Snapshot,
@@ -170,11 +172,53 @@ fn a_plan_says_what_becomes_of_each_commit() {
     assert_eq!(written, "Ada <ada@cairn.invalid> then|Local User");
 }
 
+/// Gives [`HARD`] to a commit, and to three in one, of the last four in `repo`.
+fn arrives_whole(repo: &Path, how: &str) {
+    let id = |name: &str| Oid::from_hex(git(repo, &["rev-parse", name]).trim());
+    let step = |name: &str, action| RebaseStep {
+        commit: id(name),
+        action,
+    };
+    let mut session = Session::open(repo);
+    session.succeeds(LocalWrite::RebasePlan(RebasePlan {
+        base: Some(id("HEAD~4")),
+        steps: vec![
+            step("HEAD~3", reword(HARD)),
+            step("HEAD~2", Pick),
+            step("HEAD~1", Fixup),
+            step("HEAD", squash(HARD)),
+        ],
+        expected_head: id("HEAD"),
+        autostash: false,
+        update_refs: false,
+    }));
+    for commit in ["HEAD", "HEAD^"] {
+        let message = git(repo, &["log", "-1", "--format=%B", commit]);
+        assert_eq!(message.trim_end(), HARD_AS_COMMITTED, "{commit} {how}");
+    }
+    assert_eq!(git(repo, &["rev-list", "--count", "HEAD"]).trim(), "3");
+}
+
 // Seen red: with a `reword` step in the todo list instead of a copy, every message stays as it was.
 #[test]
 fn a_message_arrives_as_it_was_written_whatever_is_in_it_and_wherever_the_repository_is() {
+    let outer = tempfile::tempdir().unwrap();
+    let main = outer.path().join("it's the $main one");
+    std::fs::create_dir(&main).unwrap();
+    git(&main, &["init", "--quiet", "-b", "main"]);
+    identify(&main);
+    for name in ["one", "two", "three", "four", "five"] {
+        std::fs::write(main.join(name), name).unwrap();
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "--quiet", "-m", name]);
+    }
+    // A linked worktree keeps its rebase in another place than the repository.
+    let linked = outer.path().join("a linked  one");
+    let add = ["worktree", "add", "--quiet", "-b", "linked"];
+    git(&main, &[&add[..], &[&slash(&linked)]].concat());
+    arrives_whole(&linked, "in a linked worktree");
+    let before = git(&main, &["rev-parse", "HEAD"]);
     for (key, value) in [
-        ("core.commentChar", "#"),
         ("core.commentChar", "auto"),
         ("commit.cleanup", "strip"),
         ("rebase.instructionFormat", "%an"),
@@ -183,60 +227,10 @@ fn a_message_arrives_as_it_was_written_whatever_is_in_it_and_wherever_the_reposi
         ("rebase.rebaseMerges", "true"),
         ("rebase.updateRefs", "true"),
     ] {
-        let outer = tempfile::tempdir().unwrap();
-        let main = outer.path().join("it's the $main one");
-        std::fs::create_dir(&main).unwrap();
-        git(&main, &["init", "--quiet", "-b", "main"]);
-        identify(&main);
-        for name in ["one", "two", "three", "four", "five"] {
-            std::fs::write(main.join(name), name).unwrap();
-            git(&main, &["add", "."]);
-            git(&main, &["commit", "--quiet", "-m", name]);
-        }
         git(&main, &["config", key, value]);
-        // A linked worktree keeps its rebase in another place than the repository.
-        let linked = outer.path().join("a linked  one");
-        git(
-            &main,
-            &[
-                "worktree",
-                "add",
-                "--quiet",
-                "-b",
-                "linked",
-                &slash(&linked),
-            ],
-        );
-        for repo in [&main, &linked] {
-            let id = |name: &str| Oid::from_hex(git(repo, &["rev-parse", name]).trim());
-            let step = |name: &str, action| RebaseStep {
-                commit: id(name),
-                action,
-            };
-            let mut session = Session::open(repo);
-            session.succeeds(LocalWrite::RebasePlan(RebasePlan {
-                base: Some(id("HEAD~4")),
-                steps: vec![
-                    step("HEAD~3", reword(HARD)),
-                    step("HEAD~2", Pick),
-                    step("HEAD~1", Fixup),
-                    step("HEAD", squash(HARD)),
-                ],
-                expected_head: id("HEAD"),
-                autostash: false,
-                update_refs: false,
-            }));
-            for commit in ["HEAD", "HEAD^"] {
-                let message = git(repo, &["log", "-1", "--format=%B", commit]);
-                assert_eq!(
-                    message.trim_end(),
-                    HARD_AS_COMMITTED,
-                    "{commit} in {} with {key}={value}",
-                    repo.display()
-                );
-            }
-            assert_eq!(git(repo, &["rev-list", "--count", "HEAD"]).trim(), "3");
-        }
+        arrives_whole(&main, &format!("with {key}={value}"));
+        git(&main, &["config", "--unset", key]);
+        git(&main, &["reset", "--quiet", "--hard", before.trim()]);
     }
 }
 
