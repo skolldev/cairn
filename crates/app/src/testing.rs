@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 use cairn_repo::{Intent, JobKind, JobState};
 use cairn_write::{Git, Invocation, JobClass};
 use gpui::{
-    Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext,
-    VisualTestContext,
+    AppContext as _, Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    TestAppContext, VisualTestContext,
 };
 
-use crate::Workspace;
 use crate::jobs::Banner;
 use crate::recent::RecentRepos;
+use crate::workspace::Workspace;
 
 /// Points git at an empty home, once per test binary, so a developer's config can't change
 /// the result. Runs before anything spawns git.
@@ -157,21 +157,28 @@ pub fn open_with_recent<'a>(
     // Real git runs on the service's threads, so the executor must wait for them.
     cx.executor().allow_parking();
     cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::fetch::bind_keys(cx);
+        crate::init(cx);
     });
     let exited = Rc::new(Cell::new(false));
     let exit = exited.clone();
     let path = repo.map(Path::to_path_buf);
-    let (workspace, cx) = cx.add_window_view(move |window, cx| {
-        Workspace::new(
-            path,
-            RecentRepos::load(recent),
-            Rc::new(move |_| exit.set(true)),
-            window,
-            cx,
-        )
+    let made = Rc::new(std::cell::RefCell::new(None));
+    let workspace = made.clone();
+    // Under the same root as the real window, which draws dialogs, menus and notifications.
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let workspace = cx.new(|cx| {
+            Workspace::new(
+                path,
+                RecentRepos::load(recent),
+                Rc::new(move |_| exit.set(true)),
+                window,
+                cx,
+            )
+        });
+        *made.borrow_mut() = Some(workspace.clone());
+        gpui_component::Root::new(workspace, window, cx)
     });
+    let workspace = workspace.borrow_mut().take().expect("the window was made");
     App {
         cx,
         workspace,

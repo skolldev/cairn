@@ -15,9 +15,9 @@ use gpui::{
     prelude::*,
 };
 
-use crate::Workspace;
+use crate::commit_panel::CommitPanel;
 use crate::refs_view::RefsView;
-use crate::status_view::StatusView;
+use crate::workspace::Workspace;
 
 #[cfg(target_os = "macos")]
 mod metal;
@@ -119,7 +119,7 @@ impl Probe {
         &self,
         root: Div,
         refs: Entity<RefsView>,
-        status: Entity<StatusView>,
+        status: Entity<CommitPanel>,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Div {

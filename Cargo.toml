@@ -31,6 +31,8 @@ gix-diff = { version = "=0.71.0", features = ["sha1"] }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 gpui-component = { version = "=1.1.0", default-features = false, features = ["gpui-pre"] }
+# The icons its widgets draw. Pinned with it.
+gpui-kit-assets = "=1.1.0"
 
 async-channel = "2.5.0"
 # The Budget harness's Metal hook: the version gpui_platform_macos uses.

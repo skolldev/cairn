@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cairn_repo::{Intent, JobId, JobKind, JobSnapshot, JobState};
+use cairn_repo::{Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite};
 use gpui::{
     Context, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled, Task, Window,
     div, prelude::*, rgb,
@@ -157,8 +157,55 @@ fn title(kind: &JobKind) -> String {
         JobKind::Stash { .. } => "git stash push".to_owned(),
         JobKind::SwitchToRemote { remote } => format!("git switch --track {}", remote.short()),
         JobKind::Fetch => "git fetch".to_owned(),
-        JobKind::Push => "git push".to_owned(),
+        JobKind::Push(_) => "git push".to_owned(),
+        JobKind::PullFetch => "git pull".to_owned(),
+        JobKind::Clone { url, .. } => format!("git clone {url}"),
+        JobKind::Init { path } => format!("git init {}", path.display()),
+        JobKind::Write(write) => write_title(write),
     }
+}
+
+/// The same for a Local write Job.
+fn write_title(write: &LocalWrite) -> String {
+    let command = match write {
+        LocalWrite::Stage(_) | LocalWrite::StageAll | LocalWrite::MarkResolved(_) => "add",
+        LocalWrite::Unstage(_) | LocalWrite::UnstageAll | LocalWrite::Discard(_) => "restore",
+        LocalWrite::ApplyPatch { .. } => "apply",
+        LocalWrite::Commit(_) => "commit",
+        LocalWrite::SwitchDetached(id) => return format!("git switch --detach {}", id.short(10)),
+        LocalWrite::CreateBranch { name, switch, .. } if *switch => {
+            return format!("git switch -c {name}");
+        }
+        LocalWrite::CreateBranch { name, .. } => return format!("git branch {name}"),
+        LocalWrite::RenameBranch { from, to } => return format!("git branch -m {from} {to}"),
+        LocalWrite::DeleteBranch { name, force } => {
+            return format!("git branch {} {name}", if *force { "-D" } else { "-d" });
+        }
+        LocalWrite::SetUpstream { .. } => "branch",
+        LocalWrite::CreateTag { name, .. } => return format!("git tag {name}"),
+        LocalWrite::DeleteTag(name) => return format!("git tag -d {name}"),
+        LocalWrite::Merge { what, .. } => return format!("git merge {what}"),
+        LocalWrite::Rebase { onto } => return format!("git rebase {onto}"),
+        LocalWrite::CherryPick(_) => "cherry-pick",
+        LocalWrite::Revert(_) => "revert",
+        LocalWrite::Reset { to, .. } => return format!("git reset {}", to.short(10)),
+        LocalWrite::IntegrateUpstream(_) => "pull",
+        LocalWrite::Continue { .. } => return "Continue".to_owned(),
+        LocalWrite::Skip => return "Skip".to_owned(),
+        LocalWrite::Abort => return "Abort".to_owned(),
+        LocalWrite::TakeSide { .. } => "checkout",
+        LocalWrite::OpenMergetool(path) => return format!("git mergetool {path}"),
+        LocalWrite::StashPush { .. } => "stash push",
+        LocalWrite::StashApply { pop, .. } if *pop => "stash pop",
+        LocalWrite::StashApply { .. } => "stash apply",
+        LocalWrite::StashDrop(_) => "stash drop",
+        LocalWrite::AddRemote { .. }
+        | LocalWrite::RenameRemote { .. }
+        | LocalWrite::SetRemoteUrl { .. }
+        | LocalWrite::RemoveRemote(_) => "remote",
+        LocalWrite::WriteCommitGraph => "commit-graph write",
+    };
+    format!("git {command}")
 }
 
 impl EventEmitter<StopJob> for JobsView {}

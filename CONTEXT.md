@@ -42,6 +42,17 @@ A Job that talks to a remote. It stops only when the user asks.
 A Job that changes the local repository. Once started it always runs to completion.
 _Avoid_: Write (alone, because a push also writes)
 
+**Local write**:
+One change to the local repository as data, such as a commit or a branch's deletion. Each runs as one Local write Job.
+_Avoid_: Operation, command
+
+**Working tree row**:
+The first row of the graph, which stands for the files as they are now. It is always there, a child of HEAD, whether or not anything has changed.
+_Avoid_: WIP
+
+**Selection**:
+What the window shows: the graph row that is selected, and the file whose diff is open. Every panel follows it.
+
 **Prompt**:
 A question that git, or a program git runs such as `ssh`, asks the user before a Job can go on. Cairn either shows it or makes it fail. A Job never waits on one.
 _Avoid_: Dialog, popup (those are Cairn's own windows)

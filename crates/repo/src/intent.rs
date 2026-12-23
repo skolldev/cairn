@@ -1,0 +1,149 @@
+//! What the UI asks the Repo service for.
+
+use std::path::PathBuf;
+
+use crate::{JobId, LocalWrite, Oid, PullMode, PushRequest, RefName, RepoPath};
+#[cfg(doc)]
+use crate::{JobSnapshot, Snapshot};
+
+/// Something the user wants from the repository.
+#[derive(Debug, Clone)]
+pub enum Intent {
+    /// Open the repository at this path, replacing any open one, and read its refs and status.
+    Open(PathBuf),
+    /// Switch the open repository to this local branch: `git switch`, run as a Local
+    /// write Job. It never creates a branch, not even from a remote-tracking one.
+    Switch(String),
+    /// Stash and switch: stash the local changes, then make the switch `to` names, as
+    /// [`Intent::Switch`] or [`Intent::SwitchToRemote`] does, as two Local write Jobs. The
+    /// switch starts only if the stash succeeded, and not once a Quit has begun. `untracked`
+    /// stashes untracked files too. [`JobSnapshot::stash_and_switch`] says when a failed
+    /// switch offers this.
+    StashAndSwitch { to: SwitchTarget, untracked: bool },
+    /// Switch to this remote-tracking branch, such as `refs/remotes/origin/feature/x`, as a
+    /// Local write Job. The Job reads the local branches first. If one tracks it, the Job
+    /// switches to that branch as [`Intent::Switch`] does: the one named after the remote
+    /// branch (`feature/x`) if several track it, or else the first by name. If none does, it
+    /// runs `git switch --track`, which creates `feature/x` tracking it. A local `feature/x`
+    /// that tracks something else makes git refuse, and the Job fails with git's error.
+    SwitchToRemote(RefName),
+    /// Fetch every remote, pruning what they deleted: `git fetch --all --prune`, run as a
+    /// Network Job beside any Local write Job.
+    Fetch,
+    /// Show ahead/behind counts for these local branches, the ones whose rows are on screen,
+    /// in place of those named before. Only a branch whose upstream exists is counted, and
+    /// [`Snapshot::Counts`] answers. Counting runs in the Background lane, and a count already
+    /// made for the same (local oid, upstream oid) is never made again.
+    ShowCounts(Vec<RefName>),
+    /// Push: run as a Network Job beside any Local write Job.
+    Push(PushRequest),
+    /// Pull: fetch the remote HEAD's branch tracks as a Network Job, then bring the branch up
+    /// to its upstream as a Local write Job. The second starts only if the first succeeded.
+    /// Fails with no upstream.
+    Pull(PullMode),
+    /// Clone `url` into the new directory `into`, as a Network Job that needs no open
+    /// repository. It opens nothing: its [`Snapshot::Job`] says when it is done.
+    Clone { url: String, into: PathBuf },
+    /// Make a repository at this path, which needs no open one either, as a Local write Job.
+    Init(PathBuf),
+    /// Change the open repository, as one Local write Job.
+    Write(LocalWrite),
+    /// Show the graph of these refs, from now on and in every repository opened later.
+    /// [`Snapshot::Graph`] answers now, and again whenever the refs move.
+    ShowGraph(GraphOptions),
+    /// Read what the graph's rows show of these commits: those on screen, and some around
+    /// them. [`Snapshot::Commits`] answers with all of them, in place of those asked for before.
+    ShowCommits(Vec<Oid>),
+    /// Read this commit's message and changed files. [`Snapshot::Commit`] answers.
+    ShowCommit(Oid),
+    /// Read this file's diff. [`Snapshot::Diff`] answers now, and again when the file or the
+    /// index changes under it. `None` ends that.
+    ShowDiff(Option<DiffRequest>),
+    /// Search every commit the graph shows, in the graph's order. [`Snapshot::Search`] answers
+    /// with the hits so far, until it is done. `None` ends the search.
+    Search(Option<SearchQuery>),
+    /// Stop this Network Job. A queued one ends at once and never starts. A running one's
+    /// git is killed, and refs are refreshed before it ends. Anything else, including a Local write Job or a Job that already ended, is
+    /// left alone.
+    Stop(JobId),
+    /// Quit: drop Read Jobs, stop Network Jobs and wait for every Local write Job, queued
+    /// ones included (ADR 0002). [`Snapshot::Quit`] follows once they have ended. A push
+    /// is stopped like any Network Job, so the caller confirms that first. A repository
+    /// can't be opened and no Job can start from here on.
+    Quit,
+    /// Quit without waiting: the only way out while a Local write Job runs. Whatever a
+    /// Quit would do, plus: [`Snapshot::Quit`] follows at once, no Local write Job's git
+    /// starts after that, and dropping the service no longer waits. A Local write Job whose
+    /// git is running isn't killed, but exiting the process closes its pipes and can kill it
+    /// mid-step, so the caller confirms this first.
+    ForceQuit,
+    /// Recheck: the user is looking again, as when the window gains focus. Reads again, in
+    /// full, every Slot whose last Snapshot was an error, and nothing else (ADR 0009). It
+    /// queues behind a running read as a refresh does. Counts never publish an error: a
+    /// failed count is tried again by the next count.
+    Recheck,
+}
+
+/// What a switch goes to: the second Job of a Stash and switch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SwitchTarget {
+    /// A local branch, by its short name, as [`Intent::Switch`] names it.
+    Branch(String),
+    /// A remote-tracking branch, by its full name, as [`Intent::SwitchToRemote`] names it.
+    Remote(RefName),
+}
+
+/// Which refs the graph starts from. HEAD always counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphOptions {
+    pub remotes: bool,
+    pub tags: bool,
+    pub stashes: bool,
+    /// Only these refs, whatever the others say, when there are any.
+    pub only: Vec<RefName>,
+}
+
+impl Default for GraphOptions {
+    fn default() -> Self {
+        Self {
+            remotes: true,
+            tags: true,
+            stashes: true,
+            only: Vec::new(),
+        }
+    }
+}
+
+/// One file's diff, and how to compute it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffRequest {
+    pub source: DiffSource,
+    pub path: RepoPath,
+    /// The path on the older side, when it was renamed.
+    pub from: Option<RepoPath>,
+    /// Lines of context around a change. git's own default is 3.
+    pub context: u32,
+    pub ignore_whitespace: bool,
+}
+
+/// The two sides of a diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffSource {
+    /// Index vs worktree.
+    Unstaged,
+    /// HEAD vs index.
+    Staged,
+    /// Nothing vs a file git doesn't track.
+    Untracked,
+    /// A commit's first parent, or nothing for a root commit, vs the commit.
+    Commit(Oid),
+    /// One commit vs another.
+    Between { from: Oid, to: Oid },
+}
+
+/// Matches a commit whose message, author's name or email holds the text, whatever the case,
+/// or whose id starts with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchQuery {
+    pub text: String,
+}

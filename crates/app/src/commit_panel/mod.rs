@@ -1,24 +1,44 @@
-//! The status Snapshots as plain lists: Staged, Unstaged and untracked files.
+//! The working tree's panel: Staged, Unstaged and untracked files, and the commit message.
 
 use std::sync::Arc;
 
 use cairn_repo::{ChangeKind, ChangesSnapshot, FileChange, UntrackedSnapshot};
 use gpui::{
-    AnyElement, Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
-    prelude::*, px, rgb,
+    AnyElement, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    div, prelude::*, px, rgb,
 };
+
+use crate::operations::Operations;
+use crate::selection::Selection;
 
 const DIM: u32 = 0x7d8590;
 const ERROR: u32 = 0xff7a90;
 
-#[derive(Default)]
-pub struct StatusView {
+pub struct CommitPanel {
+    _operations: Operations,
+    _selection: Entity<Selection>,
     staged: Option<Arc<ChangesSnapshot>>,
     unstaged: Option<Arc<ChangesSnapshot>>,
     untracked: Option<Arc<UntrackedSnapshot>>,
 }
 
-impl StatusView {
+impl CommitPanel {
+    pub fn new(
+        operations: Operations,
+        selection: Entity<Selection>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&selection, |_, _, cx| cx.notify()).detach();
+        Self {
+            _operations: operations,
+            _selection: selection,
+            staged: None,
+            unstaged: None,
+            untracked: None,
+        }
+    }
+
     pub fn set_staged(&mut self, snapshot: Arc<ChangesSnapshot>) {
         self.staged = Some(snapshot);
     }
@@ -52,7 +72,7 @@ impl StatusView {
     }
 }
 
-impl Render for StatusView {
+impl Render for CommitPanel {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("status")

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cairn_repo::{Intent, JobKind, JobState};
+use cairn_repo::{Intent, JobKind, JobState, PushRequest};
 use gpui::TestAppContext;
 
 use crate::jobs::Banner;
@@ -97,7 +97,11 @@ fn the_keyboard_shortcut_fetches(cx: &mut TestAppContext) {
 }
 
 fn press_shortcut(app: &mut App) {
-    app.cx.simulate_keystrokes(super::SHORTCUT);
+    app.cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-shift-f"
+    } else {
+        "ctrl-shift-f"
+    });
 }
 
 #[gpui::test]
@@ -177,11 +181,11 @@ fn stop_ends_a_queued_fetch_before_it_starts(cx: &mut TestAppContext) {
     );
     let mut app = open_with_remote(cx, &f.repo);
     // Network Jobs run one at a time, so a fetch queues behind a push the remote holds.
-    app.send(Intent::Push);
+    app.send(Intent::Push(PushRequest::Configured));
     app.until("the push is running", |app| {
-        app.jobs_seen()
-            .iter()
-            .any(|(kind, state)| *kind == JobKind::Push && *state == JobState::Running)
+        app.jobs_seen().iter().any(|(kind, state)| {
+            *kind == JobKind::Push(PushRequest::Configured) && *state == JobState::Running
+        })
     });
 
     app.click("toolbar:fetch");
@@ -198,15 +202,18 @@ fn stop_ends_a_queued_fetch_before_it_starts(cx: &mut TestAppContext) {
     release.release();
     // The marker: the push ends after the queue has dealt with the stopped fetch.
     app.until("the push is done", |app| {
-        app.jobs_seen()
-            .iter()
-            .any(|(kind, state)| *kind == JobKind::Push && *state == JobState::Done(Ok(())))
+        app.jobs_seen().iter().any(|(kind, state)| {
+            *kind == JobKind::Push(PushRequest::Configured) && *state == JobState::Done(Ok(()))
+        })
     });
 
     assert_eq!(
         app.jobs_seen(),
         [
-            (JobKind::Push, JobState::Done(Ok(()))),
+            (
+                JobKind::Push(PushRequest::Configured),
+                JobState::Done(Ok(()))
+            ),
             (JobKind::Fetch, JobState::Stopped)
         ]
     );

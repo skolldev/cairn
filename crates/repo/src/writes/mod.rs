@@ -1,0 +1,148 @@
+//! The Local write Jobs: how each [`LocalWrite`] runs git.
+
+mod branches;
+mod commit;
+mod index;
+mod integrate;
+mod remotes;
+mod stash;
+mod tags;
+
+use std::path::Path;
+
+use cairn_write::{Git, Invocation, JobClass, Output, StartGate};
+
+use crate::{LocalWrite, Refresh};
+
+/// What a Local write Job runs git with: where, the gate a Force quit closes, and where git's
+/// output goes as it is written.
+pub(crate) struct Write<'a> {
+    pub(crate) workdir: &'a Path,
+    pub(crate) gate: &'a StartGate,
+    pub(crate) output: &'a mut dyn FnMut(&[u8]),
+}
+
+impl Write<'_> {
+    /// Runs git to its end, showing what it and its hooks write. A failure is git's own words.
+    pub(crate) fn git<I>(&mut self, args: I) -> Result<Output, String>
+    where
+        I: IntoIterator,
+        I::Item: Into<std::ffi::OsString>,
+    {
+        self.run(Invocation::new(JobClass::LocalWrite, self.workdir).args(args))
+    }
+
+    /// Like [`git`](Self::git), with `stdin` as git's input.
+    pub(crate) fn git_with_stdin<I>(
+        &mut self,
+        args: I,
+        stdin: impl Into<Vec<u8>>,
+    ) -> Result<Output, String>
+    where
+        I: IntoIterator,
+        I::Item: Into<std::ffi::OsString>,
+    {
+        self.run(
+            Invocation::new(JobClass::LocalWrite, self.workdir)
+                .args(args)
+                .stdin(stdin),
+        )
+    }
+
+    /// Asks git something this Job needs to know, without showing it. Through the gate too, so
+    /// no git starts after a Force quit.
+    pub(crate) fn ask<I>(&self, args: I) -> Result<Output, String>
+    where
+        I: IntoIterator,
+        I::Item: Into<std::ffi::OsString>,
+    {
+        Git::shared()
+            .map_err(|e| e.to_string())?
+            .run(
+                &Invocation::new(JobClass::Read, self.workdir)
+                    .args(args)
+                    .through(self.gate),
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    fn run(&mut self, invocation: Invocation) -> Result<Output, String> {
+        let out = Git::shared()
+            .map_err(|e| e.to_string())?
+            .run_streaming(&invocation.through(self.gate), &mut *self.output)
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            return Ok(out);
+        }
+        // Some commands explain a failure on stdout, such as a merge's conflicts and a commit
+        // with nothing staged, and some say nothing at all.
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            out.stderr_text()
+        );
+        Err(if said.trim().is_empty() {
+            format!("git failed with {}", out.status)
+        } else {
+            said
+        })
+    }
+}
+
+impl LocalWrite {
+    /// Which Slots it can change.
+    pub(crate) fn refresh(&self) -> Refresh {
+        Refresh::RefsAndStatus
+    }
+
+    pub(crate) fn run(&self, write: &mut Write) -> Result<(), String> {
+        match self {
+            LocalWrite::Stage(paths) => index::stage(write, paths),
+            LocalWrite::StageAll => index::stage_all(write),
+            LocalWrite::Unstage(paths) => index::unstage(write, paths),
+            LocalWrite::UnstageAll => index::unstage_all(write),
+            LocalWrite::ApplyPatch { patch, to } => index::apply(write, patch, *to),
+            LocalWrite::Discard(paths) => index::discard(write, paths),
+            LocalWrite::Commit(request) => commit::commit(write, request),
+            LocalWrite::SwitchDetached(id) => branches::switch_detached(write, id),
+            LocalWrite::CreateBranch { name, at, switch } => {
+                branches::create(write, name, at.as_deref(), *switch)
+            }
+            LocalWrite::RenameBranch { from, to } => branches::rename(write, from, to),
+            LocalWrite::DeleteBranch { name, force } => branches::delete(write, name, *force),
+            LocalWrite::SetUpstream { branch, upstream } => {
+                branches::set_upstream(write, branch, upstream.as_ref())
+            }
+            LocalWrite::CreateTag { name, at, message } => {
+                tags::create(write, name, at.as_ref(), message.as_deref())
+            }
+            LocalWrite::DeleteTag(name) => tags::delete(write, name),
+            LocalWrite::Merge { what, mode } => integrate::merge(write, what, *mode),
+            LocalWrite::Rebase { onto } => integrate::rebase(write, onto),
+            LocalWrite::CherryPick(commits) => integrate::cherry_pick(write, commits),
+            LocalWrite::Revert(commits) => integrate::revert(write, commits),
+            LocalWrite::Reset { to, mode } => integrate::reset(write, to, *mode),
+            LocalWrite::IntegrateUpstream(mode) => integrate::upstream(write, *mode),
+            LocalWrite::Continue { message } => integrate::go_on(write, message.as_deref()),
+            LocalWrite::Skip => integrate::skip(write),
+            LocalWrite::Abort => integrate::abort(write),
+            LocalWrite::MarkResolved(paths) => integrate::mark_resolved(write, paths),
+            LocalWrite::TakeSide { paths, side } => integrate::take_side(write, paths, *side),
+            LocalWrite::OpenMergetool(path) => integrate::mergetool(write, path),
+            LocalWrite::StashPush {
+                message,
+                untracked,
+                paths,
+            } => stash::push(write, message.as_deref(), *untracked, paths),
+            LocalWrite::StashApply { stash, pop } => stash::apply(write, stash, *pop),
+            LocalWrite::StashDrop(stash) => stash::drop(write, stash),
+            LocalWrite::AddRemote { name, url } => remotes::add(write, name, url),
+            LocalWrite::RenameRemote { from, to } => remotes::rename(write, from, to),
+            LocalWrite::SetRemoteUrl { name, url } => remotes::set_url(write, name, url),
+            LocalWrite::RemoveRemote(name) => remotes::remove(write, name),
+            LocalWrite::WriteCommitGraph => write
+                .git(["commit-graph", "write", "--reachable", "--changed-paths"])
+                .map(drop),
+        }
+    }
+}

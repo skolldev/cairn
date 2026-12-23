@@ -12,11 +12,15 @@ use std::time::Duration;
 use cairn_repo::{Generation, RepoService, Snapshot};
 use gpui::{Context, Entity, Task, Window};
 
+use crate::commit_panel::CommitPanel;
+use crate::details_panel::DetailsPanel;
+use crate::diff_view::DiffView;
+use crate::graph_view::GraphView;
 use crate::jobs::JobsView;
 use crate::quit::QuitView;
 use crate::recent::RecentView;
 use crate::refs_view::RefsView;
-use crate::status_view::StatusView;
+use crate::repo_model::RepoModel;
 
 /// How long a drain waits for the next frame before going ahead without one. Several frames
 /// long, so a window that is drawing always drains on its frames.
@@ -25,19 +29,19 @@ const FRAMELESS_DRAIN: Duration = Duration::from_millis(100);
 /// The entities that show Snapshots.
 pub struct Views {
     pub refs: Entity<RefsView>,
-    pub status: Entity<StatusView>,
+    pub status: Entity<CommitPanel>,
     pub quit: Entity<QuitView>,
     pub jobs: Entity<JobsView>,
     pub recent: Entity<RecentView>,
+    pub repo: Entity<RepoModel>,
+    pub graph: Entity<GraphView>,
+    pub details: Entity<DetailsPanel>,
+    pub diff: Entity<DiffView>,
 }
 
 pub struct Bridge {
     service: Arc<RepoService>,
-    refs: Entity<RefsView>,
-    status: Entity<StatusView>,
-    quit: Entity<QuitView>,
-    jobs: Entity<JobsView>,
-    recent: Entity<RecentView>,
+    views: Views,
     /// The newest generation shown, per Slot. Generations of different Slots are unrelated.
     refs_shown: Option<Generation>,
     staged_shown: Option<Generation>,
@@ -45,6 +49,13 @@ pub struct Bridge {
     untracked_shown: Option<Generation>,
     /// The counts Slot publishes a generation more than once, so an equal one is newer too.
     counts_shown: Option<Generation>,
+    state_shown: Option<Generation>,
+    commits_shown: Option<Generation>,
+    commit_shown: Option<Generation>,
+    /// These publish a generation more than once too.
+    graph_shown: Option<Generation>,
+    diff_shown: Option<Generation>,
+    search_shown: Option<Generation>,
     /// A drain already ran this frame. The next-frame callback drains whatever came since.
     armed: bool,
     /// Ends the wait if no frame comes. Replacing it cancels the last one.
@@ -55,13 +66,7 @@ impl Bridge {
     pub fn new(
         service: Arc<RepoService>,
         woken: async_channel::Receiver<()>,
-        Views {
-            refs,
-            status,
-            quit,
-            jobs,
-            recent,
-        }: Views,
+        views: Views,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -78,16 +83,18 @@ impl Bridge {
         .detach();
         Self {
             service,
-            refs,
-            status,
-            quit,
-            jobs,
-            recent,
+            views,
             refs_shown: None,
             staged_shown: None,
             unstaged_shown: None,
             untracked_shown: None,
             counts_shown: None,
+            state_shown: None,
+            commits_shown: None,
+            commit_shown: None,
+            graph_shown: None,
+            diff_shown: None,
+            search_shown: None,
             armed: false,
             frameless_drain: None,
         }
@@ -126,9 +133,13 @@ impl Bridge {
             match snapshot {
                 Snapshot::Refs(refs) => {
                     if newer(&mut self.refs_shown, refs.generation, "refs", &refs.span) {
-                        self.recent
+                        self.views
+                            .recent
                             .update(cx, |view, cx| view.refs_shown(&refs, cx));
-                        self.refs.update(cx, |view, cx| {
+                        self.views
+                            .repo
+                            .update(cx, |repo, cx| repo.set_refs(refs.clone(), cx));
+                        self.views.refs.update(cx, |view, cx| {
                             view.set_snapshot(refs, cx);
                             cx.notify();
                         });
@@ -141,7 +152,7 @@ impl Bridge {
                         "staged",
                         &staged.span,
                     ) {
-                        self.status.update(cx, |view, cx| {
+                        self.views.status.update(cx, |view, cx| {
                             view.set_staged(staged);
                             cx.notify();
                         });
@@ -154,7 +165,7 @@ impl Bridge {
                         "unstaged",
                         &unstaged.span,
                     ) {
-                        self.status.update(cx, |view, cx| {
+                        self.views.status.update(cx, |view, cx| {
                             view.set_unstaged(unstaged);
                             cx.notify();
                         });
@@ -162,25 +173,79 @@ impl Bridge {
                 }
                 // The banner shows the newest Job; a waiting Quit reads them on its own.
                 Snapshot::Job(job) => {
-                    self.quit
+                    self.views
+                        .quit
                         .update(cx, |view, cx| view.record_job(job.clone(), cx));
-                    self.jobs.update(cx, |view, cx| view.record_job(job, cx));
+                    self.views
+                        .jobs
+                        .update(cx, |view, cx| view.record_job(job, cx));
                 }
                 Snapshot::Counts(counts) => {
-                    if self
-                        .counts_shown
-                        .is_some_and(|shown| shown > counts.generation)
-                    {
-                        tracing::debug!(parent: &counts.span, slot = "counts", generation = counts.generation.get(), "stale snapshot dropped");
-                    } else {
-                        self.counts_shown = Some(counts.generation);
-                        self.refs.update(cx, |view, cx| {
+                    if not_older(&mut self.counts_shown, counts.generation) {
+                        self.views.refs.update(cx, |view, cx| {
                             view.set_counts(counts);
                             cx.notify();
                         });
                     }
                 }
-                Snapshot::Quit => self.quit.update(cx, |view, cx| view.exit(cx)),
+                Snapshot::State(state) => {
+                    if newer(
+                        &mut self.state_shown,
+                        state.generation,
+                        "state",
+                        &state.span,
+                    ) {
+                        self.views
+                            .repo
+                            .update(cx, |repo, cx| repo.set_state(state, cx));
+                    }
+                }
+                Snapshot::Graph(graph) => {
+                    if not_older(&mut self.graph_shown, graph.generation) {
+                        self.views
+                            .graph
+                            .update(cx, |view, cx| view.set_graph(graph, cx));
+                    }
+                }
+                Snapshot::Commits(commits) => {
+                    if newer(
+                        &mut self.commits_shown,
+                        commits.generation,
+                        "commits",
+                        &commits.span,
+                    ) {
+                        self.views
+                            .graph
+                            .update(cx, |view, cx| view.set_commits(commits, cx));
+                    }
+                }
+                Snapshot::Commit(commit) => {
+                    if newer(
+                        &mut self.commit_shown,
+                        commit.generation,
+                        "commit",
+                        &commit.span,
+                    ) {
+                        self.views
+                            .details
+                            .update(cx, |view, cx| view.set_commit(commit, cx));
+                    }
+                }
+                Snapshot::Diff(diff) => {
+                    if not_older(&mut self.diff_shown, diff.generation) {
+                        self.views
+                            .diff
+                            .update(cx, |view, cx| view.set_diff(diff, cx));
+                    }
+                }
+                Snapshot::Search(search) => {
+                    if not_older(&mut self.search_shown, search.generation) {
+                        self.views
+                            .graph
+                            .update(cx, |view, cx| view.set_search(search, cx));
+                    }
+                }
+                Snapshot::Quit => self.views.quit.update(cx, |view, cx| view.exit(cx)),
                 Snapshot::Untracked(untracked) => {
                     if newer(
                         &mut self.untracked_shown,
@@ -188,7 +253,7 @@ impl Bridge {
                         "untracked",
                         &untracked.span,
                     ) {
-                        self.status.update(cx, |view, cx| {
+                        self.views.status.update(cx, |view, cx| {
                             view.set_untracked(untracked);
                             cx.notify();
                         });
@@ -215,6 +280,17 @@ fn newer(
         && let Some(slot) = cairn_budget::probe::Slot::from_name(slot)
     {
         crate::measure::mark(cairn_budget::probe::Mark::Drained(slot));
+    }
+    *shown = Some(generation);
+    true
+}
+
+/// Like [`newer`], for a Slot that publishes one generation more than once: an equal one is
+/// newer too.
+fn not_older(shown: &mut Option<Generation>, generation: Generation) -> bool {
+    if shown.is_some_and(|shown| shown > generation) {
+        tracing::debug!(generation = generation.get(), "stale snapshot dropped");
+        return false;
     }
     *shown = Some(generation);
     true

@@ -1,0 +1,256 @@
+//! What the Repo service publishes for the UI to show.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use cairn_graph::Layout;
+
+use crate::Intent;
+use crate::SwitchTarget;
+use crate::{
+    CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions, LocalWrite, Oid,
+    PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery, switch,
+};
+
+/// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
+/// always the newer answer, so a smaller one is stale. Generations of different Slots are
+/// unrelated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Generation(pub(crate) u64);
+
+impl Generation {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// An immutable view of repository state, shared by `Arc`. Each variant comes from its
+/// own Slot, so each is published, superseded and generation-numbered on its own.
+#[derive(Debug, Clone)]
+pub enum Snapshot {
+    Refs(Arc<RefsSnapshot>),
+    /// HEAD vs index.
+    Staged(Arc<ChangesSnapshot>),
+    /// Index vs worktree.
+    Unstaged(Arc<ChangesSnapshot>),
+    /// Files in the worktree that git doesn't track and doesn't ignore.
+    Untracked(Arc<UntrackedSnapshot>),
+    /// Ahead/behind counts of the branches [`Intent::ShowCounts`] named. Unlike the other
+    /// Slots, one generation can publish more than once, each time with more counted: a
+    /// later one of the same generation replaces an earlier one.
+    Counts(Arc<CountsSnapshot>),
+    /// The commit graph. One generation publishes more than once, each with more rows, and a
+    /// later one replaces an earlier one, until [`History::complete`].
+    Graph(Arc<GraphSnapshot>),
+    /// The commits [`Intent::ShowCommits`] named.
+    Commits(Arc<CommitsSnapshot>),
+    /// The commit [`Intent::ShowCommit`] named.
+    Commit(Arc<CommitSnapshot>),
+    /// The diff [`Intent::ShowDiff`] asked for. A generation can publish twice: first the diff,
+    /// and then the same diff with its colours.
+    Diff(Arc<DiffSnapshot>),
+    /// What the repository is in the middle of, its remotes and its user.
+    State(Arc<StateSnapshot>),
+    /// The hits of [`Intent::Search`], published as they are found, as the graph is.
+    Search(Arc<SearchSnapshot>),
+    /// Where one Job stands: queued, running with its output so far, or done.
+    Job(Arc<JobSnapshot>),
+    /// A Quit or a Force quit has finished: exit the process. Published once, and after the
+    /// final Snapshot of every Job the Quit waited for.
+    Quit,
+}
+
+/// Which Job a [`JobSnapshot`] is about. Jobs are numbered in the order they were asked
+/// for, so a larger id is a later Job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct JobId(pub(crate) u64);
+
+impl JobId {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// What a Job does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JobKind {
+    /// `git switch` to this local branch.
+    Switch {
+        branch: String,
+    },
+    /// `git stash push`, with `-u` when `untracked`: the first Job of Stash and switch.
+    Stash {
+        untracked: bool,
+    },
+    /// A switch to this remote-tracking branch: to the local branch that tracks it, or to a
+    /// new one made by `git switch --track`.
+    SwitchToRemote {
+        remote: RefName,
+    },
+    /// `git fetch --all --prune`.
+    Fetch,
+    /// `git push`. Stopping one can leave the user's work unpublished, so `app` asks first.
+    Push(PushRequest),
+    /// The first Job of a Pull: a fetch of the remote HEAD's branch tracks.
+    PullFetch,
+    Clone {
+        url: String,
+        into: PathBuf,
+    },
+    Init {
+        path: PathBuf,
+    },
+    /// Any other change to the local repository.
+    Write(LocalWrite),
+}
+
+impl JobKind {
+    /// Whether this is a Local write Job: one a Quit waits for, and that nothing stops.
+    pub fn is_local_write(&self) -> bool {
+        match self {
+            JobKind::Switch { .. }
+            | JobKind::Stash { .. }
+            | JobKind::SwitchToRemote { .. }
+            | JobKind::Init { .. }
+            | JobKind::Write(_) => true,
+            JobKind::Fetch | JobKind::Push(_) | JobKind::PullFetch | JobKind::Clone { .. } => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JobState {
+    /// Waiting behind the Jobs queued before it.
+    Queued,
+    Running,
+    /// Finished: success, or git's error exactly as git wrote it.
+    Done(Result<(), String>),
+    /// Ended by a Stop Intent before it finished. Only a Network Job can be stopped.
+    Stopped,
+}
+
+/// One Job's state. A Job publishes a new one each time its state or output changes, and
+/// each holds everything before it, so only the newest per Job matters. Jobs carry a
+/// [`JobId`] rather than a [`Generation`]: nothing Supersedes a Job, and one Job's
+/// Snapshots are published in order.
+#[derive(Debug)]
+pub struct JobSnapshot {
+    pub id: JobId,
+    pub kind: JobKind,
+    /// The repository the Job runs in.
+    pub workdir: PathBuf,
+    pub state: JobState,
+    /// What git and its hooks have written so far, live while the Job runs.
+    pub output: String,
+    /// The last complete line of [`output`](Self::output), such as git's newest
+    /// `--progress` report, which git ends with a carriage return so the next replaces it.
+    pub progress: Option<String>,
+    /// The span of the Intent this Job answers.
+    pub span: tracing::Span,
+    /// The Job whose success started this one, when this is the second Job of an Intent
+    /// made of two, such as the switch of a Stash and switch.
+    pub follows: Option<JobId>,
+}
+
+impl JobSnapshot {
+    /// The Stash and switch this Job offers: only a switch git refused because local
+    /// changes would be overwritten, and not the switch of a Stash and switch. It stashes
+    /// untracked files when git's refusal named any.
+    pub fn stash_and_switch(&self) -> Option<Intent> {
+        let (JobState::Done(Err(error)), None) = (&self.state, self.follows) else {
+            return None;
+        };
+        let to = match &self.kind {
+            JobKind::Switch { branch } => SwitchTarget::Branch(branch.clone()),
+            JobKind::SwitchToRemote { remote } => SwitchTarget::Remote(remote.clone()),
+            _ => return None,
+        };
+        let refusal = switch::refusal(error)?;
+        Some(Intent::StashAndSwitch {
+            to,
+            untracked: refusal.untracked,
+        })
+    }
+}
+
+/// One Slot's answer: what it read, or why it couldn't.
+#[derive(Debug)]
+pub struct SlotSnapshot<T> {
+    pub generation: Generation,
+    /// The path the Open Intent named.
+    pub workdir: PathBuf,
+    /// What was read, or the error text from git or gix.
+    pub result: Result<T, String>,
+    /// The span of the Intent this answers, so the UI can record when it was shown.
+    pub span: tracing::Span,
+}
+
+/// Every ref Cairn shows.
+pub type RefsSnapshot = SlotSnapshot<Refs>;
+/// The Staged or Unstaged list, sorted by path.
+pub type ChangesSnapshot = SlotSnapshot<Vec<FileChange>>;
+/// Untracked paths, sorted. A directory whose contents are all untracked is one entry
+/// ending in `/`, as `git status` shows it, unless `status.showUntrackedFiles=all`.
+pub type UntrackedSnapshot = SlotSnapshot<Vec<RepoPath>>;
+/// Ahead/behind counts against each branch's upstream.
+pub type CountsSnapshot = SlotSnapshot<Counts>;
+pub type GraphSnapshot = SlotSnapshot<History>;
+/// Every commit asked for that exists, in the order asked.
+pub type CommitsSnapshot = SlotSnapshot<Vec<CommitSummary>>;
+pub type CommitSnapshot = SlotSnapshot<CommitDetails>;
+pub type DiffSnapshot = SlotSnapshot<DiffAnswer>;
+pub type StateSnapshot = SlotSnapshot<RepoState>;
+pub type SearchSnapshot = SlotSnapshot<SearchResults>;
+
+/// The history the graph shows. Row 0 is the working tree (ADR 0012), whose id is all zeros.
+#[derive(Clone, Debug)]
+pub struct History {
+    pub options: GraphOptions,
+    pub layout: Layout,
+    /// Every row is here. Until then, more follow.
+    pub complete: bool,
+    /// The repository has a commit-graph file. Without one a large history opens slowly, and
+    /// [`LocalWrite::WriteCommitGraph`] makes one.
+    pub commit_graph: bool,
+}
+
+/// A diff, and the question it answers.
+#[derive(Clone, Debug)]
+pub struct DiffAnswer {
+    pub request: DiffRequest,
+    /// `None` when the two sides are the same, as after the last change was staged.
+    pub diff: Option<Arc<FileDiff>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchResults {
+    pub query: SearchQuery,
+    /// In the graph's order.
+    pub hits: Vec<Oid>,
+    pub complete: bool,
+}
+/// The counts of the visible local branches whose upstream exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Counts {
+    /// The Refs Snapshot generation whose oids these counts are for.
+    pub refs: Generation,
+    /// Each counted branch, by full name. A branch counted before the Refs Snapshot moved it
+    /// is counted again, so check [`Count::local`] and [`Count::upstream`] against the Refs
+    /// Snapshot shown before showing a count.
+    pub branches: BTreeMap<RefName, Count>,
+    /// Visible branches still waiting for their count, in the order they will be counted.
+    pub pending: Vec<RefName>,
+}
+
+/// One branch's divergence from its upstream, as `git rev-list --left-right --count
+/// <local>...<upstream>` reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Count {
+    pub local: Oid,
+    pub upstream: Oid,
+    /// Commits on the branch that its upstream doesn't have.
+    pub ahead: usize,
+    /// Commits on the upstream that the branch doesn't have.
+    pub behind: usize,
+}

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use cairn_write::{Git, Invocation, JobClass, RunError, Stop};
 
-use crate::JobState;
+use crate::{JobState, PushRequest};
 
 /// `git -c fetch.writeCommitGraph=true fetch --all --prune --progress`. `output` sees what
 /// git writes as it writes it, and `stop` kills git. The commit-graph keeps repos opened
@@ -31,10 +31,28 @@ pub(crate) fn fetch(workdir: &Path, stop: &Stop, output: &mut dyn FnMut(&[u8])) 
     )
 }
 
-/// `git push --progress`, which pushes as the user's own `git push` would. `output` sees
-/// what git and the remote write as they write it, and `stop` kills git.
-pub(crate) fn push(workdir: &Path, stop: &Stop, output: &mut dyn FnMut(&[u8])) -> JobState {
-    run(workdir, &["push", "--progress"], stop, output)
+/// Fetches the remote that HEAD's branch tracks: the first Job of a Pull.
+pub(crate) fn fetch_upstream(
+    workdir: &Path,
+    stop: &Stop,
+    output: &mut dyn FnMut(&[u8]),
+) -> JobState {
+    let _ = (workdir, stop, output);
+    JobState::Done(Err("pulling isn't built yet".to_owned()))
+}
+
+/// `git push --progress` of what `request` names. `output` sees what git and the remote write
+/// as they write it, and `stop` kills git.
+pub(crate) fn push(
+    workdir: &Path,
+    request: &PushRequest,
+    stop: &Stop,
+    output: &mut dyn FnMut(&[u8]),
+) -> JobState {
+    match request {
+        PushRequest::Configured => run(workdir, &["push", "--progress"], stop, output),
+        _ => JobState::Done(Err("this push isn't built yet".to_owned())),
+    }
 }
 
 fn run(workdir: &Path, args: &[&str], stop: &Stop, output: &mut dyn FnMut(&[u8])) -> JobState {

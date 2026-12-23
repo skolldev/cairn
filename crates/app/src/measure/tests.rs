@@ -11,8 +11,8 @@ use cairn_budget::probe::Line;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 
 use super::{Command, Probe};
-use crate::Workspace;
 use crate::testing::hermetic;
+use crate::workspace::Workspace;
 
 /// A repository with one commit, standing in as the fixture a sandbox is cloned from.
 fn sandbox() -> (tempfile::TempDir, Sandbox) {
@@ -46,7 +46,7 @@ struct App<'a> {
 
 fn open<'a>(cx: &'a mut TestAppContext, repo: &Path) -> App<'a> {
     cx.executor().allow_parking();
-    cx.update(gpui_component::init);
+    cx.update(crate::init);
     let lines: Arc<Mutex<Vec<Line>>> = Arc::default();
     let sink = lines.clone();
     let path = repo.to_path_buf();

@@ -232,6 +232,18 @@ fn classify_path(
         ("logs", Some(refs)) if refs == "refs" && parts.next().is_some_and(|p| p == "stash") => {
             Some(Refresh::Refs)
         }
+        // What git is in the middle of, and the message it prepared. In the common dir of a
+        // linked worktree they are the main worktree's.
+        (
+            "MERGE_HEAD" | "CHERRY_PICK_HEAD" | "REVERT_HEAD" | "MERGE_MSG" | "SQUASH_MSG"
+            | "BISECT_LOG",
+            None,
+        )
+        | ("rebase-merge" | "rebase-apply" | "sequencer", _)
+            if dir == Dir::Own =>
+        {
+            Some(Refresh::State)
+        }
         // Excludes and `status.showUntrackedFiles` change Untracked; config can also rename
         // a remote.
         ("info", Some(exclude)) if exclude == "exclude" => Some(Refresh::Status),

@@ -5,19 +5,7 @@
 #[cfg(test)]
 mod tests;
 
-use gpui::{ClickEvent, Div, KeyBinding, Stateful, Styled, Window, actions, div, prelude::*, rgb};
-
-actions!(cairn, [Fetch]);
-
-#[cfg(target_os = "macos")]
-pub(crate) const SHORTCUT: &str = "cmd-shift-f";
-#[cfg(not(target_os = "macos"))]
-pub(crate) const SHORTCUT: &str = "ctrl-shift-f";
-
-/// Binds the shortcut, app-wide: the window handles [`Fetch`] wherever focus is.
-pub fn bind_keys(cx: &mut gpui::App) {
-    cx.bind_keys([KeyBinding::new(SHORTCUT, Fetch, None)]);
-}
+use gpui::{ClickEvent, Div, Stateful, Styled, Window, div, prelude::*, rgb};
 
 /// The toolbar's Fetch button. `on_fetch` runs on a click, and only while `enabled`.
 pub fn button(

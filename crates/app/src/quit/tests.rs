@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use cairn_repo::Intent;
+use cairn_repo::{Intent, PushRequest};
 use gpui::{Modifiers, TestAppContext, px, size};
 
 use crate::testing::{
@@ -267,7 +267,7 @@ fn another_close_while_a_question_is_up_asks_nothing_more(cx: &mut TestAppContex
 fn closing_during_a_push_asks_first_and_keep_pushing_leaves_it_running(cx: &mut TestAppContext) {
     let f = fixture();
     let mut app = open(cx, Some(&f.repo));
-    app.start_blocked(Intent::Push, &f);
+    app.start_blocked(Intent::Push(PushRequest::Configured), &f);
 
     app.close();
     assert_eq!(app.prompt().as_deref(), Some("A push is running"));
@@ -283,7 +283,7 @@ fn closing_during_a_push_asks_first_and_keep_pushing_leaves_it_running(cx: &mut 
 fn stopping_the_push_when_asked_exits_and_nothing_reaches_the_remote(cx: &mut TestAppContext) {
     let f = fixture();
     let mut app = open(cx, Some(&f.repo));
-    app.start_blocked(Intent::Push, &f);
+    app.start_blocked(Intent::Push(PushRequest::Configured), &f);
 
     // Seen red: a Quit sent without asking leaves no prompt to answer.
     app.close();
@@ -312,7 +312,7 @@ fn closing_during_a_fetch_doesnt_ask(cx: &mut TestAppContext) {
 fn closing_after_a_push_ended_doesnt_ask(cx: &mut TestAppContext) {
     let f = fixture();
     let mut app = open(cx, Some(&f.repo));
-    app.start_blocked(Intent::Push, &f);
+    app.start_blocked(Intent::Push(PushRequest::Configured), &f);
     f.release();
     app.until("the view knows the push ended", |app| {
         app.workspace.read_with(app.cx, |workspace, cx| {

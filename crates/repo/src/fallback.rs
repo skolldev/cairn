@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use cairn_write::{Git, Invocation, JobClass, Output, Stop};
 
-use crate::{Head, JobContext, Oid, RefEntry, RefName, Refs, RepoPath, Stash, Upstream};
+use crate::scheduler::JobContext;
+use crate::{Head, Oid, RefEntry, RefName, Refs, RepoPath, Stash, Upstream};
 
 #[derive(Default)]
 pub(super) struct ReadMode {

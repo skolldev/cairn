@@ -47,7 +47,11 @@ impl QuitFlow {
     fn on_close(&self) -> CloseStep {
         if self.quit_sent {
             CloseStep::ConfirmForceQuit
-        } else if self.jobs.values().any(|job| job.kind == JobKind::Push) {
+        } else if self
+            .jobs
+            .values()
+            .any(|job| matches!(job.kind, JobKind::Push(_)))
+        {
             CloseStep::ConfirmStopPush
         } else {
             CloseStep::Quit

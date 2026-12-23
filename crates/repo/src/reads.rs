@@ -1,0 +1,490 @@
+//! The Read Job Slots, and which reads a refresh submits to them.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::outbox::{Latest, Pending};
+use crate::queries::{read_refs, read_staged, read_unstaged, read_untracked};
+use crate::scheduler::{JobContext, Running, Slot};
+use crate::{
+    CommitDetails, DiffRequest, DiffSource, FileChange, GraphOptions, Oid, Outbox, Refresh,
+    RepoPath, SearchQuery, SlotSnapshot, Touched, ahead_behind, commits, diff, fallback, graph,
+    narrow, state,
+};
+
+/// The Read Job Slots and the outbox, shared with Local write Jobs so they can refresh.
+pub(crate) struct Reads {
+    pub(crate) refs_slot: Slot,
+    pub(crate) staged_slot: Slot,
+    pub(crate) unstaged_slot: Slot,
+    pub(crate) untracked_slot: Slot,
+    pub(crate) state_slot: Slot,
+    pub(crate) commits_slot: Slot,
+    pub(crate) commit_slot: Slot,
+    pub(crate) diff_slot: Slot,
+    /// In the Background lane, as the counts and the graph are.
+    pub(crate) history_slot: Slot,
+    pub(crate) search_slot: Slot,
+    pub(crate) grapher: Arc<graph::Grapher>,
+    /// What the UI last asked to see of the open repository, to read again when it changes.
+    pub(crate) shown: Mutex<Shown>,
+    /// How far an External change narrows the Unstaged and Untracked reads.
+    pub(crate) unstaged_narrowed: Arc<narrow::Narrowed<FileChange>>,
+    pub(crate) untracked_narrowed: Arc<narrow::Narrowed<RepoPath>>,
+    /// The counts Slot, in the Background lane.
+    pub(crate) counter: Arc<ahead_behind::Counter>,
+    pub(crate) outbox: Arc<Outbox>,
+    /// The repository the last Open named.
+    pub(crate) open: Mutex<Option<PathBuf>>,
+    pub(crate) read_mode: Mutex<Arc<fallback::ReadMode>>,
+}
+
+/// The questions the UI asked that a refresh or a Recheck asks again.
+#[derive(Default)]
+pub(crate) struct Shown {
+    commits: Vec<Oid>,
+    commit: Option<Oid>,
+    diff: Option<DiffRequest>,
+    search: Option<SearchQuery>,
+}
+
+impl Reads {
+    /// Forgets what the UI asked of the repository that was open.
+    pub(crate) fn opened(&self, path: &Path) {
+        self.history_slot.drop_jobs();
+        self.counter.opened(path);
+        self.grapher.opened(path);
+        *self.shown.lock().unwrap() = Shown::default();
+        for slot in [
+            &self.commits_slot,
+            &self.commit_slot,
+            &self.diff_slot,
+            &self.search_slot,
+        ] {
+            slot.drop_jobs();
+        }
+    }
+
+    /// Drops every Read Job and keeps new ones from starting: with no repository open,
+    /// a finishing Job's refresh and a late watcher event are both skipped. New submissions
+    /// check `open` under its lock, so none can slip in after the Slots are emptied.
+    pub(crate) fn close(&self) {
+        *self.open.lock().unwrap() = None;
+        for slot in [
+            &self.refs_slot,
+            &self.staged_slot,
+            &self.unstaged_slot,
+            &self.untracked_slot,
+            &self.state_slot,
+            &self.commits_slot,
+            &self.commit_slot,
+            &self.diff_slot,
+            &self.history_slot,
+            &self.search_slot,
+        ] {
+            slot.drop_jobs();
+        }
+        self.counter.close();
+        self.grapher.close();
+    }
+
+    /// Refreshes what a finished Job can change, unless an Open has named another
+    /// repository since: that refresh would replace the newer repo's Snapshots in the
+    /// shared Slots. Called before the Job publishes its outcome, so that by the time the
+    /// UI sees the outcome, the Read Jobs that show its effect are already queued.
+    ///
+    /// It asks the same questions again, so a read already running finishes and publishes.
+    pub(crate) fn refresh_if_open(&self, path: &Path, what: Refresh, span: &tracing::Span) {
+        let open = self.open.lock().unwrap();
+        if open.as_deref() == Some(path) {
+            let asked = Asked {
+                running: Running::Finish,
+                cause: what.name(),
+                span,
+            };
+            if !matches!(what, Refresh::Worktree(_)) {
+                self.submit_state(path, asked);
+            }
+            match what {
+                Refresh::State => {}
+                Refresh::RefsAndStatus => {
+                    self.refresh_refs(path, asked);
+                    self.refresh_status(path, asked);
+                }
+                Refresh::Refs => self.refresh_refs(path, asked),
+                Refresh::Status => self.refresh_status(path, asked),
+                Refresh::Worktree(touched) => self.refresh_worktree(path, touched, asked),
+                Refresh::Index(touched) => self.refresh_index(path, touched, asked),
+                Refresh::RefsAndIndex(touched) => {
+                    self.refresh_refs(path, asked);
+                    self.refresh_index(path, touched, asked);
+                }
+            }
+        } else {
+            tracing::debug!(path = %path.display(), "repository no longer open; refresh skipped");
+        }
+    }
+
+    /// Reads everything an Open shows.
+    pub(crate) fn refresh(&self, path: &Path, asked: Asked) {
+        self.refresh_refs(path, asked);
+        self.refresh_status(path, asked);
+        self.submit_state(path, asked);
+    }
+
+    pub(crate) fn refresh_refs(&self, path: &Path, asked: Asked) {
+        let mode = self.read_mode.lock().unwrap().clone();
+        let counter = self.counter.clone();
+        let grapher = self.grapher.clone();
+        let span = asked.span.clone();
+        self.submit(
+            &self.refs_slot,
+            path,
+            asked,
+            move |path, job| {
+                let refs = read_refs(path, job, &mode);
+                if let Ok(refs) = &refs
+                    && job.is_current()
+                {
+                    counter.refs_read(path, job.generation(), refs, &span);
+                    grapher.refs_read(path, refs, &span);
+                }
+                refs
+            },
+            |p| &mut p.refs,
+        );
+    }
+
+    /// Reads Staged, Unstaged and Untracked again, in full.
+    pub(crate) fn refresh_status(&self, path: &Path, asked: Asked) {
+        self.submit_staged(path, asked);
+        self.unstaged_narrowed.everything();
+        self.untracked_narrowed.everything();
+        self.submit_unstaged_and_untracked(path, asked);
+        self.refresh_diff(path, None, asked);
+    }
+
+    /// Reads Unstaged and Untracked again, narrowed to the files an External change touched.
+    pub(crate) fn refresh_worktree(&self, path: &Path, touched: Touched, asked: Asked) {
+        self.refresh_diff(path, Some(&touched), asked);
+        self.submit_worktree(path, touched, asked);
+    }
+
+    fn submit_worktree(&self, path: &Path, touched: Touched, asked: Asked) {
+        self.unstaged_narrowed.touch(touched.paths.iter().cloned());
+        self.untracked_narrowed.touch(touched.paths);
+        if touched.excludes {
+            self.untracked_narrowed.everything();
+        }
+        self.submit_unstaged_and_untracked(path, asked);
+    }
+
+    /// Reads Staged again in full, and Unstaged and Untracked narrowed to the files an
+    /// External change touched and the entries the index changed.
+    pub(crate) fn refresh_index(&self, path: &Path, touched: Touched, asked: Asked) {
+        self.submit_staged(path, asked);
+        self.unstaged_narrowed.index();
+        self.untracked_narrowed.index();
+        self.submit_worktree(path, touched, asked);
+        self.refresh_diff(path, None, asked);
+    }
+
+    /// Reads the diff shown again if it is of a file being worked on, and `touched`, when only
+    /// the worktree changed, names that file.
+    fn refresh_diff(&self, path: &Path, touched: Option<&Touched>, asked: Asked) {
+        let shown = self.shown.lock().unwrap().diff.clone();
+        let Some(request) = shown else { return };
+        let changed = match (&request.source, touched) {
+            (DiffSource::Commit(_) | DiffSource::Between { .. }, _) => false,
+            (DiffSource::Staged, Some(_)) => false,
+            (_, Some(touched)) => touched.paths.contains(request.path.as_bytes()),
+            (_, None) => true,
+        };
+        if changed {
+            self.submit_diff(path, request, asked);
+        }
+    }
+
+    /// Reads again, in full, each Slot whose last Snapshot was an error (ADR 0009). Counts never
+    /// publish one. A Snapshot of the repository that was open before the last Open still
+    /// counts until that Open's read replaces it, which costs at most one extra read.
+    pub(crate) fn recheck(&self) {
+        // Held across the submits, as `close` requires.
+        let open = self.open.lock().unwrap();
+        let Some(path) = open.as_deref() else {
+            tracing::debug!("no repository is open; recheck ignored");
+            return;
+        };
+        let span = tracing::info_span!("intent", kind = "recheck", path = %path.display());
+        let _entered = span.enter();
+        let failed = {
+            let pending = self.outbox.pending.lock().unwrap();
+            [
+                pending.refs.failed,
+                pending.staged.failed,
+                pending.unstaged.failed,
+                pending.untracked.failed,
+                pending.state.failed,
+                pending.graph.failed,
+                pending.commits.failed,
+                pending.commit.failed,
+                pending.diff.failed,
+            ]
+        };
+        let [
+            refs,
+            staged,
+            unstaged,
+            untracked,
+            state,
+            graph,
+            commits,
+            commit,
+            diff,
+        ] = failed;
+        if !failed.contains(&true) {
+            tracing::debug!("no Slot shows an error; nothing to recheck");
+            return;
+        }
+        let asked = Asked {
+            running: Running::Finish,
+            cause: "recheck",
+            span: &span,
+        };
+        if refs {
+            self.refresh_refs(path, asked);
+        }
+        if staged {
+            self.submit_staged(path, asked);
+        }
+        if unstaged {
+            self.unstaged_narrowed.everything();
+            self.submit_unstaged(path, asked);
+        }
+        if untracked {
+            self.untracked_narrowed.everything();
+            self.submit_untracked(path, asked);
+        }
+        if state {
+            self.submit_state(path, asked);
+        }
+        if graph {
+            self.grapher.recheck(&span);
+        }
+        let shown = self.shown.lock().unwrap();
+        if commits {
+            self.submit_commits(path, shown.commits.clone(), asked);
+        }
+        if let Some(id) = shown.commit.clone().filter(|_| commit) {
+            self.submit_commit(path, id, asked);
+        }
+        if let Some(request) = shown.diff.clone().filter(|_| diff) {
+            self.submit_diff(path, request, asked);
+        }
+    }
+
+    /// Runs `ask` on the open repository and what the UI has asked to see of it. Held across
+    /// the submit, as [`close`](Self::close) requires.
+    fn ask(&self, span: &tracing::Span, ask: impl FnOnce(&Path, &mut Shown, Asked)) {
+        let open = self.open.lock().unwrap();
+        let Some(path) = open.as_deref() else {
+            tracing::debug!("no repository is open; nothing to show");
+            return;
+        };
+        let _entered = span.enter();
+        let asked = Asked {
+            running: Running::Supersede,
+            cause: "asked",
+            span,
+        };
+        ask(path, &mut self.shown.lock().unwrap(), asked);
+    }
+
+    pub(crate) fn show_graph(&self, options: GraphOptions, span: &tracing::Span) {
+        let _open = self.open.lock().unwrap();
+        self.grapher.show(options, span);
+    }
+
+    pub(crate) fn show_commits(&self, ids: Vec<Oid>, span: &tracing::Span) {
+        self.ask(span, |path, shown, asked| {
+            shown.commits = ids.clone();
+            self.submit_commits(path, ids, asked);
+        });
+    }
+
+    pub(crate) fn show_commit(&self, id: Oid, span: &tracing::Span) {
+        self.ask(span, |path, shown, asked| {
+            shown.commit = Some(id.clone());
+            self.submit_commit(path, id, asked);
+        });
+    }
+
+    pub(crate) fn show_diff(&self, request: Option<DiffRequest>, span: &tracing::Span) {
+        self.ask(span, |path, shown, asked| {
+            shown.diff = request.clone();
+            match request {
+                Some(request) => self.submit_diff(path, request, asked),
+                None => self.diff_slot.drop_jobs(),
+            }
+        });
+    }
+
+    pub(crate) fn search(&self, query: Option<SearchQuery>, span: &tracing::Span) {
+        self.ask(span, |path, shown, asked| {
+            shown.search = query.clone();
+            let Some(query) = query else {
+                self.search_slot.drop_jobs();
+                return;
+            };
+            self.submit_publishing(
+                &self.search_slot,
+                path,
+                asked,
+                move |path, job, publish| commits::search(path, job, &query, publish),
+                |p| &mut p.search,
+            );
+        });
+    }
+
+    fn submit_state(&self, path: &Path, asked: Asked) {
+        self.submit(&self.state_slot, path, asked, state::read, |p| &mut p.state);
+    }
+
+    fn submit_commits(&self, path: &Path, ids: Vec<Oid>, asked: Asked) {
+        self.submit(
+            &self.commits_slot,
+            path,
+            asked,
+            move |path, job| commits::summaries(path, job, &ids),
+            |p| &mut p.commits,
+        );
+    }
+
+    fn submit_commit(&self, path: &Path, id: Oid, asked: Asked) {
+        self.submit(
+            &self.commit_slot,
+            path,
+            asked,
+            move |path, job| -> Result<CommitDetails, String> { commits::details(path, job, &id) },
+            |p| &mut p.commit,
+        );
+    }
+
+    fn submit_diff(&self, path: &Path, request: DiffRequest, asked: Asked) {
+        self.submit_publishing(
+            &self.diff_slot,
+            path,
+            asked,
+            move |path, job, publish| diff::read(path, job, &request, publish),
+            |p| &mut p.diff,
+        );
+    }
+
+    pub(crate) fn submit_staged(&self, path: &Path, asked: Asked) {
+        self.submit(&self.staged_slot, path, asked, read_staged, |p| {
+            &mut p.staged
+        });
+    }
+
+    pub(crate) fn submit_unstaged_and_untracked(&self, path: &Path, asked: Asked) {
+        self.submit_unstaged(path, asked);
+        self.submit_untracked(path, asked);
+    }
+
+    pub(crate) fn submit_unstaged(&self, path: &Path, asked: Asked) {
+        let narrowed = self.unstaged_narrowed.clone();
+        self.submit(
+            &self.unstaged_slot,
+            path,
+            asked,
+            move |path, job| read_unstaged(path, job, &narrowed),
+            |p| &mut p.unstaged,
+        );
+    }
+
+    pub(crate) fn submit_untracked(&self, path: &Path, asked: Asked) {
+        let mode = self.read_mode.lock().unwrap().clone();
+        let narrowed = self.untracked_narrowed.clone();
+        self.submit(
+            &self.untracked_slot,
+            path,
+            asked,
+            move |path, job| read_untracked(path, job, &mode, &narrowed),
+            |p| &mut p.untracked,
+        );
+    }
+
+    /// Submits a Read Job to `slot` that runs `read` on the repository at `path` and
+    /// publishes its answer into the outbox cell `cell` picks.
+    pub(crate) fn submit<T: Send + Sync + 'static>(
+        &self,
+        slot: &Slot,
+        path: &Path,
+        asked: Asked,
+        read: impl Fn(&Path, &JobContext) -> Result<T, String> + Send + 'static,
+        cell: fn(&mut Pending) -> &mut Latest<T>,
+    ) {
+        let outbox = self.outbox.clone();
+        let path = path.to_path_buf();
+        let span = asked.span.clone();
+        slot.submit(asked.running, asked.cause, move |job| {
+            let result = read(&path, job);
+            if !job.is_current() {
+                tracing::debug!("superseded while running; result dropped");
+                return;
+            }
+            outbox.publish(
+                cell,
+                Arc::new(SlotSnapshot {
+                    generation: job.generation(),
+                    workdir: path,
+                    result,
+                    span,
+                }),
+            );
+        });
+    }
+
+    /// Like [`submit`](Self::submit), for a `read` that also publishes answers on the way to
+    /// its last one, all of one generation.
+    fn submit_publishing<T: Send + Sync + 'static>(
+        &self,
+        slot: &Slot,
+        path: &Path,
+        asked: Asked,
+        read: impl Fn(&Path, &JobContext, &mut dyn FnMut(T)) -> Result<T, String> + Send + 'static,
+        cell: fn(&mut Pending) -> &mut Latest<T>,
+    ) {
+        let outbox = self.outbox.clone();
+        let path = path.to_path_buf();
+        let span = asked.span.clone();
+        slot.submit(asked.running, asked.cause, move |job| {
+            let publish = |result| {
+                if !job.is_current() {
+                    tracing::debug!("superseded while running; result dropped");
+                    return;
+                }
+                outbox.publish_progress(
+                    cell,
+                    Arc::new(SlotSnapshot {
+                        generation: job.generation(),
+                        workdir: path.clone(),
+                        result,
+                        span: span.clone(),
+                    }),
+                );
+            };
+            publish(read(&path, job, &mut |answer| publish(Ok(answer))));
+        });
+    }
+}
+
+/// Who asked for a refresh, and what it does to a read already running.
+#[derive(Clone, Copy)]
+pub(crate) struct Asked<'a> {
+    pub(crate) running: Running,
+    /// Names what asked, in each Read Job's span: `open`, or a [`Refresh`].
+    pub(crate) cause: &'static str,
+    /// The span of the Intent, Job or External change that asked.
+    pub(crate) span: &'a tracing::Span,
+}
