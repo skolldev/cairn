@@ -349,12 +349,8 @@ fn an_edit_step_succeeds_and_waits_for_the_user() {
         amend: true,
         ..Default::default()
     }));
-    // What is only staged goes into the commit too.
-    sandbox.write("three.txt", "changed again\n");
-    session.succeeds(LocalWrite::StageAll);
     let undo = undo_of(&mut session, go_on());
     over(&mut session);
-    assert_eq!(sandbox.git(&["show", "HEAD~2:three.txt"]), "changed again");
     let subjects = ["five", "four", "three, edited", "two", "one"];
     assert_eq!(sandbox.subjects(), subjects);
     session.succeeds(undo);

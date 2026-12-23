@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use cairn_repo::{Oid, RebaseAction, RebaseCommit, RebasePlan, RebaseRange, RebaseStep};
@@ -79,6 +80,8 @@ pub struct Rows(Vec<Row>);
 #[derive(Clone)]
 pub struct Plan {
     range: Arc<RebaseRange>,
+    /// The stretch each row is in, which no change alters.
+    stretches: Arc<[Range<usize>]>,
     rows: Vec<Row>,
 }
 
@@ -104,6 +107,21 @@ pub struct Effect {
     pub pushed: usize,
 }
 
+/// What follows from the plan, worked out once after each change for everything that shows it.
+pub struct Follows {
+    /// Which rows aren't there any more as they are.
+    pub rewritten: Vec<bool>,
+    pub effect: Effect,
+    /// The commits there will be, oldest first.
+    pub outcome: Rc<[Outcome]>,
+    /// The branches that point at a commit that will be another one.
+    pub moved: Vec<String>,
+    /// The rows with a problem.
+    pub problems: Vec<usize>,
+    /// git has nothing to do.
+    pub idle: bool,
+}
+
 impl Plan {
     /// The plan that changes nothing, but for leaving out what is there already.
     pub fn new(range: Arc<RebaseRange>) -> Self {
@@ -119,7 +137,20 @@ impl Plan {
                 message: None,
             })
             .collect();
-        Self { range, rows }
+        let stretches = (range.commits)
+            .chunk_by(|a, b| a.stretch == b.stretch)
+            .scan(0, |start, stretch| {
+                let rows = *start..*start + stretch.len();
+                *start = rows.end;
+                Some(rows)
+            })
+            .flat_map(|rows| std::iter::repeat_n(rows.clone(), rows.len()))
+            .collect();
+        Self {
+            range,
+            stretches,
+            rows,
+        }
     }
 
     pub fn range(&self) -> &Arc<RebaseRange> {
@@ -164,26 +195,30 @@ impl Plan {
         self.rows != Self::new(self.range.clone()).rows
     }
 
-    /// Whether git has anything to do.
-    pub fn does_something(&self) -> bool {
-        let effect = self.effect();
-        let stops = self.rows.iter().any(|row| row.action == Action::Edit);
-        stops || effect != Effect::default()
-    }
-
     /// The rows this one can change places with, itself among them: those between two merges or
     /// forks.
     pub fn stretch(&self, row: usize) -> Range<usize> {
-        let stretch = self.commit(row).stretch;
-        let same = |row: &usize| self.commit(*row).stretch == stretch;
-        let start = (0..=row).rev().take_while(same).last().unwrap_or(row);
-        let end = (row..self.len()).take_while(same).last().unwrap_or(row);
-        start..end + 1
+        self.stretches[row].clone()
+    }
+
+    /// Whether the line of history goes on from this row to the one below. Another line, which a
+    /// merge above brings in, starts somewhere else.
+    pub fn goes_on_below(&self, row: usize) -> bool {
+        let stretch = self.stretch(row);
+        let Some(below) = stretch.start.checked_sub(1) else {
+            return true;
+        };
+        let commits = &self.range.commits;
+        let parents = &commits[stretch.start].summary.parents;
+        row > stretch.start || parents.contains(&commits[below].summary.id)
     }
 
     /// Why the plan can't be carried out because of this row.
     pub fn problem(&self, row: usize) -> Option<&'static str> {
         let action = self.action(row);
+        if self.has_message(row) && self.message(row).trim().is_empty() {
+            return Some("It needs a message");
+        }
         if !action.melds() || self.target(row).is_some() {
             return None;
         }
@@ -196,12 +231,6 @@ impl Plan {
             Some(below) if below.is_merge() => "A merge can't take in other commits",
             Some(_) => "The commit below is on another line",
         })
-    }
-
-    pub fn problems(&self) -> usize {
-        (0..self.len())
-            .filter(|row| self.problem(*row).is_some())
-            .count()
     }
 
     /// Why this row can't have this action.
@@ -387,26 +416,39 @@ impl Plan {
         }
     }
 
-    /// The commits there will be, oldest first.
-    pub fn outcome(&self) -> Vec<Outcome> {
+    pub fn follows(&self) -> Follows {
         let rewritten = self.rewritten();
-        (0..self.len())
-            .filter(|row| {
-                let action = self.action(*row);
-                action != Action::Drop && (!action.melds() || self.target(*row).is_none())
-            })
-            .map(|row| Outcome {
-                row,
-                subject: self.subject(row),
-                rewritten: rewritten[row],
-                melded: self.melded(row).count(),
-            })
-            .collect()
+        let rows = 0..self.len();
+        let effect = self.effect_of(&rewritten);
+        let stops = rows.clone().any(|row| self.action(row) == Action::Edit);
+        let made = rows.clone().filter(|row| {
+            let action = self.action(*row);
+            action != Action::Drop && (!action.melds() || self.target(*row).is_none())
+        });
+        let moved = rows.clone().filter(|row| rewritten[*row]);
+        Follows {
+            outcome: made
+                .map(|row| Outcome {
+                    row,
+                    subject: self.subject(row),
+                    rewritten: rewritten[row],
+                    melded: self.melded(row).count(),
+                })
+                .collect(),
+            moved: moved
+                .flat_map(|row| &self.commit(row).branches)
+                .map(|branch| branch.short().to_owned())
+                .collect(),
+            problems: rows.filter(|row| self.problem(*row).is_some()).collect(),
+            idle: !stops && effect == Effect::default(),
+            effect,
+            rewritten,
+        }
     }
 
     /// Which rows aren't there any more as they are, by row. git leaves a commit alone as long as
     /// nothing below it changes.
-    pub fn rewritten(&self) -> Vec<bool> {
+    fn rewritten(&self) -> Vec<bool> {
         let commits = &self.range.commits;
         let onto_another = self.goes_onto_another();
         // Whether the newest commit of each stretch is another one than before.
@@ -446,7 +488,10 @@ impl Plan {
     }
 
     pub fn effect(&self) -> Effect {
-        let rewritten = self.rewritten();
+        self.effect_of(&self.rewritten())
+    }
+
+    fn effect_of(&self, rewritten: &[bool]) -> Effect {
         let mut effect = Effect::default();
         for (row, rewritten) in rewritten.iter().enumerate() {
             match self.action(row) {
@@ -457,16 +502,6 @@ impl Plan {
             effect.pushed += usize::from(*rewritten && self.commit(row).pushed);
         }
         effect
-    }
-
-    /// The branches that point at a commit that will be another one.
-    pub fn moved_branches(&self) -> Vec<&str> {
-        let rewritten = self.rewritten();
-        let moved = (0..self.len()).filter(|row| rewritten[*row]);
-        moved
-            .flat_map(|row| &self.commit(row).branches)
-            .map(|branch| branch.short())
-            .collect()
     }
 
     pub fn to_write(&self, autostash: bool, update_refs: bool) -> RebasePlan {

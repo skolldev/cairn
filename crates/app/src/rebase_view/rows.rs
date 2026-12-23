@@ -20,7 +20,7 @@ use crate::operations::count;
 use crate::theme::{ActivePalette, Palette};
 use crate::when;
 
-const ROW: Pixels = px(28.);
+pub(super) const ROW: Pixels = px(28.);
 /// The line of history down the left, and where it runs in its column.
 const RAIL: Pixels = px(32.);
 const RAIL_AT: Pixels = px(15.);
@@ -193,7 +193,8 @@ impl RebaseView {
                     .flex_none()
                     .h(px(26.))
                     .px_3()
-                    .gap_3()
+                    .when(self.wide, |hints| hints.gap_3())
+                    .when(!self.wide, |hints| hints.gap_2())
                     .overflow_hidden()
                     .text_size(px(11.))
                     .text_color(palette.muted)
@@ -232,7 +233,7 @@ impl RebaseView {
         let selected = open.selected.contains(&key);
         let focused = self.focus.is_focused(window);
         let at_cursor = open.cursor == key && focused;
-        let rewritten = plan.rewritten()[row];
+        let rewritten = open.follows.rewritten[row];
         let new_message = plan.has_message(row) && plan.message(row) != commit.message;
         let dragging = cx.has_active_drag();
         let gap = open.gap.filter(|_| dragging);
@@ -529,10 +530,10 @@ impl RebaseView {
         };
         let rail = div().flex_none().relative().w(RAIL).h(ROW);
         let half = ROW / 2.;
-        let above = row + 1 < plan.len();
+        let above = row + 1 < plan.len() && plan.goes_on_below(row + 1);
         let rail = rail
             .when(above, |rail| rail.child(line(px(0.), half)))
-            .child(line(half, half));
+            .when(plan.goes_on_below(row), |rail| rail.child(line(half, half)));
         match action {
             Action::Drop => rail,
             action if action.melds() => rail.child(
@@ -613,7 +614,7 @@ impl RebaseView {
     /// The history as it will be.
     pub(super) fn result(&self, open: &Open, cx: &mut Context<Self>) -> AnyElement {
         let palette = cx.palette().clone();
-        let outcome = open.plan.outcome();
+        let outcome = open.follows.outcome.clone();
         let base = open.plan.range().base.as_ref().map(|base| {
             let id = base.short(7).to_owned();
             (id, open.plan.range().base_subject.clone())

@@ -16,7 +16,7 @@ mod sync;
 mod tests;
 mod web;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -38,6 +38,7 @@ pub struct Operations {
     repo: Entity<RepoModel>,
     follow_ups: Rc<RefCell<FollowUps>>,
     rebase_asked: Rc<RefCell<Option<Asked>>>,
+    planning: Rc<Cell<bool>>,
 }
 
 impl Operations {
@@ -47,6 +48,7 @@ impl Operations {
             repo,
             follow_ups: Rc::default(),
             rebase_asked: Rc::default(),
+            planning: Rc::default(),
         }
     }
 
@@ -57,6 +59,15 @@ impl Operations {
     /// What the commits of a rebase that are being read are for.
     pub fn rebase_asked(&self) -> &Rc<RefCell<Option<Asked>>> {
         &self.rebase_asked
+    }
+
+    /// Whether the plan of a rebase is open. Nothing else may rewrite its commits meanwhile.
+    pub fn planning(&self) -> bool {
+        self.planning.get()
+    }
+
+    pub fn set_planning(&self, planning: bool) {
+        self.planning.set(planning);
     }
 
     pub fn send(&self, intent: Intent) {

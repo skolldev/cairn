@@ -194,10 +194,18 @@ impl Workspace {
                 workspace.settle_focus(window, cx);
                 cx.notify();
             }),
-            cx.subscribe_in(&rebase, window, |workspace, _, _: &Toggled, window, cx| {
-                workspace.settle_focus(window, cx);
-                cx.notify();
-            }),
+            cx.subscribe_in(
+                &rebase,
+                window,
+                |workspace, rebase, _: &Toggled, window, cx| {
+                    // Its list isn't drawn any more, so the keys it had would reach nothing.
+                    if !rebase.read(cx).is_open() {
+                        window.focus(&workspace.focus, cx);
+                    }
+                    workspace.settle_focus(window, cx);
+                    cx.notify();
+                },
+            ),
             cx.subscribe_in(
                 &rebase,
                 window,
@@ -523,12 +531,9 @@ impl Workspace {
         let middle = self.has_repo() && self.selection.read(cx).file().is_none();
         let plans = self.rebase.read(cx).is_open();
         let shows_graph = middle && !plans;
-        if middle && plans {
-            // The plan has the graph's place, and takes the keyboard back from a closed diff.
-            if self.focus.is_focused(window) || !self.focus.contains_focused(window, cx) {
-                let rebase = self.rebase.focus_handle(cx);
-                window.focus(&rebase, cx);
-            }
+        if middle && plans && self.focus.is_focused(window) {
+            let rebase = self.rebase.focus_handle(cx);
+            window.focus(&rebase, cx);
             return;
         }
         if shows_graph && self.focus.is_focused(window) {

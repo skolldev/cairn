@@ -96,6 +96,12 @@ impl App<'_> {
         self.operate(|operations, window, cx| operations.change_commit(commit, how, window, cx));
     }
 
+    fn selected(&mut self) -> Selected {
+        self.workspace.read_with(self.cx, |workspace, cx| {
+            workspace.selection.read(cx).selected().clone()
+        })
+    }
+
     /// The dialog's question is on screen, with its field focused.
     fn until_asked(&mut self) {
         self.until("a dialog is open", |app| {
@@ -263,6 +269,7 @@ fn changes_to_the_plan_can_be_taken_back_and_cancel_asks_only_when_there_are_any
     app.press("shift-up shift-up f");
     // The first commit has nothing below it, so it can't start, and says which is in the way.
     assert!(app.shown("rebase:problem:0"));
+    assert!(app.shown("rebase:impossible"));
     app.press(START);
     assert!(app.jobs_seen().is_empty(), "a plan with a problem started");
     let undo = if cfg!(target_os = "macos") {
@@ -287,6 +294,9 @@ fn changes_to_the_plan_can_be_taken_back_and_cancel_asks_only_when_there_are_any
     assert!(!app.shown("dialog:submit"), "there was nothing to ask");
     assert!(!app.shown("rebase"));
     assert!(app.shown("graph"));
+    // The graph has the keyboard again. Seen red: focus left with the list that is gone.
+    app.press("home down");
+    assert_eq!(app.selected(), Selected::Commit(before.clone()));
     assert_eq!(f.id("HEAD"), before);
 }
 
@@ -377,10 +387,7 @@ fn a_refused_plan_stays_open_and_one_that_stops_makes_way_for_the_conflict(
         app.draw();
         app.shown("in-progress") && !app.shown("rebase")
     });
-    let selected = app.workspace.read_with(app.cx, |workspace, cx| {
-        workspace.selection.read(cx).selected().clone()
-    });
-    assert_eq!(selected, Selected::WorkingTree);
+    assert_eq!(app.selected(), Selected::WorkingTree);
     app.operate(|operations, _, _| operations.write(LocalWrite::Abort));
     app.until("it is aborted", |app| {
         app.draw();

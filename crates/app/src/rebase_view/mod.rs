@@ -38,11 +38,13 @@ use crate::operations::{Form, Operations, Verdict, count, shown};
 use crate::selection::{Selected, Selection};
 use crate::settings::Settings;
 use crate::theme::ActivePalette;
-use plan::{Action, Plan, Rows};
+use plan::{Action, Follows, Plan, Rows};
 use quick::Next;
 
 /// How many changes to the plan can be taken back.
 const REMEMBERED: usize = 200;
+
+const NOTHING: &str = "Nothing changes yet";
 
 pub struct RebaseView {
     operations: Operations,
@@ -63,6 +65,7 @@ pub struct RebaseView {
 /// A plan being made.
 struct Open {
     plan: Plan,
+    follows: Follows,
     past: Vec<Rows>,
     future: Vec<Rows>,
     /// Commits are named by [`Plan::key`], which stays theirs when they move.
@@ -111,10 +114,9 @@ impl Focusable for RebaseView {
 impl Open {
     /// The selected rows, oldest first.
     fn selected(&self) -> Vec<usize> {
-        let rows = self.selected.iter();
-        let mut rows: Vec<usize> = rows.filter_map(|key| self.plan.row_of(*key)).collect();
-        rows.sort_unstable();
-        rows
+        let rows = 0..self.plan.len();
+        rows.filter(|row| self.selected.contains(&self.plan.key(*row)))
+            .collect()
     }
 
     fn cursor_row(&self) -> usize {
@@ -169,6 +171,7 @@ impl RebaseView {
     pub fn opening(&mut self, cx: &mut Context<Self>) {
         self.open = None;
         self.editing = None;
+        self.operations.set_planning(false);
         cx.notify();
     }
 
@@ -210,7 +213,7 @@ impl RebaseView {
         };
         let row = chosen.unwrap_or(plan.len() - 1);
         let key = plan.key(row);
-        self.list.reset(plan.len());
+        self.list.reset_with_uniform_height(plan.len(), rows::ROW);
         self.open = Some(Open {
             past: Vec::new(),
             future: Vec::new(),
@@ -222,8 +225,10 @@ impl RebaseView {
             stash: true,
             along: range.update_refs.unwrap_or(false),
             sent: None,
+            follows: plan.follows(),
             plan,
         });
+        self.operations.set_planning(true);
         self.show_details(cx);
         self.reveal_cursor();
         window.focus(&self.focus, cx);
@@ -233,6 +238,7 @@ impl RebaseView {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         self.open = None;
+        self.operations.set_planning(false);
         self.operations.send(Intent::ShowRebase(None));
         self.selection
             .update(cx, |selection, cx| selection.close_file(cx));
@@ -299,6 +305,7 @@ impl RebaseView {
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Open)) {
         if let Some(open) = self.open.as_mut().filter(|open| open.sent.is_none()) {
             change(open);
+            open.follows = open.plan.follows();
             self.list.remeasure_items(0..open.plan.len());
             cx.notify();
         }
@@ -505,6 +512,24 @@ impl RebaseView {
         });
     }
 
+    /// What is wrong with the plan itself.
+    fn problem(&self, open: &Open) -> Option<String> {
+        let first = open.plan.range().base.is_none();
+        match open.follows.problems[..] {
+            [] => (first && open.follows.outcome.is_empty())
+                .then(|| "That would leave no commit at all.".to_owned()),
+            [row] => {
+                let id = open.plan.commit(row).summary.id.short(7);
+                let problem = open.plan.problem(row).unwrap_or_default();
+                Some(format!("{id}: {problem}."))
+            }
+            [_, _, ..] => {
+                let n = open.follows.problems.len();
+                Some(format!("{n} commits can't be done as planned."))
+            }
+        }
+    }
+
     /// Why the plan can't be carried out now.
     fn refusal(&self, open: &Open, cx: &App) -> Option<SharedString> {
         let repo = self.operations.repo().read(cx);
@@ -514,16 +539,10 @@ impl RebaseView {
         if repo.head() != Some(&open.plan.range().head) {
             return Some("HEAD has moved since these commits were read".into());
         }
-        match open.plan.problems() {
-            0 => {}
-            1 => return Some("1 commit can't be done as planned".into()),
-            n => return Some(format!("{n} commits can't be done as planned").into()),
+        if let Some(problem) = self.problem(open) {
+            return Some(problem.into());
         }
-        let first = open.plan.range().base.is_none();
-        if first && open.plan.outcome().is_empty() {
-            return Some("That would leave no commit at all".into());
-        }
-        (!open.plan.does_something()).then(|| "Nothing changes yet".into())
+        open.follows.idle.then(|| NOTHING.into())
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -532,7 +551,7 @@ impl RebaseView {
             return;
         }
         let stash = open.stash && self.operations.repo().read(cx).has_changes();
-        let along = open.along && !open.plan.moved_branches().is_empty();
+        let along = open.along && !open.follows.moved.is_empty();
         let write = LocalWrite::RebasePlan(open.plan.to_write(stash, along));
         if let Some(open) = &mut self.open {
             open.writing = None;
@@ -570,6 +589,7 @@ impl RebaseView {
     fn read_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.open.take() else { return };
         let from = open.plan.range().from.clone();
+        self.operations.set_planning(false);
         cx.emit(Toggled);
         self.operations.clone().plan_rebase(from, window, cx);
     }
@@ -643,7 +663,7 @@ impl RebaseView {
     fn warnings(&self, open: &Open, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let palette = cx.palette().clone();
         let range = open.plan.range();
-        let effect = open.plan.effect();
+        let effect = open.follows.effect;
         let line = |selector: &'static str, icon, color, text: String| {
             h_flex()
                 .debug_selector(move || format!("rebase:{selector}"))
@@ -657,6 +677,12 @@ impl RebaseView {
                 .child(div().flex_1().min_w_0().child(text))
         };
         let mut lines = Vec::new();
+        if open.sent.is_none()
+            && let Some(problem) = self.problem(open)
+        {
+            let icon = IconName::CircleAlert;
+            lines.push(line("impossible", icon, palette.danger, problem).into_any_element());
+        }
         if self.operations.repo().read(cx).head() != Some(&range.head) && open.sent.is_none() {
             let text = "HEAD has moved since these commits were read.".to_owned();
             lines.push(
@@ -680,7 +706,7 @@ impl RebaseView {
             let icon = IconName::TriangleAlert;
             lines.push(line("pushed", icon, palette.warning, text).into_any_element());
         }
-        let rewritten = open.plan.rewritten();
+        let rewritten = &open.follows.rewritten;
         let merges = (0..open.plan.len())
             .filter(|row| rewritten[*row] && open.plan.commit(*row).is_merge())
             .count();
@@ -720,7 +746,7 @@ impl RebaseView {
     /// The choices, and the button that does it.
     fn footer(&self, open: &Open, cx: &mut Context<Self>) -> AnyElement {
         let palette = cx.palette().clone();
-        let effect = open.plan.effect();
+        let effect = open.follows.effect;
         let busy = open.sent.is_some();
         let refusal = self.refusal(open, cx);
         let warnings = self.warnings(open, cx);
@@ -743,10 +769,10 @@ impl RebaseView {
                     })),
             )
         });
-        let moved = open.plan.moved_branches();
+        let moved = &open.follows.moved;
         let along = (open.plan.range().update_refs.is_some() && !moved.is_empty()).then(|| {
             let names = match &moved[..] {
-                [one] => (*one).to_owned(),
+                [one] => one.clone(),
                 [one, two] => format!("{one} and {two}"),
                 more => count(more.len(), "other branch"),
             };
@@ -827,7 +853,8 @@ impl RebaseView {
                             .min_w_0()
                             .truncate()
                             .text_color(palette.muted)
-                            .children(refusal.filter(|_| !busy)),
+                            // Anything else that is in the way has a line above.
+                            .when(!busy && open.follows.idle, |line| line.child(NOTHING)),
                     )
                     .child(
                         Button::new("rebase-cancel")

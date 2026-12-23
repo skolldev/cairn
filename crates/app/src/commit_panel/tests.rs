@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cairn_repo::{DiffSource, JobState};
+use cairn_repo::{DiffSource, Intent, JobState, LocalWrite};
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 
 use crate::testing::{App, Release, block_until, git, hermetic, open, repo_with_commit};
@@ -565,6 +565,48 @@ fn conflicts_have_their_own_section_and_stage_all_leaves_them(cx: &mut TestAppCo
     let jobs = app.jobs_seen().len();
     app.keys("space");
     assert_eq!(app.jobs_seen().len(), jobs);
+}
+
+#[gpui::test]
+fn each_step_of_a_rebase_brings_its_own_message(cx: &mut TestAppContext) {
+    hermetic();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_commit(dir.path(), "steps");
+    git(&repo, &["config", "user.name", "Cairn Test"]);
+    git(&repo, &["config", "user.email", "test@cairn.invalid"]);
+    let commit = |text: &str, message: &str| {
+        std::fs::write(repo.join("file.txt"), text).unwrap();
+        git(&repo, &["commit", "--quiet", "-am", message]);
+    };
+    git(&repo, &["switch", "--quiet", "-c", "topic"]);
+    commit("a\n", "first of topic");
+    commit("b\n", "second of topic");
+    git(&repo, &["switch", "--quiet", "main"]);
+    commit("main\n", "on main");
+    git(&repo, &["switch", "--quiet", "topic"]);
+    let mut app = open(cx, Some(&repo));
+    app.until_shown("commit:message");
+    app.send(Intent::Write(LocalWrite::Rebase {
+        onto: "main".to_owned(),
+    }));
+    app.until("the first message is there", |app| {
+        app.draw();
+        app.message() == "first of topic"
+    });
+    std::fs::write(repo.join("file.txt"), "both\n").unwrap();
+    git(&repo, &["add", "file.txt"]);
+    app.send(Intent::Write(LocalWrite::Continue { message: None }));
+    // Seen red: before the box followed git from one message to the next, the first one stayed,
+    // and would have been committed for the second.
+    app.until("the second message has taken its place", |app| {
+        app.draw();
+        app.message() == "second of topic"
+    });
+    app.send(Intent::Write(LocalWrite::Abort));
+    app.until("the box is empty again", |app| {
+        app.draw();
+        app.message().is_empty()
+    });
 }
 
 #[gpui::test]

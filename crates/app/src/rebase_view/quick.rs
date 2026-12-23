@@ -63,6 +63,11 @@ impl Operations {
             self.tell(format!("{busy}."), window, cx);
             return;
         }
+        if self.planning() {
+            let message = "Carry out the plan that is open, or cancel it, first.";
+            self.tell(message, window, cx);
+            return;
+        }
         *self.rebase_asked().borrow_mut() = Some(asked);
         self.send(Intent::ShowRebase(Some(from)));
     }
