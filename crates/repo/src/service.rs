@@ -3,18 +3,18 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 
 use cairn_write::{StartGate, Stop};
 
 use crate::jobs::{Jobs, NetworkJob, Next, Phase, Writes};
 use crate::outbox::Pending;
-use crate::queries::read_history;
+
 use crate::reads::{Asked, Shown};
 use crate::scheduler::{JobQueue, Lane, Qos, Running, Slot};
 use crate::{
-    Intent, JobId, JobKind, JobState, LocalWrite, Oid, Outbox, Reads, Refresh, Snapshot,
-    SwitchTarget, ahead_behind, fallback, graph, narrow, network, stash, watch,
+    Intent, JobId, JobKind, JobState, LocalWrite, Outbox, Reads, Refresh, Snapshot, SwitchTarget,
+    ahead_behind, fallback, graph, narrow, network, stash, watch,
 };
 
 /// Interactive lane workers. Enough for the Read Jobs one click or one `git switch` starts to
@@ -66,7 +66,7 @@ impl RepoService {
             commits_slot: Slot::new("commits", &interactive),
             commit_slot: Slot::new("commit", &interactive),
             diff_slot: Slot::new("diff", &interactive),
-            history_slot: Slot::new("history", &background),
+
             search_slot: Slot::new("search", &background),
             grapher: graph::Grapher::new(&background, outbox.clone()),
             shown: Mutex::new(Shown::default()),
@@ -293,39 +293,6 @@ impl RepoService {
         }
     }
 
-    /// Walks the open repository's history from all refs and HEAD, in the order of `git
-    /// rev-list --topo-order --date-order --all`, as a Read Job in the Background lane: through
-    /// gix when the repository has a commit-graph and `git rev-list` when it doesn't. gix may
-    /// order commits of equal date differently from git.
-    ///
-    /// The answer comes back on the returned channel rather than as a Snapshot, until the
-    /// graph Snapshot replaces this in Phase 2 (ADR 0006). Nothing starts a walk yet. The
-    /// channel closes without an answer if the walk is Superseded by another walk or an
-    /// Open, or dropped by a Quit.
-    pub fn walk_history(&self) -> mpsc::Receiver<Result<Vec<Oid>, String>> {
-        let (answer, answered) = mpsc::channel();
-        // Held across the submit, as `Reads::close` requires.
-        let open = self.reads.open.lock().unwrap();
-        let Some(path) = open.clone() else {
-            let _ = answer.send(Err("no repository is open".to_owned()));
-            return answered;
-        };
-        let mode = self.reads.read_mode.lock().unwrap().clone();
-        let span = tracing::info_span!("walk_history", path = %path.display());
-        let _entered = span.enter();
-        self.reads
-            .history_slot
-            .submit(Running::Supersede, "walk_history", move |job| {
-                let walked = read_history(&path, job, &mode);
-                if job.is_current() {
-                    let _ = answer.send(walked);
-                } else {
-                    tracing::debug!("superseded while running; result dropped");
-                }
-            });
-        answered
-    }
-
     /// Takes the Snapshots published since the last drain: the newest one per Slot, then
     /// the newest one per Job, in Job order, then the Quit, which follows every Job.
     pub fn drain(&self) -> Vec<Snapshot> {
@@ -411,9 +378,8 @@ impl Drop for RepoService {
     /// network. The fields then drop in order.
     fn drop(&mut self) {
         self.stop_network_jobs();
-        // A walk can take seconds, and dropping the Background lane waits for it.
-        self.reads.history_slot.drop_jobs();
-        // So can a count, on a large repository.
+        // Dropping the Background lane waits for what runs in it, which can take seconds on a
+        // large repository.
         self.reads.counter.drop_jobs();
         self.reads.grapher.drop_jobs();
         self.reads.search_slot.drop_jobs();

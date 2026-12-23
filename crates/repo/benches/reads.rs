@@ -1,4 +1,4 @@
-//! The read paths: refs, full status and history walks on both engines, on the small fixture
+//! The read paths: refs, full status and the graph with and without a commit-graph, on the small fixture
 //! and, where a machine has it, the Linux kernel. A CI signal, not a Budget
 //! (`CODING_STANDARDS.md`): the kernel never runs in CI, and a Budget comes from a local
 //! harness run before a phase gate.
@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cairn_read::Repo;
+use cairn_repo::{GraphOptions, Intent, Snapshot};
 use common::{
     Harness, commit_graph_exists, fixture_root, git, open, remove_commit_graph, small_fixture_clone,
 };
@@ -17,7 +18,7 @@ use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, Criterion, SamplingMode, criterion_group, criterion_main};
 
 /// One read per bench. Only what a bench's own Slot needs is timed: the Open that sets up a
-/// walk isn't. Refs go straight to gix, whose engine isn't in question, because an Open
+/// graph isn't. Refs go straight to gix, whose engine isn't in question, because an Open
 /// would read status beside them.
 fn benches_for(
     group: &mut BenchmarkGroup<WallTime>,
@@ -38,12 +39,24 @@ fn benches_for(
             })
         });
     }
-    for (name, repo) in [("walk_gix", graph), ("walk_rev_list", no_graph)] {
+    for (name, repo) in [("graph", graph), ("graph_without_commit_graph", no_graph)] {
         let Some(repo) = repo else { continue };
         let harness = Harness::start();
         open(&harness, repo);
+        let mut options = GraphOptions::default();
         group.bench_function(name, |b| {
-            b.iter(|| harness.service.walk_history().recv().unwrap().unwrap())
+            b.iter(|| {
+                // Any change of the options walks again. No fixture has a stash.
+                options.stashes = !options.stashes;
+                harness.service.send(Intent::ShowGraph(options.clone()));
+                harness.drain_until(|s| match s {
+                    Snapshot::Graph(graph) => {
+                        let history = graph.result.as_ref().expect("the walk succeeds");
+                        history.complete && history.options == options
+                    }
+                    _ => false,
+                })
+            })
         });
     }
 }
@@ -51,13 +64,10 @@ fn benches_for(
 fn small(c: &mut Criterion) {
     let (_graph_dir, graph) = small_fixture_clone();
     git(&graph, &["commit-graph", "write", "--reachable"]);
-    assert!(commit_graph_exists(&graph), "gix walks only with a graph");
+    assert!(commit_graph_exists(&graph), "the graph with one");
     let (_no_graph_dir, no_graph) = small_fixture_clone();
     remove_commit_graph(&no_graph);
-    assert!(
-        !commit_graph_exists(&no_graph),
-        "git walks only without one"
-    );
+    assert!(!commit_graph_exists(&no_graph), "the graph without one");
     // After the first git spawn, so that `hermetic` has run, and before any timing: each git
     // writing a trace2 log is a cost only the tests choose to pay.
     // SAFETY: the bench binary is single-threaded here. No Repo service is running yet.

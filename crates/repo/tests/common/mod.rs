@@ -153,24 +153,6 @@ pub fn git_runs(repo: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Fails a test whose wait on `repo` hung, with the git runs the trace2 log shows for it.
-/// The report goes straight to stderr, where cargo's capture can't hold it back: a hung Job
-/// can keep the Harness from dropping, and then the test never ends to print its output.
-/// The Force quit stops what it can first.
-pub fn fail_hung(harness: &Harness, what: &str, repo: &Path) -> ! {
-    use std::io::Write as _;
-    let runs = git_runs(repo);
-    let report = format!(
-        "{what}. git runs for {} by trace2 ({}):\n  {}\n",
-        repo.display(),
-        runs.len(),
-        runs.join("\n  ")
-    );
-    let _ = std::io::stderr().write_all(report.as_bytes());
-    harness.service.send(Intent::ForceQuit);
-    panic!("{report}");
-}
-
 pub fn commit_graph_exists(repo: &Path) -> bool {
     let info = repo.join(".git/objects/info");
     info.join("commit-graph").exists() || info.join("commit-graphs/commit-graph-chain").exists()
@@ -182,14 +164,13 @@ pub fn write_commit_graph(repo: &Path) {
     assert!(commit_graph_exists(repo), "git wrote a commit-graph");
 }
 
-/// What `git rev-list` prints for the walk Cairn promises, run as a Read Job runs git.
-pub fn rev_list_order(repo: &Path) -> Vec<Oid> {
-    let out = git_read(repo, &["rev-list", "--topo-order", "--date-order", "--all"]);
-    String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(Oid::from_hex)
-        .collect()
+/// What git lists from the refs the graph shows by default, stashes aside, in the graph's order.
+pub fn rev_list_order(repo: &Path) -> Vec<String> {
+    let args = ["rev-list", "--topo-order", "--date-order"];
+    let tips = ["--branches", "--remotes", "--tags", "HEAD"];
+    let out = git_read(repo, &[&args[..], &tips].concat());
+    let out = String::from_utf8(out).unwrap();
+    out.lines().map(str::to_owned).collect()
 }
 
 /// Writes a commit object with exactly this commit date, and nothing that points to it. Object
@@ -404,8 +385,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cairn_repo::{
-    ChangeKind, ChangesSnapshot, FileChange, Generation, Intent, JobId, JobKind, JobSnapshot,
-    JobState, Oid, RefsSnapshot, RepoPath, UntrackedSnapshot,
+    ChangeKind, ChangesSnapshot, FileChange, Generation, History, Intent, JobId, JobKind,
+    JobSnapshot, JobState, RefsSnapshot, RepoPath, UntrackedSnapshot,
 };
 
 /// `path` as git's own sh reads it: forward slashes, on Windows too. For paths written
@@ -544,6 +525,28 @@ pub fn open(harness: &Harness, repo: &Path) -> Opened {
         unstaged: unstaged.unwrap(),
         untracked: untracked.unwrap(),
     }
+}
+
+/// The newest graph that `wanted` accepts and that has every row.
+pub fn graph(seen: &mut Seen, harness: &Harness, wanted: impl Fn(&History) -> bool) -> History {
+    let find = |seen: &Seen| {
+        seen.all.iter().rev().find_map(|s| match s {
+            Snapshot::Graph(graph) => {
+                let history = graph.result.as_ref().expect("the walk succeeds");
+                (history.complete && wanted(history)).then(|| history.clone())
+            }
+            _ => None,
+        })
+    };
+    seen.until(harness, |seen| find(seen).is_some());
+    find(seen).unwrap()
+}
+
+/// The commits of a graph, without the working tree's row.
+pub fn ids(history: &History) -> Vec<String> {
+    (1..history.layout.len())
+        .map(|row| history.layout.id(row).to_string())
+        .collect()
 }
 
 /// The Unstaged Snapshots among `snapshots`, oldest first.

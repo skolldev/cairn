@@ -23,7 +23,6 @@ pub(crate) struct Reads {
     pub(crate) commit_slot: Slot,
     pub(crate) diff_slot: Slot,
     /// In the Background lane, as the counts and the graph are.
-    pub(crate) history_slot: Slot,
     pub(crate) search_slot: Slot,
     pub(crate) grapher: Arc<graph::Grapher>,
     /// What the UI last asked to see of the open repository, to read again when it changes.
@@ -51,7 +50,6 @@ pub(crate) struct Shown {
 impl Reads {
     /// Forgets what the UI asked of the repository that was open.
     pub(crate) fn opened(&self, path: &Path) {
-        self.history_slot.drop_jobs();
         self.counter.opened(path);
         self.grapher.opened(path);
         *self.shown.lock().unwrap() = Shown::default();
@@ -79,7 +77,6 @@ impl Reads {
             &self.commits_slot,
             &self.commit_slot,
             &self.diff_slot,
-            &self.history_slot,
             &self.search_slot,
         ] {
             slot.drop_jobs();
