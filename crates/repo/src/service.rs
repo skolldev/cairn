@@ -161,6 +161,18 @@ impl RepoService {
                     SwitchTarget::Remote(remote) => {
                         writes.queue_switch_to_remote(remote, switch_span, Some(stash))
                     }
+                    SwitchTarget::Detached(id) => {
+                        writes.queue_write(LocalWrite::SwitchDetached(id), switch_span, Some(stash))
+                    }
+                    SwitchTarget::New { name, at } => writes.queue_write(
+                        LocalWrite::CreateBranch {
+                            name,
+                            at,
+                            switch: true,
+                        },
+                        switch_span,
+                        Some(stash),
+                    ),
                 });
                 self.write_jobs.queue(
                     JobKind::Stash { untracked },

@@ -3,7 +3,9 @@
 
 #![allow(dead_code)]
 
+pub mod sandbox;
 pub mod trace;
+pub mod writing;
 
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, mpsc};

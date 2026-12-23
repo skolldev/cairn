@@ -16,7 +16,8 @@ pub enum InProgress {
         /// The branch being rebased, by its short name. `None` when HEAD was detached.
         branch: Option<String>,
         onto: Option<Oid>,
-        /// The step git is at, from 1, and how many there are.
+        /// The step git is at, from 1, and how many there are. Both are 0 until git has counted
+        /// them, as while the terminal has the todo list open in an editor.
         step: usize,
         total: usize,
     },
