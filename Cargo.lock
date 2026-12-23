@@ -721,6 +721,7 @@ dependencies = [
  "cairn-read",
  "cairn-repo",
  "cairn-write",
+ "embed-resource",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
@@ -729,6 +730,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
