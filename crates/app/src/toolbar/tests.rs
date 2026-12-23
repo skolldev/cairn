@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cairn_repo::{Intent, JobKind, JobState, PushRequest};
-use gpui::TestAppContext;
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 
 use crate::jobs::Banner;
 use crate::testing::{
@@ -375,4 +375,80 @@ fn an_automatic_fetch_stays_out_of_sight_until_the_users_push_waits_for_it(
             *kind == JobKind::Push(PushRequest::Configured) && *state == JobState::Done(Ok(()))
         })
     });
+}
+
+#[gpui::test]
+fn a_press_on_the_controls_never_reaches_the_bar_that_moves_the_window(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open_with_remote(cx, &f.repo);
+    let start = app.bounds("toolbar:start").unwrap();
+    let end = app.bounds("toolbar:end").unwrap();
+    let within = [
+        (start, "open-recent"),
+        (start, "toolbar:branch-name"),
+        (start, "toolbar:fetch"),
+        (start, "toolbar:pull"),
+        (start, "toolbar:pull-mode"),
+        (start, "toolbar:push"),
+        (start, "toolbar:branch"),
+        (start, "toolbar:stash"),
+        (start, "toolbar:pop"),
+        (start, "toolbar:undo"),
+        (start, "toolbar:undo-more"),
+        (end, "toolbar:palette"),
+        (end, "toolbar:settings"),
+    ];
+    for (group, control) in within {
+        let at = app.bounds(control).unwrap().center();
+        assert!(group.contains(&at), "{control} is outside its group");
+    }
+    // Between two buttons, where only the group is in the way. A test window can't be moved and
+    // panics when asked to, and Windows asks the same thing of the bar: is it under the mouse?
+    // Seen red: without `occlude`.
+    for (left, right) in [
+        ("toolbar:push", "toolbar:branch"),
+        ("toolbar:palette", "toolbar:settings"),
+    ] {
+        let (left, right) = (app.bounds(left).unwrap(), app.bounds(right).unwrap());
+        let gap = point((left.right() + right.left()) / 2., left.center().y);
+        app.cx
+            .simulate_mouse_down(gap, MouseButton::Left, Modifiers::default());
+        app.cx.simulate_mouse_move(
+            gap + point(px(1.), px(1.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        app.cx
+            .simulate_mouse_up(gap, MouseButton::Left, Modifiers::default());
+    }
+}
+
+#[gpui::test]
+fn the_buttons_that_open_something_open_it(cx: &mut TestAppContext) {
+    let f = fixture();
+    std::fs::write(f.repo.join("new.txt"), "new\n").unwrap();
+    let mut app = open_with_remote(cx, &f.repo);
+    // Seen red: the branch's name and the button for a new one sharing the id "branch", with
+    // which each forgets the other's press.
+    for (button, opens) in [
+        ("toolbar:branch", "dialog:submit"),
+        ("toolbar:stash", "dialog:submit"),
+        ("toolbar:branch-name", "command-palette"),
+        ("toolbar:palette", "command-palette"),
+        ("toolbar:settings", "settings"),
+    ] {
+        assert!(!app.shown(opens), "{opens} is open before {button}");
+        app.click(button);
+        app.until(&format!("{button} opens {opens}"), |app| {
+            app.draw();
+            app.shown(opens)
+        });
+        if opens != "settings" {
+            app.press("escape");
+            app.until(&format!("{opens} closes"), |app| {
+                app.draw();
+                !app.shown(opens)
+            });
+        }
+    }
 }
