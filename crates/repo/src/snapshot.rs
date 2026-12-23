@@ -8,9 +8,11 @@ use cairn_graph::Layout;
 
 use crate::Intent;
 use crate::SwitchTarget;
+use crate::network::{self, PushRejection};
 use crate::{
-    CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions, LocalWrite, Oid,
-    PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery, switch,
+    AuthFailure, CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions,
+    LocalWrite, Oid, PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery, TokensSnapshot,
+    switch,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -54,6 +56,8 @@ pub enum Snapshot {
     State(Arc<StateSnapshot>),
     /// The hits of [`Intent::Search`], published as they are found, as the graph is.
     Search(Arc<SearchSnapshot>),
+    /// The accounts Cairn has a token for: the answer to [`Intent::ShowTokens`].
+    Tokens(Arc<TokensSnapshot>),
     /// Where one Job stands: queued, running with its output so far, or done.
     Job(Arc<JobSnapshot>),
     /// A Quit or a Force quit has finished: exit the process. Published once, and after the
@@ -95,8 +99,14 @@ pub enum JobKind {
     /// The first Job of a Pull: a fetch of the remote HEAD's branch tracks.
     PullFetch,
     Clone {
+        /// Without any username or password.
         url: String,
         into: PathBuf,
+    },
+    /// Trying a token on the remote at `url`, and keeping it.
+    AddToken {
+        /// Without any username or password.
+        url: String,
     },
     Init {
         path: PathBuf,
@@ -114,7 +124,11 @@ impl JobKind {
             | JobKind::SwitchToRemote { .. }
             | JobKind::Init { .. }
             | JobKind::Write(_) => true,
-            JobKind::Fetch | JobKind::Push(_) | JobKind::PullFetch | JobKind::Clone { .. } => false,
+            JobKind::Fetch
+            | JobKind::Push(_)
+            | JobKind::PullFetch
+            | JobKind::Clone { .. }
+            | JobKind::AddToken { .. } => false,
         }
     }
 }
@@ -138,7 +152,7 @@ pub enum JobState {
 pub struct JobSnapshot {
     pub id: JobId,
     pub kind: JobKind,
-    /// The repository the Job runs in.
+    /// The repository the Job runs in, or the one it makes. Empty where there is none.
     pub workdir: PathBuf,
     pub state: JobState,
     /// What git and its hooks have written so far, live while the Job runs.
@@ -151,6 +165,8 @@ pub struct JobSnapshot {
     /// The Job whose success started this one, when this is the second Job of an Intent
     /// made of two, such as the switch of a Stash and switch.
     pub follows: Option<JobId>,
+    /// Nobody asked for it now: a fetch that [`Intent::AutoFetch`] started, which needn't be shown.
+    pub automatic: bool,
 }
 
 impl JobSnapshot {
@@ -171,6 +187,35 @@ impl JobSnapshot {
             to,
             untracked: refusal.untracked,
         })
+    }
+
+    /// The remote that wouldn't let this Network Job in, or its error if git failed for another
+    /// reason. "Add token" fixes [`NoCredentials`](crate::AuthFailureKind::NoCredentials) and
+    /// [`Rejected`](crate::AuthFailureKind::Rejected), and not the ssh ones.
+    pub fn auth_failure(&self) -> Option<AuthFailure> {
+        match &self.state {
+            JobState::Done(Err(error)) if !self.kind.is_local_write() => {
+                cairn_auth::auth_failure(error)
+            }
+            _ => None,
+        }
+    }
+
+    /// Why this push was rejected, where there is something to offer beside git's error.
+    pub fn push_rejected(&self) -> Option<PushRejection> {
+        match (&self.kind, &self.state) {
+            (JobKind::Push(_), JobState::Done(Err(error))) => network::rejection(error),
+            _ => None,
+        }
+    }
+
+    /// The links the remote printed, such as GitHub's to create a pull request, in order. The
+    /// remote chose them, so show each in full and open it only when the user asks.
+    pub fn remote_links(&self) -> Vec<String> {
+        if self.kind.is_local_write() {
+            return Vec::new();
+        }
+        network::remote_links(&self.output)
     }
 }
 

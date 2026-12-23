@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 cairn-core.workspace = true
+cairn-auth.workspace = true
 cairn-read.workspace = true
 cairn-write.workspace = true
 cairn-graph.workspace = true
@@ -28,3 +29,12 @@ tracing-subscriber.workspace = true
 [[bench]]
 name = "reads"
 harness = false
+
+# Stands in for the app where git asks it for a token in the tests, as cairn-auth's own does,
+# which cargo doesn't build for another crate's tests. Never shipped.
+[[bin]]
+name = "cairn-repo-test-helper"
+path = "../auth/test-helper/main.rs"
+test = false
+bench = false
+doc = false

@@ -34,6 +34,7 @@ mod theme;
 mod workspace;
 
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::rc::Rc;
 
 use gpui::{App, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
@@ -85,7 +86,11 @@ fn exit(cx: &mut App) {
     cx.quit();
 }
 
-fn main() {
+fn main() -> ExitCode {
+    // git runs this same program to ask for a token, and then no window may open.
+    if let Some(answered) = cairn_auth::helper_mode(std::env::args_os()) {
+        return answered;
+    }
     #[cfg(feature = "measure")]
     measure::mark(cairn_budget::probe::Mark::Main);
     init_tracing();
@@ -141,6 +146,7 @@ fn main() {
                 cx.activate(true);
             }
         });
+    ExitCode::SUCCESS
 }
 
 /// Whether a script uses the window, which then opens without taking focus.

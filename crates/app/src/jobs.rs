@@ -160,6 +160,7 @@ fn title(kind: &JobKind) -> String {
         JobKind::Push(_) => "git push".to_owned(),
         JobKind::PullFetch => "git pull".to_owned(),
         JobKind::Clone { url, .. } => format!("git clone {url}"),
+        JobKind::AddToken { url } => format!("git ls-remote {url}"),
         JobKind::Init { path } => format!("git init {}", path.display()),
         JobKind::Write(write) => write_title(write),
     }

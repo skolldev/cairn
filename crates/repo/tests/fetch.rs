@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use cairn_repo::{Intent, JobKind, JobState, RefsSnapshot, Snapshot};
+use common::network::{Team, run, tip};
 use common::{
     Harness, Release, Seen, commit_graph_exists, current_branch, git, git_read,
     install_blocking_hook, is_ended, lock_files, open, slow_remote,
@@ -224,4 +225,66 @@ fn a_stop_for_a_local_write_job_leaves_it_running_to_completion() {
     seen.until(&harness, |s| s.nth(0).is_some_and(|j| is_ended(j)));
     assert_eq!(seen.nth(0).unwrap().state, JobState::Done(Ok(())));
     assert_eq!(current_branch(&f.repo), "refs/heads/other");
+}
+
+#[test]
+fn several_remotes_each_show_progress_and_one_that_fails_leaves_the_rest_fetched() {
+    let team = Team::new();
+    let new = team.coworker_pushes("main");
+    let repo = &team.repo;
+    for (name, url) in [
+        ("backup", "../remote.git"),
+        ("broken", "../nowhere"),
+        ("skipped", "../remote.git"),
+    ] {
+        git(repo, &["remote", "add", name, url]);
+    }
+    git(repo, &["config", "remote.skipped.skipFetchAll", "true"]);
+    // Pruned by a fetch of its remote.
+    git(repo, &["update-ref", "refs/remotes/origin/gone", "HEAD"]);
+    let harness = Harness::start();
+    open(&harness, repo);
+
+    let job = run(&harness, Intent::Fetch, &JobKind::Fetch);
+
+    let JobState::Done(Err(error)) = &job.state else {
+        panic!("{job:?}");
+    };
+    assert!(
+        error.contains("error: could not fetch broken")
+            && error.contains("does not appear to be a git repository"),
+        "{error}"
+    );
+    assert!(!error.contains("could not fetch origin"), "{error}");
+    for name in ["backup", "origin"] {
+        assert_eq!(tip(repo, &format!("refs/remotes/{name}/main")), new);
+        assert!(job.output.contains(&format!("Fetching {name}\n")));
+    }
+    assert_eq!(tip(repo, "refs/remotes/skipped/main"), "");
+    assert_eq!(tip(repo, "refs/remotes/origin/gone"), "");
+    // `--all` would show no progress at all (docs/git-versions.md).
+    assert!(job.output.contains("Counting objects"), "{}", job.output);
+    // FETCH_HEAD holds what each of them had.
+    let fetched = std::fs::read_to_string(repo.join(".git/FETCH_HEAD")).unwrap();
+    assert_eq!(fetched.matches(&new).count(), 2, "{fetched}");
+}
+
+#[test]
+fn a_stop_ends_the_fetch_of_the_remotes_that_would_follow() {
+    let f = slow_remote();
+    git(&f.repo, &["remote", "add", "zebra", "../remote.git"]);
+    let harness = Harness::start();
+    let _release = Release(&f.release);
+    open(&harness, &f.repo);
+
+    harness.service.send(Intent::Fetch);
+    let mut seen = Seen::default();
+    wait_until_network_job_is_waiting(&mut seen, &harness, &JobKind::Fetch);
+    let id = seen.job(&JobKind::Fetch).unwrap().id;
+    harness.service.send(Intent::Stop(id));
+    seen.until(&harness, |s| is_ended(&s.jobs[&id]));
+
+    assert_eq!(seen.jobs[&id].state, JobState::Stopped);
+    // The control is the test above: nothing else keeps the second remote from being fetched.
+    assert_eq!(tip(&f.repo, "refs/remotes/zebra"), "");
 }

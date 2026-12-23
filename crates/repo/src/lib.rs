@@ -6,6 +6,7 @@
 //! no UI executor, so the whole service runs headless in tests.
 
 mod ahead_behind;
+mod auto_fetch;
 mod commits;
 mod diff;
 mod fallback;
@@ -26,9 +27,14 @@ mod stash;
 mod state;
 mod status;
 mod switch;
+mod tokens;
 mod watch;
 mod writes;
 
+pub use cairn_auth::{
+    Account, AccountError, AuthFailure, AuthFailureKind, Helper, SavedToken, Secret, SecretError,
+    TokenStatus, TokenStore,
+};
 pub use cairn_core::{
     ChangeKind, CommitDetails, CommitFile, CommitSummary, FileChange, Head, InProgress, LineStats,
     Oid, RefEntry, RefName, Refs, Remote, RepoPath, RepoState, Signature, Stash, Upstream,
@@ -42,6 +48,7 @@ pub use local_write::{
     CommitRequest, LocalWrite, MergeMode, PatchTarget, PullMode, PushRequest, ResetMode, Side,
     StashRef,
 };
+pub use network::PushRejection;
 pub use service::RepoService;
 pub use snapshot::{
     ChangesSnapshot, CommitSnapshot, CommitsSnapshot, Count, Counts, CountsSnapshot, DiffAnswer,
@@ -49,6 +56,7 @@ pub use snapshot::{
     RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot,
     UntrackedSnapshot,
 };
+pub use tokens::{Tokens, TokensSnapshot};
 
 pub(crate) use outbox::Outbox;
 pub(crate) use reads::Reads;
