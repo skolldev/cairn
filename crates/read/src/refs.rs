@@ -210,7 +210,7 @@ fn head(repo: &gix::Repository) -> Result<Head, ReadError> {
 }
 
 /// The stash is `refs/stash` and its reflog, newest entry first.
-fn stashes(repo: &gix::Repository) -> Result<Vec<Stash>, ReadError> {
+pub(crate) fn stashes(repo: &gix::Repository) -> Result<Vec<Stash>, ReadError> {
     let Some(stash) = repo.try_find_reference("refs/stash").map_err(err)? else {
         return Ok(Vec::new());
     };
