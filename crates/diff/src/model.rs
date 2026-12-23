@@ -32,6 +32,12 @@ pub enum DiffBody {
     },
     /// Nothing in the content differs: an empty file, a pure rename or a mode change.
     Empty,
+    /// The path has conflicts, or the commit is a merge: git compares the file with two or more
+    /// others at once. `text` is its hunks as git printed them, each line with one mark per
+    /// other side. Empty when git only named the path. No patch can be cut from it.
+    Combined {
+        text: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
