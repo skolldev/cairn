@@ -471,12 +471,12 @@ impl JobPublisher {
         &self,
         work: impl FnOnce(&mut dyn FnMut(&[u8])) -> JobState,
     ) -> (JobState, String) {
-        let mut output = Vec::new();
+        let mut output = Said::default();
         // A panic must still end the Job and refresh, or its Snapshot would stay Running.
         let state = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             work(&mut |chunk| {
-                output.extend_from_slice(chunk);
-                self.publish(JobState::Running, &String::from_utf8_lossy(&output));
+                output.hear(chunk);
+                self.publish(JobState::Running, &output.text());
             })
         }))
         .unwrap_or_else(|_| {
@@ -485,7 +485,58 @@ impl JobPublisher {
                 "Cairn hit an internal error while running this Job".to_owned()
             ))
         });
-        (state, String::from_utf8_lossy(&output).into_owned())
+        let state = match state {
+            JobState::Done(Err(error)) => {
+                let mut said = Said::default();
+                said.hear(error.as_bytes());
+                JobState::Done(Err(said.text()))
+            }
+            state => state,
+        };
+        (state, output.text())
+    }
+}
+
+/// What a Job's git wrote: all of it, or its beginning and its end. Each piece publishes the whole
+/// again and the window lays it out, and a hook that runs a test suite can write for minutes. git
+/// says what it did, or why it didn't, first or last.
+#[derive(Default)]
+struct Said {
+    first: Vec<u8>,
+    last: Vec<u8>,
+    left_out: bool,
+}
+
+impl Said {
+    const FIRST: usize = 32 << 10;
+    const LAST: usize = 96 << 10;
+
+    fn hear(&mut self, mut bytes: &[u8]) {
+        if self.last.is_empty() && self.first.len() < Self::FIRST {
+            let (first, rest) = bytes.split_at(bytes.len().min(Self::FIRST - self.first.len()));
+            self.first.extend_from_slice(first);
+            bytes = rest;
+        }
+        self.last.extend_from_slice(bytes);
+        // Twice as much before any goes, so that most pieces move nothing.
+        if self.last.len() > 2 * Self::LAST {
+            self.last.drain(..self.last.len() - Self::LAST);
+            self.left_out = true;
+        }
+    }
+
+    fn text(&self) -> String {
+        if !self.left_out {
+            return String::from_utf8_lossy(&[&self.first[..], &self.last].concat()).into_owned();
+        }
+        // Whole lines on both sides of the gap.
+        let first = self.first.iter().rposition(|&b| b == b'\n');
+        let last = self.last.iter().position(|&b| b == b'\n');
+        format!(
+            "{}\n\n[Cairn left out what came between. The rest is the end.]\n\n{}",
+            String::from_utf8_lossy(&self.first[..first.unwrap_or(self.first.len())]),
+            String::from_utf8_lossy(&self.last[last.map_or(0, |at| at + 1)..]),
+        )
     }
 }
 

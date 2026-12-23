@@ -140,7 +140,7 @@ pub enum JobState {
     /// Waiting behind the Jobs queued before it.
     Queued,
     Running,
-    /// Finished: success, or git's error exactly as git wrote it.
+    /// Finished: success, or git's error as git wrote it.
     Done(Result<(), String>),
     /// Ended by a Stop Intent before it finished. Only a Network Job can be stopped.
     Stopped,
@@ -157,7 +157,8 @@ pub struct JobSnapshot {
     /// The repository the Job runs in, or the one it makes. Empty where there is none.
     pub workdir: PathBuf,
     pub state: JobState,
-    /// What git and its hooks have written so far, live while the Job runs.
+    /// What git and its hooks have written so far, live while the Job runs. Of more than some
+    /// hundred kilobytes, here and in an error, the middle is left out.
     pub output: String,
     /// The last complete line of [`output`](Self::output), such as git's newest
     /// `--progress` report, which git ends with a carriage return so the next replaces it.

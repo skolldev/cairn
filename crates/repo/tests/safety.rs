@@ -216,3 +216,31 @@ fn no_snapshot_holds_the_login_of_a_remotes_url() {
     // Seen red: the Job named the URL as it was given, and the state its username.
     assert!(!seen.contains("ghp_secret"), "{seen}");
 }
+
+#[test]
+fn a_hook_that_never_stops_talking_keeps_its_first_and_last_words() {
+    let mut s = Sandbox::new(&[("a", "1\n")]);
+    s.put("a", "2\n");
+    s.git(&["add", "-A"]);
+    let script = "echo the first words\n\
+                  yes 'one of a great many lines a test suite prints' | head -n 200000\n\
+                  echo the last words\nexit 1";
+    s.hook("pre-commit", script);
+    let job = s.write(LocalWrite::Commit(CommitRequest {
+        message: "two".to_owned(),
+        ..CommitRequest::default()
+    }));
+    let JobState::Done(Err(error)) = &job.state else {
+        panic!("the hook refused it: {:?}", job.state);
+    };
+    for said in [error, &job.output] {
+        assert!(said.starts_with("the first words\n"));
+        assert!(
+            said.trim_end().ends_with("the last words"),
+            "{}",
+            said.len()
+        );
+        // Seen red: 10 MB, published again with every piece of it.
+        assert!(said.len() < 300_000, "{}", said.len());
+    }
+}
