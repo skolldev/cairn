@@ -358,7 +358,7 @@ checksum = "4f8abc12baad266b1c8cec146854c195b5864b4221d4b2ca7296a7ae82d9e451"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -393,7 +393,7 @@ checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -625,7 +625,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -668,7 +668,7 @@ checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1270,9 +1270,9 @@ dependencies = [
  "cfg-if",
  "crossbeam-utils",
  "hashbrown 0.14.5",
- "lock_api",
+ "lock_api 0.4.14",
  "once_cell",
- "parking_lot_core",
+ "parking_lot_core 0.9.12",
 ]
 
 [[package]]
@@ -1309,7 +1309,7 @@ dependencies = [
  "defmt-parser",
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1379,7 +1379,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1401,7 +1401,7 @@ checksum = "c6232dd377dcc64799954cbd3a9bb882e9cdc1308ccd87b1c098f1fb2eaf82a8"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1424,9 +1424,9 @@ dependencies = [
 
 [[package]]
 name = "dua-core"
-version = "4.2.0"
+version = "6.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d687862f3206e7c660daeb6ab0200c65e58fccd7e508819e4bd9949304c640a8"
+checksum = "77d4aa05c1fb32375c0d079f1b54a5b71bfe5a7eade2ffdd6f3715c49f4d4997"
 dependencies = [
  "crossbeam",
  "libc",
@@ -1663,13 +1663,11 @@ dependencies = [
 
 [[package]]
 name = "faster-hex"
-version = "0.10.1"
+version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "04839bdf9d8c10f66806fad16b852fc72aab80873aebc3cb69d85b4fa41543ed"
+checksum = "52094542d09210d54b87d1a7a13996182c8170cd84e7baa56b332b7ca0d7a7de"
 dependencies = [
- "autocfg",
  "defmt 0.3.101",
- "heapless 0.8.0",
  "serde",
 ]
 
@@ -1843,7 +1841,7 @@ checksum = "ea5190182e6915eb873ddbc16e23b711b6eb1f9c00a0d0a3a91b5f6228475225"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1964,7 +1962,7 @@ checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2051,8 +2049,9 @@ checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 
 [[package]]
 name = "gix"
-version = "0.90.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.91.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c55489aa5c697624ae3841c75c5817bc08e87c3f44743d2b9621920e21a9a4c5"
 dependencies = [
  "gix-actor",
  "gix-archive",
@@ -2075,6 +2074,7 @@ dependencies = [
  "gix-ignore",
  "gix-index",
  "gix-lock",
+ "gix-macros",
  "gix-mailmap",
  "gix-merge",
  "gix-negotiate",
@@ -2107,7 +2107,7 @@ dependencies = [
  "gix-worktree-stream",
  "gix-zlib",
  "nonempty",
- "parking_lot",
+ "parking_lot 0.13.0",
  "regex",
  "signal-hook",
  "smallvec",
@@ -2116,7 +2116,8 @@ dependencies = [
 [[package]]
 name = "gix-actor"
 version = "0.45.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb0ca2b29b2b0c1f13d83434f9e4344a4b7fe0c59eeb104fa68e3bb6e62415e7"
 dependencies = [
  "bstr",
  "gix-date",
@@ -2126,8 +2127,9 @@ dependencies = [
 
 [[package]]
 name = "gix-archive"
-version = "0.39.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20608aac83d1561f47f59b274bfeba945c9e8da40076e392a69fe8db9766dbef"
 dependencies = [
  "bstr",
  "gix-date",
@@ -2138,8 +2140,9 @@ dependencies = [
 
 [[package]]
 name = "gix-attributes"
-version = "0.37.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d036e63be361bc5ec653cbf41c8cef56313a518082b0730cc41bfefccafca66d"
 dependencies = [
  "bstr",
  "gix-error",
@@ -2154,16 +2157,18 @@ dependencies = [
 
 [[package]]
 name = "gix-bitmap"
-version = "0.6.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9543567ee22142c81fdf75b2811160bec749a5b9f48665e4763f88b1789b8612"
 dependencies = [
  "gix-error",
 ]
 
 [[package]]
 name = "gix-blame"
-version = "0.20.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68c6f597d622e5b6c081badb56522d24562be52f6b3cb3c5333b91d2e7e07f49"
 dependencies = [
  "gix-commitgraph",
  "gix-date",
@@ -2180,16 +2185,18 @@ dependencies = [
 
 [[package]]
 name = "gix-chunk"
-version = "0.10.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60cd5f0e47ffae98bad241ccbc031693765004fb4c2a419f7fda2963232af1e3"
 dependencies = [
  "gix-error",
 ]
 
 [[package]]
 name = "gix-command"
-version = "0.12.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2986e78ebad43510ccd7dd18bd9f22e9afd52f2de791e2979b9c715bacb6f0a8"
 dependencies = [
  "bstr",
  "gix-error",
@@ -2200,8 +2207,9 @@ dependencies = [
 
 [[package]]
 name = "gix-commitgraph"
-version = "0.42.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf9c1d5c9411f84b5e61edff9190542bec56e56d7643dd282c6c8befc9d7e80c"
 dependencies = [
  "bstr",
  "gix-chunk",
@@ -2213,8 +2221,9 @@ dependencies = [
 
 [[package]]
 name = "gix-config"
-version = "0.62.2"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.63.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f06d363f95262db002209d4603a53fd5464101d37b4387698d6045e4d06745ea"
 dependencies = [
  "bstr",
  "gix-config-value",
@@ -2232,8 +2241,9 @@ dependencies = [
 
 [[package]]
 name = "gix-config-value"
-version = "0.21.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7666081ef0ecc5e1dc54bc6ce16dac9d7b9490780f6c130393ef9e50c909d4a"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
@@ -2245,8 +2255,9 @@ dependencies = [
 
 [[package]]
 name = "gix-credentials"
-version = "0.42.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26a07d4ccd4b3d48203f0adc230716d510b6b930b1da97ebfdc23d28183cd8fa"
 dependencies = [
  "bstr",
  "gix-command",
@@ -2265,19 +2276,21 @@ dependencies = [
 [[package]]
 name = "gix-date"
 version = "0.19.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b44e409b7d777f1c9288adb02462a6c713e4837a182a8126f70d68cf280042f0"
 dependencies = [
  "bstr",
  "gix-error",
  "gix-macros",
  "itoa",
- "jiff 0.2.39",
+ "jiff 1.1.1",
 ]
 
 [[package]]
 name = "gix-diff"
-version = "0.70.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.71.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23c3d75df24ec51259717e7fe7dc6ec39137fdd26c663683447084c27b67e0fd"
 dependencies = [
  "bstr",
  "gix-attributes",
@@ -2299,8 +2312,9 @@ dependencies = [
 
 [[package]]
 name = "gix-dir"
-version = "0.32.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.33.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5b4e8eec61a38abda01405cdc2dc9ebb883f49bfc415cbed6eb93d8ac687ded"
 dependencies = [
  "bstr",
  "gix-discover",
@@ -2318,8 +2332,9 @@ dependencies = [
 
 [[package]]
 name = "gix-discover"
-version = "0.57.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.58.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbcdeda976044272db7c6f57b8b987e2609825ea3a0ebbf1bde2053d88738ac0"
 dependencies = [
  "bstr",
  "dunce",
@@ -2333,7 +2348,8 @@ dependencies = [
 [[package]]
 name = "gix-encoding"
 version = "0.1.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1c46c06ae282ef913b650ed3d0003453bca0fffdbf0cc4d858c4682577f99f"
 dependencies = [
  "gix-error",
  "gix-zlib",
@@ -2341,16 +2357,18 @@ dependencies = [
 
 [[package]]
 name = "gix-error"
-version = "0.5.2"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50ad6c42fa50280f382026ff838a8afa7ab2ad83e92349cab4392972baae69cd"
 dependencies = [
  "bstr",
 ]
 
 [[package]]
 name = "gix-filter"
-version = "0.36.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.37.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e0be902515f7d8039eda97acc917c9080065ba57b385291a949df68d66b6c71"
 dependencies = [
  "bstr",
  "gix-attributes",
@@ -2370,7 +2388,8 @@ dependencies = [
 [[package]]
 name = "gix-fs"
 version = "1.0.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "516aec0f136bdfb26420ced8e43e1d5b36b967cd94aa1c763036208f25b8e888"
 dependencies = [
  "bstr",
  "gix-error",
@@ -2384,8 +2403,9 @@ dependencies = [
 
 [[package]]
 name = "gix-glob"
-version = "0.29.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "48b4b3c2353cc9f9709a49d8c3b9c7a7a0188d43eeb756ac9a5a36bc397b013c"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
@@ -2397,8 +2417,9 @@ dependencies = [
 
 [[package]]
 name = "gix-hash"
-version = "0.28.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b6253d384423a2240f1098c2fefe11d44191c1668e94546f6f727f4afc6b8b3"
 dependencies = [
  "faster-hex",
  "gix-error",
@@ -2409,18 +2430,20 @@ dependencies = [
 
 [[package]]
 name = "gix-hashtable"
-version = "0.18.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "647aa884e63e533c8f5dc32ee7f47a3ed3bc268abdb6ba0312168c238899cde0"
 dependencies = [
  "gix-hash",
  "hashbrown 0.17.1",
- "parking_lot",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]
 name = "gix-ignore"
-version = "0.24.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b71efa44b3ec875f5180f44c1051f22816778f0889e43a2a68c0f016231cf7f2"
 dependencies = [
  "bstr",
  "gix-glob",
@@ -2431,8 +2454,9 @@ dependencies = [
 
 [[package]]
 name = "gix-imara-diff"
-version = "0.3.3"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23347fa4a29a440eebf045d0bc21da465c0dc70434c2a4bcdfcc658f16c9e27e"
 dependencies = [
  "bstr",
  "hashbrown 0.17.1",
@@ -2440,8 +2464,9 @@ dependencies = [
 
 [[package]]
 name = "gix-index"
-version = "0.58.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.59.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dd26a69f9f1dc3d41140472d1494cde938a34a5ace620c2945df99a4317b628"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
@@ -2469,7 +2494,8 @@ dependencies = [
 [[package]]
 name = "gix-lock"
 version = "27.0.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9699276e6ce4321f42a648e6964615ac3e0c4efabf6644e8d7c044971817894d"
 dependencies = [
  "gix-error",
  "gix-fs",
@@ -2480,18 +2506,20 @@ dependencies = [
 
 [[package]]
 name = "gix-macros"
-version = "0.2.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79ca2ec664aea06d549444f9cd35546dd1732b2ea188b48159cea4fbf2a05848"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "gix-mailmap"
-version = "0.36.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.36.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2258e100f5112dead3a353ee9f49b6bfa39d1925d40d30bd93eb752b011b74f7"
 dependencies = [
  "bstr",
  "gix-actor",
@@ -2501,8 +2529,9 @@ dependencies = [
 
 [[package]]
 name = "gix-merge"
-version = "0.23.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cb443bfde4d739ef907a6c85c0e71bcb0542e5602b9376f549aadcad9c385e0d"
 dependencies = [
  "bstr",
  "gix-command",
@@ -2520,14 +2549,16 @@ dependencies = [
  "gix-revwalk",
  "gix-tempfile",
  "gix-trace",
+ "gix-validate",
  "gix-worktree",
  "nonempty",
 ]
 
 [[package]]
 name = "gix-negotiate"
-version = "0.38.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e37e0bf31f5cb183a031f3967eb9f4ad59d93db2b5fdd641dc0f15bc14e1e5ae"
 dependencies = [
  "bitflags 2.13.2",
  "gix-commitgraph",
@@ -2540,8 +2571,9 @@ dependencies = [
 
 [[package]]
 name = "gix-note"
-version = "0.3.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6960a93c036a132802cc72824a8973327777ff291fdb16455db44cb18dcd1c5"
 dependencies = [
  "gix-error",
  "gix-hash",
@@ -2550,8 +2582,9 @@ dependencies = [
 
 [[package]]
 name = "gix-object"
-version = "0.66.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.67.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "902209f89e8f90fb347bb34eaf79b5bd0f4f1d998e7996bfa87cf7efb9b00cb8"
 dependencies = [
  "bstr",
  "gix-actor",
@@ -2570,8 +2603,9 @@ dependencies = [
 
 [[package]]
 name = "gix-odb"
-version = "0.87.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.88.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa609d917320d748466e5be7f65243cdbb42f94eedc3d041d5ee3549d42c6c8e"
 dependencies = [
  "arc-swap",
  "crc32fast",
@@ -2588,14 +2622,15 @@ dependencies = [
  "gix-utils",
  "gix-zlib",
  "memmap2",
- "parking_lot",
+ "parking_lot 0.13.0",
  "tempfile",
 ]
 
 [[package]]
 name = "gix-pack"
-version = "0.77.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.78.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d73ec40dd101c3fd10f83037e354ee4ac200f81cd45c39e63d517d3fc03a186a"
 dependencies = [
  "clru",
  "crc32fast",
@@ -2617,8 +2652,9 @@ dependencies = [
 
 [[package]]
 name = "gix-packetline"
-version = "0.24.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.24.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e198121152a397ad1007e3334931b04b393fa17f6af34f17b33e376b15bf5ea"
 dependencies = [
  "bstr",
  "faster-hex",
@@ -2628,19 +2664,21 @@ dependencies = [
 
 [[package]]
 name = "gix-parallel"
-version = "0.50.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.50.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3a5c86eeec0194a3444611b4762ba05cc5029408a617348b4f6a74a34c222cd"
 dependencies = [
  "crossbeam-channel",
  "gix-trace",
  "once_cell",
- "parking_lot",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]
 name = "gix-path"
-version = "0.14.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "615e3ff75800c67022ec8065b67e0846420a88c5f484e6c4fd81c78472e4c77a"
 dependencies = [
  "bstr",
  "gix-error",
@@ -2651,8 +2689,9 @@ dependencies = [
 
 [[package]]
 name = "gix-pathspec"
-version = "0.22.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22f8e8267083ef4bbf074fa7e6f289aa9bb8ff9bc296ac05dbb4c8bfa335ff5c"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
@@ -2665,24 +2704,27 @@ dependencies = [
 
 [[package]]
 name = "gix-prompt"
-version = "0.19.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.19.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e090a9a8faea3a6ba8b341aa7f209a7d889f53663aa504b7f4b0151c8dfcbf68"
 dependencies = [
  "gix-command",
  "gix-config-value",
  "gix-error",
- "parking_lot",
+ "parking_lot 0.13.0",
  "rustix",
 ]
 
 [[package]]
 name = "gix-protocol"
-version = "0.68.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.69.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6faba99a4e1b831c6fe8500601cac3e8e167be548977adb800ab1cf709255253"
 dependencies = [
  "bstr",
  "gix-date",
  "gix-error",
+ "gix-fs",
  "gix-hash",
  "gix-macros",
  "gix-ref",
@@ -2694,8 +2736,9 @@ dependencies = [
 
 [[package]]
 name = "gix-quote"
-version = "0.10.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5069a7ec021bb47abe9f12dcc075d292e8cf4a9dff5fffd38595b39c6b419aaa"
 dependencies = [
  "bstr",
  "gix-error",
@@ -2704,8 +2747,9 @@ dependencies = [
 
 [[package]]
 name = "gix-ref"
-version = "0.69.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.70.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f83eab15f4e13abd04d85b9e1e90f42d6590bdac03e1c2fa244423549b93bee7"
 dependencies = [
  "gix-actor",
  "gix-error",
@@ -2722,8 +2766,9 @@ dependencies = [
 
 [[package]]
 name = "gix-refspec"
-version = "0.47.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08952887f08278177edb42d7a6ee0d8f6dbdcca70bf8a2cf4403d4fdfa3d6a25"
 dependencies = [
  "bstr",
  "gix-error",
@@ -2734,8 +2779,9 @@ dependencies = [
 
 [[package]]
 name = "gix-revision"
-version = "0.52.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.53.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95fc3aab116a365eda6ceca976933f6883bed16ea6c578c367b7699dbb8a63b3"
 dependencies = [
  "bitflags 2.13.2",
  "bstr",
@@ -2752,8 +2798,9 @@ dependencies = [
 
 [[package]]
 name = "gix-revwalk"
-version = "0.38.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.39.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a076d96d648ef96da59488ecd73b00c9ced978df4b5d579d3c2876e4a249ee96"
 dependencies = [
  "gix-commitgraph",
  "gix-date",
@@ -2766,8 +2813,9 @@ dependencies = [
 
 [[package]]
 name = "gix-sec"
-version = "0.16.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a5b38f169ca1d20c255d7e25d2d043bcf68765f30ba5ff7f6672af98284f528"
 dependencies = [
  "bitflags 2.13.2",
  "gix-path",
@@ -2777,8 +2825,9 @@ dependencies = [
 
 [[package]]
 name = "gix-shallow"
-version = "0.15.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc2e70667c3ef18153751b45636c34f6927358974bf0d6b909789ab53c724e1a"
 dependencies = [
  "bstr",
  "gix-error",
@@ -2789,8 +2838,9 @@ dependencies = [
 
 [[package]]
 name = "gix-status"
-version = "0.37.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a18285b7f0da9b951dc07039f1baee038f593de30aa85ac8de9d4a4894516a8"
 dependencies = [
  "bstr",
  "filetime",
@@ -2808,14 +2858,15 @@ dependencies = [
  "gix-trace",
  "gix-utils",
  "gix-worktree",
- "hashbrown 0.16.1",
+ "hashbrown 0.17.1",
  "portable-atomic",
 ]
 
 [[package]]
 name = "gix-submodule"
-version = "0.36.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.37.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "054540f0a5735dad94e5e311e7dabeddeb944e95e6b3fe6f3436c50bb82f3190"
 dependencies = [
  "bstr",
  "gix-config",
@@ -2829,12 +2880,13 @@ dependencies = [
 [[package]]
 name = "gix-tempfile"
 version = "27.0.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f8d5e0ff49e478166c5dfb46389f30ad143aea8735da32e554079e03b4de142"
 dependencies = [
  "dashmap",
  "gix-fs",
  "libc",
- "parking_lot",
+ "parking_lot 0.13.0",
  "signal-hook",
  "signal-hook-registry",
  "tempfile",
@@ -2843,13 +2895,15 @@ dependencies = [
 
 [[package]]
 name = "gix-trace"
-version = "0.3.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c96f84d731a96780e6a7ad5ee70b4ecc398499946b62617945fbaeb6ab878f8"
 
 [[package]]
 name = "gix-transport"
-version = "0.62.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.63.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca5b6ec3375166c8693d0768198106cfc241e67433b06de8736b025c5997241c"
 dependencies = [
  "bstr",
  "gix-command",
@@ -2865,8 +2919,9 @@ dependencies = [
 
 [[package]]
 name = "gix-traverse"
-version = "0.64.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.65.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6add38e8233db45018e85ee540775fe6c26bbae16ca850aa96799364575826e9"
 dependencies = [
  "bitflags 2.13.2",
  "gix-commitgraph",
@@ -2881,8 +2936,9 @@ dependencies = [
 
 [[package]]
 name = "gix-url"
-version = "0.40.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c70991bc97388e98cba88fe98adb270fbd9bd1724c68836e58556d593829197"
 dependencies = [
  "bstr",
  "gix-error",
@@ -2893,8 +2949,9 @@ dependencies = [
 
 [[package]]
 name = "gix-utils"
-version = "0.5.2"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5e6d46894c7a4fd9c5e26d233a0fa836002ba0af9a11aef58923d317c486e10"
 dependencies = [
  "bstr",
  "bytes",
@@ -2908,8 +2965,9 @@ dependencies = [
 
 [[package]]
 name = "gix-validate"
-version = "0.13.1"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d6f293fd8abd9bd9bc1e0a23541f73607e932b5a2bde2246320da38edde5726"
 dependencies = [
  "bstr",
  "gix-error",
@@ -2917,8 +2975,9 @@ dependencies = [
 
 [[package]]
 name = "gix-worktree"
-version = "0.59.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.60.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e807850d480b352b7eff5b6671eb51e41bb1a879e46add941a18b52a8a9671a8"
 dependencies = [
  "bstr",
  "dua-core",
@@ -2938,8 +2997,9 @@ dependencies = [
 
 [[package]]
 name = "gix-worktree-state"
-version = "0.37.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a018d71e1b64ffc626ebc428a30123b4659727c5fa84e1e08df59c4a8a5e45c6"
 dependencies = [
  "bstr",
  "gix-error",
@@ -2957,8 +3017,9 @@ dependencies = [
 
 [[package]]
 name = "gix-worktree-stream"
-version = "0.39.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5a4062dc780f7fad657ecf30c0fd5c4b7e555929b967345a8ba0f4a81e29ec0"
 dependencies = [
  "gix-attributes",
  "gix-error",
@@ -2971,13 +3032,14 @@ dependencies = [
  "gix-trace",
  "gix-traverse",
  "gix-utils",
- "parking_lot",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]
 name = "gix-zlib"
-version = "0.4.0"
-source = "git+https://github.com/GitoxideLabs/gitoxide?rev=bc4d8135306797b528170709b231faf3e6ebe170#bc4d8135306797b528170709b231faf3e6ebe170"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81a49a8b263d2a140f1c178ff93375b8d4cc7b1d3252cd87ce1ca88bce62b9b9"
 dependencies = [
  "gix-error",
  "zlib-rs",
@@ -3085,7 +3147,7 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
- "heapless 0.9.3",
+ "heapless",
  "icu_segmenter",
  "image",
  "inventory",
@@ -3098,7 +3160,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-video",
  "parking",
- "parking_lot",
+ "parking_lot 0.12.5",
  "pin-project",
  "pollster 0.4.0",
  "postage",
@@ -3302,7 +3364,7 @@ dependencies = [
  "http",
  "http-body",
  "log",
- "parking_lot",
+ "parking_lot 0.12.5",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -3357,7 +3419,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-security",
- "parking_lot",
+ "parking_lot 0.12.5",
  "pathfinder_geometry",
  "serde_json",
  "smallvec",
@@ -3382,7 +3444,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit",
- "parking_lot",
+ "parking_lot 0.12.5",
  "raw-window-handle",
  "uuid",
 ]
@@ -3405,7 +3467,7 @@ dependencies = [
  "log",
  "notify-rust",
  "oo7",
- "parking_lot",
+ "parking_lot 0.12.5",
  "raw-window-handle",
  "smallvec",
  "smol",
@@ -3445,7 +3507,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers",
  "objc2-user-notifications",
- "parking_lot",
+ "parking_lot 0.12.5",
  "raw-window-handle",
  "semver",
  "serde_json",
@@ -3471,7 +3533,7 @@ dependencies = [
  "gpui_util",
  "js-sys",
  "log",
- "parking_lot",
+ "parking_lot 0.12.5",
  "raw-window-handle",
  "smallvec",
  "unicode-properties",
@@ -3503,7 +3565,7 @@ dependencies = [
  "image",
  "itertools 0.14.0",
  "log",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.9.5",
  "raw-window-handle",
  "smallvec",
@@ -3536,7 +3598,7 @@ dependencies = [
  "gpui_util",
  "itertools 0.14.0",
  "log",
- "parking_lot",
+ "parking_lot 0.12.5",
  "windows 0.62.2",
 ]
 
@@ -3555,7 +3617,7 @@ dependencies = [
  "itertools 0.14.0",
  "js-sys",
  "log",
- "parking_lot",
+ "parking_lot 0.12.5",
  "profiling",
  "raw-window-handle",
  "smallvec",
@@ -3577,7 +3639,7 @@ dependencies = [
  "backtrace",
  "flume",
  "futures",
- "parking_lot",
+ "parking_lot 0.12.5",
  "rand 0.9.5",
  "wasm_thread",
  "web-time",
@@ -3600,7 +3662,7 @@ version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5cdf681a11f7069d6824434fc2a8e58fb24b3f65e69a1ffdc74142536e70d986"
 dependencies = [
- "heapless 0.9.3",
+ "heapless",
  "rayon",
 ]
 
@@ -3698,16 +3760,6 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash",
-]
-
-[[package]]
-name = "heapless"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
-dependencies = [
- "hash32",
- "stable_deref_trait",
 ]
 
 [[package]]
@@ -4203,7 +4255,7 @@ dependencies = [
  "jiff-core 1.1.1",
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4455,6 +4507,15 @@ name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
+dependencies = [
+ "scopeguard",
+]
+
+[[package]]
+name = "lock_api"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
 dependencies = [
  "scopeguard",
 ]
@@ -5407,8 +5468,18 @@ version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
- "lock_api",
- "parking_lot_core",
+ "lock_api 0.4.14",
+ "parking_lot_core 0.9.12",
+]
+
+[[package]]
+name = "parking_lot"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
+dependencies = [
+ "lock_api 0.5.0",
+ "parking_lot_core 0.10.0",
 ]
 
 [[package]]
@@ -5419,7 +5490,19 @@ checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
 dependencies = [
  "cfg-if",
  "libc",
- "redox_syscall",
+ "redox_syscall 0.5.18",
+ "smallvec",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
+dependencies = [
+ "libc",
+ "redox_syscall 0.9.5",
  "smallvec",
  "windows-link 0.2.1",
 ]
@@ -5711,7 +5794,7 @@ checksum = "af3fb618632874fb76937c2361a7f22afd393c982a2165595407edc75b06d3c1"
 dependencies = [
  "atomic",
  "crossbeam-queue",
- "parking_lot",
+ "parking_lot 0.12.5",
  "pin-project",
  "pollster 0.2.5",
  "static_assertions",
@@ -5782,7 +5865,7 @@ checksum = "cf52d87428247c5aa3760ac8e7d8b13ec7b3579b955a8c3f311668b6860acba5"
 dependencies = [
  "bytesize",
  "human_format",
- "parking_lot",
+ "parking_lot 0.12.5",
 ]
 
 [[package]]
@@ -5834,7 +5917,7 @@ dependencies = [
  "convert_case 0.11.0",
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6166,6 +6249,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "redox_syscall"
+version = "0.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
+dependencies = [
+ "bitflags 2.13.2",
+]
+
+[[package]]
 name = "redox_users"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6192,7 +6284,7 @@ checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6425,7 +6517,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde_derive_internals",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6552,7 +6644,7 @@ checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6563,7 +6655,7 @@ checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6589,7 +6681,7 @@ checksum = "8d3b1629de253c70a0508c3899572da79ca359fdab27c7920ff00406df418906"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6809,7 +6901,7 @@ version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 dependencies = [
- "lock_api",
+ "lock_api 0.4.14",
 ]
 
 [[package]]
@@ -6818,7 +6910,7 @@ version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 dependencies = [
- "lock_api",
+ "lock_api 0.4.14",
 ]
 
 [[package]]
@@ -6864,7 +6956,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf776ba3fa74f83bf4b63c3dcbbf82173db2632ed8452cb2d891d33f459de70f"
 dependencies = [
  "new_debug_unreachable",
- "parking_lot",
+ "parking_lot 0.12.5",
  "phf_shared",
  "precomputed-hash",
  "serde",
@@ -6949,9 +7041,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.9"
+version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d78c8dee4c7bf0e14673097256fed6142ce9d3b85a408189d07482442145823b"
+checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6966,7 +7058,7 @@ checksum = "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7106,7 +7198,7 @@ checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7685,7 +7777,7 @@ dependencies = [
  "bumpalo",
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
  "wasm-bindgen-shared",
 ]
 
@@ -7930,9 +8022,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d69b34b28350a5c6690d7023ebf72be32c9d1abed381045a0b6bdc067f20ba8"
 dependencies = [
  "cfg-if",
- "lock_api",
+ "lock_api 0.4.14",
  "once_cell",
- "parking_lot",
+ "parking_lot 0.12.5",
  "portable-atomic",
  "portable-atomic-util",
 ]
@@ -8035,7 +8127,7 @@ version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a4df73e95feddb9ec1a7e9c2ca6323b8c97d5eeeff78d28f1eccdf19c882b24"
 dependencies = [
- "parking_lot",
+ "parking_lot 0.12.5",
  "rayon",
  "thiserror 2.0.21",
  "windows 0.61.3",
@@ -8531,7 +8623,7 @@ checksum = "ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
  "synstructure",
 ]
 
@@ -8619,7 +8711,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
  "zbus_names",
  "zvariant",
  "zvariant_utils",
@@ -8633,7 +8725,7 @@ checksum = "1dfa059ddc1df07102fa4990cce0fa04b784ed11da0633e4ef77b0fdf088b9e8"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
  "zbus_utils",
 ]
 
@@ -8657,7 +8749,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde",
- "syn 3.0.9",
+ "syn 3.0.10",
  "winnow 1.0.5",
 ]
 
@@ -8754,7 +8846,7 @@ checksum = "f75b4683f6c7f45248d4d64056a24298c6281e0993356d7d1b4a1a962ef10d4a"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
  "synstructure",
 ]
 
@@ -8810,7 +8902,7 @@ checksum = "c3743ddbf47738d929cd1ae2e199d40d0162979dfe31aef8ae646d2bf00bf97a"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -8836,7 +8928,7 @@ checksum = "bd6ca94bb7097734710aa30f08cc9979045b220e743ca3a5d6cda1bed58396e9"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
  "zbus_utils",
 ]
 
@@ -8924,7 +9016,7 @@ dependencies = [
  "proc-macro-crate",
  "proc-macro2",
  "quote",
- "syn 3.0.9",
+ "syn 3.0.10",
  "zvariant_utils",
 ]
 
@@ -8937,6 +9029,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde",
- "syn 3.0.9",
+ "syn 3.0.10",
  "winnow 1.0.5",
 ]

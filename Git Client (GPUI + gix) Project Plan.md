@@ -55,7 +55,7 @@ Only `app` depends on GPUI. Every other crate can be tested headless, and they a
 
 | Decision | Choice | Why |
 | --- | --- | --- |
-| Read path | gix (gitoxide), pinned to an exact revision: `main` at `39e093f` or later, or the first release after 0.90.0 | Pure Rust, `ThreadSafeRepository` handles that can be shared across threads, fast commit-graph walks. 0.90.0 lacks `rev_walk_topo` and status fixes Cairn needs, and each 0.x release is a semver break |
+| Read path | gix (gitoxide), pinned to an exact release: `gix =0.91.0`, with `gix-diff =0.71.0` | Pure Rust, `ThreadSafeRepository` handles that can be shared across threads, fast commit-graph walks. 0.90.0 lacks `rev_walk_topo` and status fixes Cairn needs, and each 0.x release is a semver break |
 | Write path | `git` CLI | Hooks, signing, credential helpers and rebase/merge semantics come free and match the user's config |
 | Not used | libgit2 / git2 | Adds a C dependency, has slower status on large trees, and lags behind upstream git |
 | UI | `gpui-component =1.1.0`, which pins Zed's own `gpui =0.3.0`, with a committed `Cargo.lock`. Rust 1.100.0 in `rust-toolchain.toml`. Phase 0 ran on 0.9.0 and `gpui-pre =0.3.11`, a snapshot of Zed's GPUI ([pins.md](docs/pins.md)) | gpui has no standalone text input. gpui-component supplies Textarea, Input, VirtualList, DataTable and Tree. The 0.5.x line takes crates.io `gpui` 0.2.2 from October 2025, which predates Zed's Windows dead-key and IME rework |

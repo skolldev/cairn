@@ -148,6 +148,25 @@ fn cli_untracked_keeps_non_utf8_path_bytes() {
     assert!(paths.iter().any(|p| p.as_bytes() == b"nonutf8-\xff"));
 }
 
+/// As root every directory is readable, so this shows nothing there.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_untracked_directory_is_listed_as_git_lists_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_dir, repo) = small_fixture_clone();
+    let locked = repo.join("new/locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(repo.join("new/file"), b"new\n").unwrap();
+    std::fs::write(locked.join("file"), b"new\n").unwrap();
+    let mode = |mode| std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let (seen, expected) = (snapshot_status(&repo), git_status(&repo));
+    // Before asserting, or the temporary clone can't be deleted.
+    mode(0o755).unwrap();
+    // Seen red: `untracked::walk` ignoring `read_dir_errors`, which lists `new/file`.
+    assert_eq!(seen, expected);
+}
+
 #[test]
 fn staged_changes_match_git_status() {
     let (_dir, repo) = small_fixture_clone();
