@@ -828,3 +828,29 @@ fn a_branch_deleted_here_and_on_the_remote_names_the_commits_that_go(cx: &mut Te
     });
     assert_eq!(rev(&f.origin, "topic"), theirs);
 }
+
+#[gpui::test]
+fn an_ignored_file_a_switch_replaced_is_offered_back(cx: &mut TestAppContext) {
+    let f = fixture();
+    let secrets = f.repo.join(".env");
+    git(&f.repo, &["switch", "--quiet", "-c", "topic"]);
+    std::fs::write(&secrets, "committed\n").unwrap();
+    git(&f.repo, &["add", ".env"]);
+    git(&f.repo, &["commit", "--quiet", "-m", "secrets"]);
+    git(&f.repo, &["switch", "--quiet", "main"]);
+    std::fs::write(f.repo.join(".git/info/exclude"), ".env\n").unwrap();
+    std::fs::write(&secrets, "mine\n").unwrap();
+    let text = || std::fs::read_to_string(&secrets).unwrap();
+    let mut app = f.open(cx);
+    app.send(Intent::Switch("topic".to_owned()));
+    // Seen red: git had replaced it, and nothing said so.
+    app.until("the way back is offered", |app| {
+        app.draw();
+        app.shown("undo:undo")
+    });
+    assert_eq!(text(), "committed\n");
+    app.click("undo:undo");
+    app.until("the file is back", |_| {
+        head(&f.repo) == "main" && secrets.exists() && text() == "mine\n"
+    });
+}

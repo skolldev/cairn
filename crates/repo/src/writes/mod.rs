@@ -11,6 +11,7 @@ mod kept;
 mod paths;
 mod rebase_plan;
 mod remotes;
+pub(crate) mod replaced;
 mod seen;
 pub(crate) mod stash;
 mod tags;

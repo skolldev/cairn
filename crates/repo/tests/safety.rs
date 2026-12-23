@@ -5,8 +5,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use cairn_repo::{
-    CommitRequest, DiffRequest, DiffSource, Head, Intent, JobKind, JobState, LocalWrite, Oid,
-    RefName, RepoPath, ResetMode, Seen, Side, Snapshot, SwitchTarget,
+    CommitRequest, DiffRequest, DiffSource, Head, Intent, JobKind, JobState, LocalWrite, MergeMode,
+    Oid, PullMode, RefName, RepoPath, ResetMode, Seen, Side, Snapshot, SwitchTarget,
 };
 use cairn_write::{Git, Invocation, JobClass};
 use common::writing::Sandbox;
@@ -686,4 +686,103 @@ fn a_read_that_fetches_what_a_partial_clone_left_out_asks_nobody() {
     let asked = std::fs::read_to_string(&asked).expect("the helper was asked");
     // Seen red: `unset`, with which Git Credential Manager opens a window.
     assert!(asked.lines().all(|line| line == "false"), "{asked}");
+}
+
+/// Everything that can bring the file `.env`, which git ignores here and another branch has.
+#[test]
+fn an_ignored_file_that_git_replaces_comes_back() {
+    let sandbox = || {
+        let s = Sandbox::new(&[("a", "1\n"), (".gitignore", ".env\n/build\n")]);
+        s.git(&["switch", "--quiet", "-c", "other"]);
+        s.put(".env", "committed\n");
+        s.put("build", "a file\n");
+        s.git(&["add", "--force", ".env", "build"]);
+        s.git(&["commit", "--quiet", "-m", "secrets"]);
+        s.git(&["tag", "brings"]);
+        s.git(&["rm", "--quiet", ".env", "build"]);
+        s.git(&["commit", "--quiet", "-m", "no secrets"]);
+        s.git(&["tag", "takes"]);
+        s.git(&["reset", "--quiet", "--hard", "brings"]);
+        s.git(&["switch", "--quiet", "main"]);
+        s.put("b", "1\n");
+        s.git(&["add", "b"]);
+        s.git(&["commit", "--quiet", "-m", "on main"]);
+        s.put(".env", "mine\n");
+        s.put("build/output", "of an hour\n");
+        s
+    };
+    let id = |s: &Sandbox, name: &str| Oid::from_hex(s.git(&["rev-parse", name]).trim());
+    type Ask = fn(&Sandbox, &dyn Fn(&str) -> Oid) -> Intent;
+    let asks: [(&str, Ask); 8] = [
+        ("switch", |_, _| Intent::Switch("other".to_owned())),
+        ("detach", |_, id| {
+            Intent::Write(LocalWrite::SwitchDetached(id("other")))
+        }),
+        ("new branch", |_, _| {
+            Intent::Write(LocalWrite::CreateBranch {
+                name: "new".to_owned(),
+                at: Some("other".to_owned()),
+                switch: true,
+            })
+        }),
+        ("merge", |_, _| {
+            Intent::Write(LocalWrite::Merge {
+                what: "refs/heads/other".to_owned(),
+                mode: MergeMode::Default,
+            })
+        }),
+        ("rebase", |_, _| {
+            Intent::Write(LocalWrite::Rebase {
+                onto: "refs/heads/other".to_owned(),
+            })
+        }),
+        ("pull", |s, _| {
+            s.git(&["branch", "--quiet", "--set-upstream-to=other"]);
+            Intent::Write(LocalWrite::IntegrateUpstream(PullMode::Merge))
+        }),
+        ("cherry-pick", |_, id| {
+            Intent::Write(LocalWrite::CherryPick(vec![id("other")]))
+        }),
+        ("revert", |_, id| {
+            Intent::Write(LocalWrite::Revert(vec![id("takes")]))
+        }),
+    ];
+    for (what, ask) in asks {
+        let mut s = sandbox();
+        let intent = ask(&s, &|name| id(&s, name));
+        let job = s.send(intent);
+        assert_eq!(job.state, JobState::Done(Ok(())), "{what}: {}", job.output);
+        assert_eq!(s.read(".env"), "committed\n", "{what}");
+        // Seen red: git had written over it, and nothing said so or had it any more.
+        let restore = job.restore_discarded();
+        let restore = restore.unwrap_or_else(|| panic!("{what} offers nothing back"));
+        if let Some(undo) = job.undo() {
+            assert_eq!(s.send(undo.intent).state, JobState::Done(Ok(())), "{what}");
+            assert_eq!(s.send(restore).state, JobState::Done(Ok(())), "{what}");
+            assert_eq!(s.read(".env"), "mine\n", "{what}");
+            assert_eq!(s.read("build/output"), "of an hour\n", "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_repository_that_git_ignores_never_goes_with_a_switch() {
+    let mut s = Sandbox::new(&[(".gitignore", "/lib\n")]);
+    s.git(&["switch", "--quiet", "-c", "other"]);
+    s.put("lib", "a file\n");
+    s.git(&["add", "--force", "lib"]);
+    s.git(&["commit", "--quiet", "-m", "lib"]);
+    s.git(&["switch", "--quiet", "main"]);
+    let lib = s.repo.join("lib");
+    s.git(&["init", "--quiet", "lib"]);
+    s.put("lib/work", "of a week\n");
+    git(&lib, &["add", "work"]);
+    git(&lib, &["commit", "--quiet", "-m", "work"]);
+    let job = s.send(Intent::Switch("other".to_owned()));
+    // Seen red: git deleted it, with its history.
+    let JobState::Done(Err(error)) = &job.state else {
+        panic!("it should have failed: {job:?}");
+    };
+    assert!(error.contains("the repository in lib"), "{error}");
+    assert_eq!(s.read("lib/work"), "of a week\n");
 }

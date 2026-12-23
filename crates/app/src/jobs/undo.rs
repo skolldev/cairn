@@ -34,6 +34,9 @@ pub struct TakeBack {
 /// Whether a Job that ended well offers its way back in a notice. Only what takes something out
 /// of sight does, and an undo itself: the Undo button has all the others.
 pub(super) fn is_offered(job: &JobSnapshot) -> bool {
+    if replaced_files(job) {
+        return true;
+    }
     let JobKind::Write(write) = &job.kind else {
         return false;
     };
@@ -55,11 +58,29 @@ pub(super) fn is_offered(job: &JobSnapshot) -> bool {
     hides && job.undo().is_some()
 }
 
+/// Whether git wrote over files it doesn't track for this Job, which kept a copy. For a discard and
+/// its like that is what they are for, and not said twice.
+fn replaced_files(job: &JobSnapshot) -> bool {
+    let is_the_point = match &job.kind {
+        JobKind::Write(write) => matches!(
+            write.plain(),
+            LocalWrite::Discard(_) | LocalWrite::RestoreFile { .. } | LocalWrite::ApplyPart { .. }
+        ),
+        _ => false,
+    };
+    !is_the_point && job.restore_discarded().is_some()
+}
+
 /// What the notice of such Jobs says. There are several only when branches were deleted together.
 pub(super) fn said(jobs: &[&JobSnapshot]) -> String {
     let [job] = jobs else {
         return format!("Deleted {} branches", jobs.len());
     };
+    let is_reset = matches!(&job.kind, JobKind::Write(write)
+        if matches!(write.plain(), LocalWrite::Reset { .. }));
+    if replaced_files(job) && !is_reset {
+        return "Files that git ignores were replaced".to_owned();
+    }
     let JobKind::Write(write) = &job.kind else {
         return "Pushed. The remote says:".to_owned();
     };
@@ -299,12 +320,9 @@ impl JobsView {
         undo.chain(self.restores(&seen.job)).collect()
     }
 
-    /// What brings back the untracked files a hard reset replaced, unless that has been done.
+    /// What brings back the untracked files a Job replaced, unless that has been done.
     fn restores(&self, job: &JobSnapshot) -> Option<Undo> {
-        let JobKind::Write(write) = &job.kind else {
-            return None;
-        };
-        if !matches!(write.plain(), LocalWrite::Reset { .. }) {
+        if !replaced_files(job) {
             return None;
         }
         let intent = job.restore_discarded()?;

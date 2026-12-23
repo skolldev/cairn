@@ -60,6 +60,7 @@ pub(crate) fn refuse_to_lose_untracked(write: &Write, paths: &[RepoPath]) -> Res
 /// doesn't fit the index, git changes nothing and says to try without, so this does.
 pub(super) fn apply(write: &mut Write, stash: &StashRef, pop: bool) -> Result<(), String> {
     let name = checked(write, stash)?;
+    super::replaced::before_taking(write, stash.target.as_str())?;
     let command = if pop { "pop" } else { "apply" };
     match write.git(["stash", command, "--index", &name]) {
         Err(error) if error.contains("Try without --index.") => {

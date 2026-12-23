@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use cairn_write::{Invocation, JobClass};
 
-use super::Write;
+use super::{Write, replaced};
 use crate::rebase::{self, InRange, Range};
 use crate::state::{Ask, Reading};
 use crate::{
@@ -169,6 +169,7 @@ fn rebase(
         HashMap::new()
     };
     let list = List::new(range, plan, &branches)?;
+    replaced::before_rebasing(write, plan.base.as_ref().map(Oid::as_str))?;
     let mut messages = HashMap::new();
     let committer = match list.messages[..] {
         [] => String::new(),
@@ -763,6 +764,7 @@ pub(super) fn undo(write: &mut Write, undo: &RebaseUndo) -> Result<(), String> {
             // `--keep` would leave them there, but no longer staged.
             return Err("Commit, unstage or stash the staged changes first.".to_owned());
         }
+        replaced::before_taking(write, undo.head.to.as_str())?;
         write.git(["reset", "--quiet", "--keep", undo.head.to.as_str()])?;
     }
     if let Some(on) = &undo.staged_on {

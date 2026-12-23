@@ -13,9 +13,9 @@ use crate::network::{self, PushRejection};
 use crate::writes::{branches, integrate, worktrees};
 use crate::{
     AuthFailure, Blame, CommitDetails, CommitSummary, Compared, ConflictAnswer, DiffRequest,
-    FileChange, FileDiff, FileHistory, GraphOptions, HeadMove, LocalWrite, Oid, PatchTarget,
-    PushRequest, RebaseRange, RefName, Refs, RepoPath, RepoState, ResetMode, SearchQuery,
-    TokensSnapshot, Undo, UndoStep, switch, writes,
+    FileChange, FileDiff, FileHistory, GraphOptions, HeadMove, LocalWrite, Oid, PushRequest,
+    RebaseRange, RefName, Refs, RepoPath, RepoState, SearchQuery, TokensSnapshot, Undo, UndoStep,
+    switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -345,25 +345,13 @@ impl JobSnapshot {
         writes::still_stashed(&self.output)
     }
 
-    /// Undoes what this Job discarded or wrote over, if it has ended and kept a copy.
-    /// For a hard reset, only the untracked files it replaced.
+    /// Undoes what this Job discarded or wrote over, if it has ended and kept a copy. For
+    /// whatever moved HEAD or brought changes in, only the untracked files it replaced: those git
+    /// ignores, and any other for a hard reset.
     pub fn restore_discarded(&self) -> Option<Intent> {
-        let discards = matches!(
-            self.write(),
-            Some(
-                LocalWrite::Discard(_)
-                    | LocalWrite::Reset {
-                        mode: ResetMode::Hard,
-                        ..
-                    }
-                    | LocalWrite::RestoreFile { .. }
-                    | LocalWrite::ApplyPart {
-                        to: PatchTarget::Discard,
-                        ..
-                    }
-            )
-        );
-        if !discards || !matches!(self.state, JobState::Done(_)) {
+        let is_conflict = matches!(self.write(), Some(LocalWrite::TakeSide { .. }));
+        let ended = matches!(self.state, JobState::Done(_));
+        if is_conflict || !ended || !self.kind.is_local_write() {
             return None;
         }
         let copy = writes::kept(&self.output)?;

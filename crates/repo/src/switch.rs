@@ -5,6 +5,7 @@ use std::path::Path;
 use cairn_write::{Git, Invocation, JobClass, StartGate};
 
 use crate::RefName;
+use crate::writes::{Write, replaced};
 
 /// `git switch --no-guess -- <branch>`. `--no-guess` keeps it to local branches: without
 /// it git would create a branch from a remote-tracking one of the same name. `output`
@@ -17,6 +18,8 @@ pub(crate) fn switch(
     output: &mut dyn FnMut(&[u8]),
 ) -> Result<(), String> {
     let git = Git::shared().map_err(|e| e.to_string())?;
+    let mut write = Write::new(workdir, gate, output);
+    replaced::before_taking(&mut write, &format!("refs/heads/{branch}"))?;
     let out = git
         .run_streaming(
             &Invocation::new(JobClass::LocalWrite, workdir)
@@ -63,6 +66,8 @@ pub(crate) fn switch_to_remote(
     if let Some(local) = tracking_branch(remote, &locals) {
         return switch(workdir, local.short(), gate, output);
     }
+    let mut write = Write::new(workdir, gate, output);
+    replaced::before_taking(&mut write, remote.as_str())?;
     // The full ref name, so a local branch named `origin/feature/x` can't be taken for it.
     // git names the new branch after what follows the remote's name.
     let out = git

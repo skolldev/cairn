@@ -4,6 +4,7 @@ use super::Write;
 use crate::{Oid, RefName};
 
 pub(super) fn switch_detached(write: &mut Write, id: &Oid) -> Result<(), String> {
+    super::replaced::before_taking(write, id.as_str())?;
     write
         .git(["switch", "--detach", "--", id.as_str()])
         .map(drop)
@@ -25,6 +26,9 @@ pub(super) fn create(
         vec!["branch", "--no-track", "--", name]
     };
     args.extend(at);
+    if let (Some(at), true) = (at, switch) {
+        super::replaced::before_taking(write, at)?;
+    }
     write.git(args).map(drop)
 }
 

@@ -427,6 +427,9 @@ fn move_back(
                 MoveBack::KeepWorktree => "--mixed",
                 MoveBack::KeepChanges => "--keep",
             };
+            if how == MoveBack::KeepChanges {
+                super::replaced::before_taking(write, to.as_str())?;
+            }
             write.git(["reset", mode, to.as_str(), "--"])?;
         }
         // To and from a branch with no commit, where there is nothing to reset to.
