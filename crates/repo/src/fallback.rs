@@ -92,7 +92,8 @@ impl ReadMode {
     }
 }
 
-fn run_raw(path: &Path, stop: &Stop, args: &[&str]) -> Result<Output, String> {
+/// Runs git and takes any exit status for an answer.
+pub(super) fn run_raw(path: &Path, stop: &Stop, args: &[&str]) -> Result<Output, String> {
     Git::shared()
         .map_err(|e| e.to_string())?
         .run(

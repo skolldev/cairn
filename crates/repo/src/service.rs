@@ -1,19 +1,18 @@
 //! The Repo service itself: each Intent to the Jobs that answer it.
 
-use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cairn_write::{StartGate, Stop};
+use cairn_write::StartGate;
 
-use crate::jobs::{Jobs, NetworkJob, Next, Phase, Writes};
+use crate::auto_fetch::AutoFetch;
+use crate::jobs::{Jobs, Network, Next, Writes};
 use crate::outbox::Pending;
-
 use crate::reads::{Asked, Shown};
 use crate::scheduler::{JobQueue, Lane, Qos, Running, Slot};
+use crate::tokens::{self, Accounts, without_credentials};
 use crate::{
-    Intent, JobId, JobKind, JobState, LocalWrite, Outbox, Reads, Refresh, Snapshot, SwitchTarget,
+    Intent, JobKind, LocalWrite, Outbox, Reads, Refresh, Snapshot, SwitchTarget, Tokens,
     ahead_behind, fallback, graph, narrow, network, stash, watch,
 };
 
@@ -32,14 +31,18 @@ pub struct RepoService {
     /// Watches the open repository. Declared first so it stops before anything it
     /// refreshes is dropped.
     watcher: Mutex<Option<watch::Watcher>>,
+    /// Queues automatic fetches, so it stops before the Network queue does.
+    auto_fetch: AutoFetch,
     // Declared before the lane so they drop first: a finishing Job still submits its
     // refresh to the lane.
     writes: JobQueue,
     /// Queues Local write Jobs, from an Intent or from the end of the Job before.
     write_jobs: Writes,
     network: JobQueue,
-    /// Network Jobs that haven't ended, so a Stop Intent can reach them.
-    network_jobs: Arc<Mutex<BTreeMap<JobId, Arc<NetworkJob>>>>,
+    /// Queues Network Jobs, and finds those that haven't ended.
+    network_jobs: Network,
+    /// Lists and removes the accounts with a token.
+    accounts: JobQueue,
     reads: Arc<Reads>,
     // Dropping a lane joins its threads. Kept as fields for that, not read.
     _interactive: Lane,
@@ -50,7 +53,21 @@ pub struct RepoService {
 impl RepoService {
     /// Starts the service. `wake` is called from a service thread when Snapshots become
     /// ready to drain, at most once until the next [`drain`](Self::drain).
+    ///
+    /// It has no tokens: only the user's own credential helpers let git in, and
+    /// [`Intent::AddToken`] fails.
     pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::start_inner(wake, None)
+    }
+
+    /// Like [`start`](Self::start), with a place to keep tokens, which every Network Job offers
+    /// git. Neither the keyring nor the file is touched before a Job or an Intent needs it, and
+    /// never on this thread.
+    pub fn start_with_tokens(wake: impl Fn() + Send + Sync + 'static, tokens: Tokens) -> Self {
+        Self::start_inner(wake, Some(tokens))
+    }
+
+    fn start_inner(wake: impl Fn() + Send + Sync + 'static, tokens: Option<Tokens>) -> Self {
         let interactive = Lane::new("interactive", INTERACTIVE_THREADS, Qos::UserInitiated);
         let background = Lane::new("background", BACKGROUND_THREADS, Qos::Utility);
         let outbox = Arc::new(Outbox {
@@ -83,16 +100,28 @@ impl RepoService {
             quitting: Arc::new(Mutex::new(false)),
         };
         let writes = JobQueue::new("local-write");
+        let write_jobs = Writes {
+            queue: writes.handle(),
+            gate: StartGate::new(),
+            jobs: jobs.clone(),
+        };
+        let network = JobQueue::new("network");
+        let network_jobs = Network {
+            queue: network.handle(),
+            unended: Arc::default(),
+            writes: write_jobs.clone(),
+            accounts: Arc::new(Accounts::new(tokens, reads.outbox.clone())),
+            refused: Arc::default(),
+        };
+        let timed = network_jobs.clone();
         Self {
             watcher: Mutex::new(None),
-            write_jobs: Writes {
-                queue: writes.handle(),
-                gate: StartGate::new(),
-                jobs: jobs.clone(),
-            },
+            auto_fetch: AutoFetch::new(move || timed.fetch_if_idle()),
+            write_jobs,
             writes,
-            network: JobQueue::new("network"),
-            network_jobs: Arc::default(),
+            network,
+            network_jobs,
+            accounts: JobQueue::new("tokens"),
             reads,
             _interactive: interactive,
             _background: background,
@@ -114,6 +143,7 @@ impl RepoService {
                 self.wind_down_once(&mut quitting);
                 self.writes.abandon();
                 self.network.abandon();
+                self.accounts.abandon();
                 // After the queues, so that nothing is left to start, and before the Quit, so
                 // that a Job taken off the queue just now can't start git as the app exits.
                 self.write_jobs.gate.close();
@@ -125,7 +155,13 @@ impl RepoService {
             Intent::Open(path) => {
                 let span = tracing::info_span!("intent", kind = "open", path = %path.display());
                 let _entered = span.enter();
-                *self.reads.open.lock().unwrap() = Some(path.clone());
+                {
+                    let mut open = self.reads.open.lock().unwrap();
+                    *open = Some(path.clone());
+                    // Another repository, or another try.
+                    self.network_jobs.refused.store(false, Ordering::Release);
+                }
+                self.auto_fetch.restart();
                 *self.reads.read_mode.lock().unwrap() = Arc::new(fallback::ReadMode::default());
                 // Watching starts before the first read, so no change falls between them.
                 // The old watcher stops here; its late events are for a repository that is
@@ -161,6 +197,18 @@ impl RepoService {
                     SwitchTarget::Remote(remote) => {
                         writes.queue_switch_to_remote(remote, switch_span, Some(stash))
                     }
+                    SwitchTarget::Detached(id) => {
+                        writes.queue_write(LocalWrite::SwitchDetached(id), switch_span, Some(stash))
+                    }
+                    SwitchTarget::New { name, at } => writes.queue_write(
+                        LocalWrite::CreateBranch {
+                            name,
+                            at,
+                            switch: true,
+                        },
+                        switch_span,
+                        Some(stash),
+                    ),
                 });
                 self.write_jobs.queue(
                     JobKind::Stash { untracked },
@@ -184,35 +232,86 @@ impl RepoService {
             }
             Intent::Fetch => {
                 let span = tracing::info_span!("intent", kind = "fetch");
-                self.network_job(JobKind::Fetch, span, network::fetch, None);
+                self.fetched_by_user();
+                self.network_jobs.queue_fetch(span, false);
+            }
+            Intent::AutoFetch(every) => {
+                let _span =
+                    tracing::info_span!("intent", kind = "auto_fetch", every = ?every).entered();
+                self.auto_fetch.set(every);
             }
             Intent::Push(request) => {
                 let span = tracing::info_span!("intent", kind = "push");
-                self.network_job(
-                    JobKind::Push(request.clone()),
-                    span,
-                    move |workdir, stop, output| network::push(workdir, &request, stop, output),
-                    None,
-                );
+                let kind = JobKind::Push(request.clone());
+                if let Some((job, workdir)) = self.jobs.new_job(kind, span, None) {
+                    self.network_jobs.push(
+                        job,
+                        workdir,
+                        move |transfer| network::push(transfer, &request),
+                        None,
+                    );
+                }
             }
             Intent::Pull(mode) => {
                 let span = tracing::info_span!("intent", kind = "pull", mode = ?mode);
-                let write_span = span.clone();
-                self.network_job(
-                    JobKind::PullFetch,
-                    span,
-                    network::fetch_upstream,
-                    Some(Box::new(move |writes, fetch| {
-                        writes.queue_write(
-                            LocalWrite::IntegrateUpstream(mode),
-                            write_span,
-                            Some(fetch),
-                        );
-                    })),
+                self.fetched_by_user();
+                self.network_jobs.queue_pull(mode, span);
+            }
+            // These need no open repository, whose absence keeps every other Job from starting
+            // once a Quit has begun.
+            Intent::Clone { .. }
+            | Intent::Init(_)
+            | Intent::ShowTokens
+            | Intent::AddToken { .. }
+            | Intent::RemoveToken(_)
+                if *quitting =>
+            {
+                tracing::debug!("quitting; ignored");
+            }
+            Intent::Clone { url, into } => {
+                // Without the URL, which can hold a password.
+                let span = tracing::info_span!("intent", kind = "clone");
+                let kind = JobKind::Clone {
+                    url: without_credentials(&url),
+                    into: into.clone(),
+                };
+                self.network_jobs.push(
+                    self.jobs.publisher(kind, span, into.clone()),
+                    network::existing_parent(&into),
+                    move |transfer| network::clone(transfer, &url, &into),
+                    None,
                 );
             }
-            Intent::Clone { .. } | Intent::Init(_) => {
-                tracing::warn!("cloning and init aren't built yet");
+            Intent::Init(path) => {
+                let span = tracing::info_span!("intent", kind = "init", path = %path.display());
+                self.write_jobs.queue_init(path, span);
+            }
+            Intent::ShowTokens => {
+                let accounts = self.network_jobs.accounts.clone();
+                self.accounts.push(move || accounts.publish(None));
+            }
+            Intent::RemoveToken(account) => {
+                let accounts = self.network_jobs.accounts.clone();
+                self.accounts.push(move || accounts.remove(&account));
+            }
+            Intent::AddToken {
+                url,
+                username,
+                token,
+            } => {
+                let span = tracing::info_span!("intent", kind = "add_token");
+                let kind = JobKind::AddToken {
+                    url: without_credentials(&url),
+                };
+                // The open repository's config, such as a proxy, counts for its remotes.
+                let open = self.reads.open.lock().unwrap().clone();
+                self.network_jobs.push(
+                    self.jobs
+                        .publisher(kind, span, open.clone().unwrap_or_default()),
+                    open.unwrap_or_else(|| self.network_jobs.accounts.directory()),
+                    move |transfer| tokens::add(transfer, &url, username.as_deref(), &token),
+                    None,
+                );
             }
             Intent::Write(write) => {
                 // Names only the kind: a commit message or a path is the user's own.
@@ -243,13 +342,20 @@ impl RepoService {
             Intent::Recheck => self.reads.recheck(),
             Intent::Stop(id) => {
                 let _span = tracing::info_span!("intent", kind = "stop", job = id.0).entered();
-                let job = self.network_jobs.lock().unwrap().get(&id).cloned();
+                let job = self.network_jobs.unended.lock().unwrap().get(&id).cloned();
                 match job {
-                    Some(job) => job.stop(&self.network_jobs),
+                    Some(job) => job.stop(&self.network_jobs.unended),
                     None => tracing::debug!("not a running or queued Network Job; nothing to stop"),
                 }
             }
         }
+    }
+
+    /// The user fetches now, so an automatic fetch can wait, and one that wasn't let in before may
+    /// have another try after this.
+    fn fetched_by_user(&self) {
+        self.network_jobs.refused.store(false, Ordering::Release);
+        self.auto_fetch.restart();
     }
 
     /// What the first Quit or Force quit does: nothing new reads, refreshes or starts from
@@ -259,17 +365,19 @@ impl RepoService {
             return false;
         }
         *self.watcher.lock().unwrap() = None;
+        self.auto_fetch.close();
         self.reads.close();
         self.stop_network_jobs();
         true
     }
 
     /// Queues a marker behind the last Job of each queue. New Jobs can't follow them, so
-    /// the second marker to run means both queues have drained. Waiting for the Network
-    /// queue too gives a stopped git its time to remove its lock files.
+    /// the last marker to run means every queue has drained. Waiting for the Network queue too
+    /// gives a stopped git its time to remove its lock files, and a stopped clone's directory.
     pub(crate) fn publish_quit_once_queues_drain(&self) {
-        let remaining = Arc::new(AtomicUsize::new(2));
-        for queue in [&self.writes, &self.network] {
+        let queues = [&self.writes, &self.network, &self.accounts];
+        let remaining = Arc::new(AtomicUsize::new(queues.len()));
+        for queue in queues {
             let remaining = remaining.clone();
             let outbox = self.reads.outbox.clone();
             queue.push(move || {
@@ -283,13 +391,14 @@ impl RepoService {
     pub(crate) fn stop_network_jobs(&self) {
         let jobs: Vec<_> = self
             .network_jobs
+            .unended
             .lock()
             .unwrap()
             .values()
             .cloned()
             .collect();
         for job in jobs {
-            job.stop(&self.network_jobs);
+            job.stop(&self.network_jobs.unended);
         }
     }
 
@@ -310,66 +419,16 @@ impl RepoService {
             pending.diff.take().map(Snapshot::Diff),
             pending.search.take().map(Snapshot::Search),
         ];
+        let tokens = pending.tokens.take().map(Snapshot::Tokens);
         let jobs = std::mem::take(&mut pending.jobs);
         let quit = std::mem::take(&mut pending.quit).then_some(Snapshot::Quit);
         reads
             .into_iter()
             .flatten()
+            .chain(tokens)
             .chain(jobs.into_values().map(Snapshot::Job))
             .chain(quit)
             .collect()
-    }
-
-    /// Queues a Network Job that runs `run` in the open repository, publishing its state
-    /// and live output, and then refreshes refs whatever the outcome, a stop included.
-    /// `run` gets the Stop that a Stop Intent uses. A Job stopped while queued never runs,
-    /// so it changes nothing and isn't refreshed. If it succeeds, `next` queues the Local
-    /// write Job that follows it, before its outcome is published.
-    pub(crate) fn network_job(
-        &self,
-        kind: JobKind,
-        span: tracing::Span,
-        run: impl FnOnce(&Path, &Stop, &mut dyn FnMut(&[u8])) -> JobState + Send + 'static,
-        next: Option<Next>,
-    ) {
-        let Some((publisher, workdir)) = self.jobs.new_job(kind, span, None) else {
-            return;
-        };
-        // Queued is published before a Stop Intent can find the Job, so that a stop's
-        // Snapshot always comes after it.
-        publisher.publish(JobState::Queued, "");
-        let id = publisher.id;
-        let job = Arc::new(NetworkJob {
-            publisher,
-            stop: Stop::new(),
-            phase: Mutex::new(Phase::Queued),
-        });
-        self.network_jobs.lock().unwrap().insert(id, job.clone());
-        let reads = self.reads.clone();
-        let network_jobs = self.network_jobs.clone();
-        let writes = self.write_jobs.clone();
-        self.network.push(move || {
-            let publisher = &job.publisher;
-            let _entered =
-                tracing::info_span!(parent: &publisher.span, "network_job", id = id.0).entered();
-            {
-                let mut phase = job.phase.lock().unwrap();
-                if *phase == Phase::Ended {
-                    tracing::debug!("stopped while queued; never started");
-                    return;
-                }
-                *phase = Phase::Running;
-                publisher.publish(JobState::Running, "");
-            }
-            let (state, output) = publisher.run(|output| run(&workdir, &job.stop, output));
-            reads.refresh_if_open(&workdir, Refresh::Refs, &publisher.span);
-            *job.phase.lock().unwrap() = Phase::Ended;
-            if let (Some(next), JobState::Done(Ok(()))) = (next, &state) {
-                writes.jobs.start_next(&workdir, || next(&writes, id));
-            }
-            network_jobs.lock().unwrap().remove(&id);
-            publisher.publish(state, &output);
-        });
     }
 }
 
@@ -377,6 +436,7 @@ impl Drop for RepoService {
     /// Stops every Network Job, so that dropping the Network queue doesn't wait on the
     /// network. The fields then drop in order.
     fn drop(&mut self) {
+        self.auto_fetch.end();
         self.stop_network_jobs();
         // Dropping the Background lane waits for what runs in it, which can take seconds on a
         // large repository.

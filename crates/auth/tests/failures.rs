@@ -39,6 +39,12 @@ fn https_errors_name_the_remote_and_the_reason() {
         host,
     );
     assert_failure(
+        "fatal: unable to get password from user\n",
+        NoCredentials,
+        None,
+        None,
+    );
+    assert_failure(
         "remote: Repository not found.\nfatal: repository 'https://github.com/a/b/' not found\n",
         NotFound,
         github,

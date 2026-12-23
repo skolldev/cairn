@@ -2,15 +2,18 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cairn_write::{StartGate, Stop};
 
+use crate::network::{self, Ended, Transfer};
 use crate::scheduler::QueueHandle;
+use crate::tokens::Accounts;
 use crate::writes::Write;
 use crate::{
-    JobId, JobKind, JobSnapshot, JobState, LocalWrite, Outbox, Reads, RefName, Refresh, switch,
+    JobId, JobKind, JobSnapshot, JobState, LocalWrite, Outbox, PullMode, Reads, RefName, Refresh,
+    switch,
 };
 
 /// What every new Job needs, shared with Jobs that start a Job of their own.
@@ -46,15 +49,10 @@ impl Jobs {
         span: tracing::Span,
         follows: Option<JobId>,
     ) -> Option<(JobPublisher, PathBuf)> {
-        let id = JobId(self.next.fetch_add(1, Ordering::Relaxed));
         let workdir = self.reads.open.lock().unwrap().clone();
         let job = JobPublisher {
-            id,
-            kind,
-            workdir: workdir.clone().unwrap_or_default(),
-            span,
             follows,
-            outbox: self.reads.outbox.clone(),
+            ..self.publisher(kind, span, workdir.clone().unwrap_or_default())
         };
         match workdir {
             Some(workdir) => Some((job, workdir)),
@@ -62,6 +60,25 @@ impl Jobs {
                 job.publish(JobState::Done(Err("no repository is open".to_owned())), "");
                 None
             }
+        }
+    }
+
+    /// A publisher for a new Job that needs no open repository. `workdir` is the one it makes, if
+    /// it does.
+    pub(crate) fn publisher(
+        &self,
+        kind: JobKind,
+        span: tracing::Span,
+        workdir: PathBuf,
+    ) -> JobPublisher {
+        JobPublisher {
+            id: JobId(self.next.fetch_add(1, Ordering::Relaxed)),
+            kind,
+            workdir,
+            span,
+            follows: None,
+            automatic: false,
+            outbox: self.reads.outbox.clone(),
         }
     }
 
@@ -118,7 +135,7 @@ impl Writes {
         );
     }
 
-    /// Queues `write`, as the Write Intent does or as the second Job of a Pull.
+    /// Queues `write`, as the Write Intent does or as the second Job of a Stash and switch.
     pub(crate) fn queue_write(
         &self,
         write: LocalWrite,
@@ -142,6 +159,65 @@ impl Writes {
         );
     }
 
+    /// Queues the second Job of a Pull, after `fetch` fetched the upstream of `branch`. The user
+    /// can have switched meanwhile, and the branch HEAD is on now isn't the one they pulled.
+    pub(crate) fn queue_integrate(
+        &self,
+        mode: PullMode,
+        branch: String,
+        span: tracing::Span,
+        fetch: JobId,
+    ) {
+        let write = LocalWrite::IntegrateUpstream(mode);
+        let refresh = write.refresh();
+        self.queue(
+            JobKind::Write(write.clone()),
+            span,
+            Some(fetch),
+            move |workdir, gate, output| {
+                let mut run = Write {
+                    workdir,
+                    gate,
+                    output,
+                };
+                let head = run.ask(["symbolic-ref", "--quiet", "HEAD"])?;
+                let head = String::from_utf8_lossy(&head.stdout).trim_end().to_owned();
+                if head != format!("refs/heads/{branch}") {
+                    return Err(format!(
+                        "HEAD left the branch {branch} while its upstream was fetched. \
+                         Nothing was pulled."
+                    ));
+                }
+                write.run(&mut run)
+            },
+            refresh,
+            None,
+        );
+    }
+
+    /// Queues the Init Intent's Job, which runs git beside the repository it makes.
+    pub(crate) fn queue_init(&self, path: PathBuf, span: tracing::Span) {
+        let job = self
+            .jobs
+            .publisher(JobKind::Init { path: path.clone() }, span, path.clone());
+        self.push(
+            job,
+            network::existing_parent(&path),
+            move |workdir, gate, output| {
+                network::init(
+                    &mut Write {
+                        workdir,
+                        gate,
+                        output,
+                    },
+                    &path,
+                )
+            },
+            Refresh::RefsAndStatus,
+            None,
+        );
+    }
+
     /// Queues a Local write Job that runs `run` in the open repository, publishing its
     /// state and live output, and then refreshes what it can change whatever the outcome. If it
     /// succeeds, `next` queues the Job that follows it, before its outcome is published.
@@ -156,9 +232,22 @@ impl Writes {
         refresh: Refresh,
         next: Option<Next>,
     ) {
-        let Some((job, workdir)) = self.jobs.new_job(kind, span, follows) else {
-            return;
-        };
+        if let Some((job, workdir)) = self.jobs.new_job(kind, span, follows) {
+            self.push(job, workdir, run, refresh, next);
+        }
+    }
+
+    /// [`queue`](Self::queue) for a Job that has its publisher, and runs in `workdir`.
+    fn push(
+        &self,
+        job: JobPublisher,
+        workdir: PathBuf,
+        run: impl FnOnce(&Path, &StartGate, &mut dyn FnMut(&[u8])) -> Result<(), String>
+        + Send
+        + 'static,
+        refresh: Refresh,
+        next: Option<Next>,
+    ) {
         job.publish(JobState::Queued, "");
         let writes = self.clone();
         self.queue.push(move || {
@@ -177,6 +266,143 @@ impl Writes {
             }
             job.publish(state, &output);
         });
+    }
+}
+
+/// Queues Network Jobs: from an Intent, or from the timer that fetches without being asked.
+#[derive(Clone)]
+pub(crate) struct Network {
+    pub(crate) queue: QueueHandle,
+    /// Network Jobs that haven't ended, so a Stop Intent can reach them.
+    pub(crate) unended: Arc<Mutex<BTreeMap<JobId, Arc<NetworkJob>>>>,
+    pub(crate) writes: Writes,
+    pub(crate) accounts: Arc<Accounts>,
+    /// The last fetch in the open repository wasn't let in, so no automatic one starts.
+    pub(crate) refused: Arc<AtomicBool>,
+}
+
+impl Network {
+    /// Queues a fetch of every remote, as the Fetch Intent does or, when `automatic`, as the timer
+    /// does.
+    pub(crate) fn queue_fetch(&self, span: tracing::Span, automatic: bool) {
+        if let Some((mut job, workdir)) = self.writes.jobs.new_job(JobKind::Fetch, span, None) {
+            job.automatic = automatic;
+            self.push(job, workdir, network::fetch, None);
+        }
+    }
+
+    /// Fetches because the timer says so, unless a Network Job is queued or running, a remote
+    /// wouldn't let the last fetch in, no repository is open or a Quit has begun.
+    pub(crate) fn fetch_if_idle(&self) {
+        // Held as each Intent holds it, so none can queue a Job between the check and the fetch.
+        let quitting = self.writes.jobs.quitting.lock().unwrap();
+        let idle = self.unended.lock().unwrap().is_empty();
+        let open = self.writes.jobs.reads.open.lock().unwrap().is_some();
+        if !*quitting && idle && open && !self.refused.load(Ordering::Acquire) {
+            self.queue_fetch(tracing::info_span!("auto_fetch"), true);
+        }
+    }
+
+    /// Queues the two Jobs of a Pull.
+    pub(crate) fn queue_pull(&self, mode: PullMode, span: tracing::Span) {
+        let Some((job, workdir)) = self
+            .writes
+            .jobs
+            .new_job(JobKind::PullFetch, span.clone(), None)
+        else {
+            return;
+        };
+        let branch = Arc::new(OnceLock::<String>::new());
+        let fetched = branch.clone();
+        self.push(
+            job,
+            workdir,
+            move |transfer| {
+                let _ = fetched.set(network::fetch_upstream(transfer)?);
+                Ok(())
+            },
+            Some(Box::new(move |writes, fetch| {
+                if let Some(branch) = branch.get() {
+                    writes.queue_integrate(mode, branch.clone(), span, fetch);
+                }
+            })),
+        );
+    }
+
+    /// Queues a Network Job that runs `run` in `workdir`, publishing its state and live output, and
+    /// then refreshes refs whatever the outcome, a stop included. A Job stopped while queued never
+    /// runs, so it changes nothing and isn't refreshed. If it succeeds, `next` queues the Local
+    /// write Job that follows it, before its outcome is published.
+    pub(crate) fn push(
+        &self,
+        publisher: JobPublisher,
+        workdir: PathBuf,
+        run: impl FnOnce(&mut Transfer) -> Result<(), Ended> + Send + 'static,
+        next: Option<Next>,
+    ) {
+        // Queued is published before a Stop Intent can find the Job, so that a stop's
+        // Snapshot always comes after it.
+        publisher.publish(JobState::Queued, "");
+        let id = publisher.id;
+        let job = Arc::new(NetworkJob {
+            publisher,
+            stop: Stop::new(),
+            phase: Mutex::new(Phase::Queued),
+        });
+        self.unended.lock().unwrap().insert(id, job.clone());
+        let network = self.clone();
+        self.queue.push(move || {
+            let publisher = &job.publisher;
+            let _entered =
+                tracing::info_span!(parent: &publisher.span, "network_job", id = id.0).entered();
+            {
+                let mut phase = job.phase.lock().unwrap();
+                if *phase == Phase::Ended {
+                    tracing::debug!("stopped while queued; never started");
+                    return;
+                }
+                *phase = Phase::Running;
+                publisher.publish(JobState::Running, "");
+            }
+            let (state, output) = publisher.run(|output| {
+                run(&mut Transfer {
+                    workdir: &workdir,
+                    stop: &job.stop,
+                    output,
+                    tokens: network.accounts.tokens(),
+                    automatic: publisher.automatic,
+                })
+                .into()
+            });
+            // A remote may have taken or refused a token.
+            network.accounts.publish_changes();
+            network.note_refusal(&publisher.kind, &workdir, &state);
+            let jobs = &network.writes.jobs;
+            jobs.reads
+                .refresh_if_open(&workdir, Refresh::Refs, &publisher.span);
+            *job.phase.lock().unwrap() = Phase::Ended;
+            if let (Some(next), JobState::Done(Ok(()))) = (next, &state) {
+                jobs.start_next(&workdir, || next(&network.writes, id));
+            }
+            network.unended.lock().unwrap().remove(&id);
+            publisher.publish(state, &output);
+        });
+    }
+
+    /// Remembers whether a fetch was let in, for the automatic ones that would follow.
+    fn note_refusal(&self, kind: &JobKind, workdir: &Path, state: &JobState) {
+        let refused = match (kind, state) {
+            (JobKind::Fetch | JobKind::PullFetch, JobState::Done(Err(error))) => {
+                cairn_auth::auth_failure(error).is_some()
+            }
+            (JobKind::AddToken { .. }, JobState::Done(Ok(()))) => false,
+            _ => return,
+        };
+        // Held across the change, so that an Open of another repository comes before or after.
+        let open = self.writes.jobs.reads.open.lock().unwrap();
+        if !refused || open.as_deref() == Some(workdir) {
+            self.refused.store(refused, Ordering::Release);
+        }
     }
 }
 
@@ -220,6 +446,7 @@ pub(crate) struct JobPublisher {
     pub(crate) workdir: PathBuf,
     pub(crate) span: tracing::Span,
     pub(crate) follows: Option<JobId>,
+    pub(crate) automatic: bool,
     pub(crate) outbox: Arc<Outbox>,
 }
 
@@ -234,6 +461,7 @@ impl JobPublisher {
             progress: last_line(output),
             span: self.span.clone(),
             follows: self.follows,
+            automatic: self.automatic,
         }));
     }
 

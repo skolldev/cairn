@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::{
     CommitDetails, CommitSummary, Counts, DiffAnswer, FileChange, Generation, History, JobId,
-    JobSnapshot, Refs, RepoPath, RepoState, SearchResults, SlotSnapshot,
+    JobSnapshot, Refs, RepoPath, RepoState, SearchResults, SlotSnapshot, TokensSnapshot,
 };
 
 /// Snapshots waiting for the UI, coalesced to the newest per Slot.
@@ -27,6 +27,7 @@ pub(crate) struct Pending {
     pub(crate) diff: Latest<DiffAnswer>,
     pub(crate) state: Latest<RepoState>,
     pub(crate) search: Latest<SearchResults>,
+    pub(crate) tokens: Option<Arc<TokensSnapshot>>,
     /// The newest Snapshot of each Job, by id.
     pub(crate) jobs: BTreeMap<JobId, Arc<JobSnapshot>>,
     /// A Quit has finished and the UI hasn't drained that yet.
@@ -48,6 +49,7 @@ impl Pending {
             && self.diff.pending.is_none()
             && self.state.pending.is_none()
             && self.search.pending.is_none()
+            && self.tokens.is_none()
             && self.jobs.is_empty()
             && !self.quit
     }
@@ -81,10 +83,21 @@ impl Outbox {
     /// Publishes a Job's Snapshot, replacing any undrained one of the same Job. A Job
     /// publishes from one thread at a time, so its Snapshots arrive here in order.
     pub(crate) fn publish_job(&self, snapshot: Arc<JobSnapshot>) {
+        self.put(|pending| {
+            pending.jobs.insert(snapshot.id, snapshot);
+        });
+    }
+
+    /// Publishes the accounts with a token, replacing any undrained list.
+    pub(crate) fn publish_tokens(&self, snapshot: Arc<TokensSnapshot>) {
+        self.put(|pending| pending.tokens = Some(snapshot));
+    }
+
+    fn put(&self, put: impl FnOnce(&mut Pending)) {
         let was_empty = {
             let mut pending = self.pending.lock().unwrap();
             let was_empty = pending.is_empty();
-            pending.jobs.insert(snapshot.id, snapshot);
+            put(&mut pending);
             was_empty
         };
         if was_empty {

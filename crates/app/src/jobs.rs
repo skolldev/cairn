@@ -160,6 +160,7 @@ fn title(kind: &JobKind) -> String {
         JobKind::Push(_) => "git push".to_owned(),
         JobKind::PullFetch => "git pull".to_owned(),
         JobKind::Clone { url, .. } => format!("git clone {url}"),
+        JobKind::AddToken { url } => format!("git ls-remote {url}"),
         JobKind::Init { path } => format!("git init {}", path.display()),
         JobKind::Write(write) => write_title(write),
     }
@@ -170,6 +171,7 @@ fn write_title(write: &LocalWrite) -> String {
     let command = match write {
         LocalWrite::Stage(_) | LocalWrite::StageAll | LocalWrite::MarkResolved(_) => "add",
         LocalWrite::Unstage(_) | LocalWrite::UnstageAll | LocalWrite::Discard(_) => "restore",
+        LocalWrite::RestoreDiscarded(_) => return "Undo discard".to_owned(),
         LocalWrite::ApplyPart { .. } => "apply",
         LocalWrite::Commit(_) => "commit",
         LocalWrite::SwitchDetached(id) => return format!("git switch --detach {}", id.short(10)),

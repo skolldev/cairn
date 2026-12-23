@@ -3,13 +3,16 @@
 
 #![allow(dead_code)]
 
+pub mod network;
+pub mod sandbox;
 pub mod trace;
+pub mod writing;
 
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use cairn_repo::{RepoService, Snapshot};
+use cairn_repo::{RepoService, Snapshot, Tokens};
 use cairn_write::{Git, Invocation, JobClass, Output};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as _};
 
@@ -93,6 +96,17 @@ fn hermetic() -> &'static (PathBuf, tempfile::TempDir) {
             std::env::set_var("XDG_CONFIG_HOME", temp.path().join(".config"));
             std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
             std::env::set_var("GIT_TRACE2_EVENT", temp.path().join("trace2.jsonl"));
+            for name in [
+                "SSH_ASKPASS",
+                "SSH_ASKPASS_REQUIRE",
+                "GIT_ASKPASS",
+                "http_proxy",
+                "HTTP_PROXY",
+                "ALL_PROXY",
+                "all_proxy",
+            ] {
+                std::env::remove_var(name);
+            }
         }
         (real, temp)
     })
@@ -247,6 +261,17 @@ impl Harness {
             let _ = tx.send(());
         });
         Self { service, woken }
+    }
+
+    pub fn start_with_tokens(tokens: Tokens) -> Self {
+        let (tx, woken) = mpsc::channel();
+        let wake = move || {
+            let _ = tx.send(());
+        };
+        Self {
+            service: RepoService::start_with_tokens(wake, tokens),
+            woken,
+        }
     }
 
     /// Drains Snapshots until `done` accepts one, returning everything drained on the way.
