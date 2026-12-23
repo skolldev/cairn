@@ -5,6 +5,7 @@ use gpui::{App, IntoElement, Keystroke, ParentElement, SharedString, Styled, div
 use gpui_component::kbd::Kbd;
 
 use crate::actions::{COMMANDS, Command, Section};
+use crate::blame_view;
 use crate::diff_view::keys;
 use crate::theme::ActivePalette;
 
@@ -65,6 +66,9 @@ fn sections() -> Vec<(&'static str, Vec<Entry>)> {
         .map(|(name, entries)| (*name, entries.to_vec()));
     let mut sections: Vec<_> = everywhere.collect();
     sections.push(("In a diff", diff));
+    let blame = blame_view::keys::COMMANDS.iter();
+    let blame = blame.map(|c| (c.title, c.keys)).collect();
+    sections.push(("In a file's blame", blame));
     sections.extend(lists);
     for (_, entries) in &mut sections {
         entries.retain(|(_, keys)| !keys.is_empty());

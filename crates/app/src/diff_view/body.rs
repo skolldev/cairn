@@ -324,6 +324,8 @@ struct Place {
     width: Pixels,
     height: Pixels,
     text: Pixels,
+    /// Left of the line numbers, where the diff has the whole of its gutter.
+    margin: Pixels,
 }
 
 /// What is marked in a line.
@@ -400,6 +402,7 @@ impl DiffView {
                 width: side,
                 height: bottom - top,
                 text: origin.x + gutter,
+                margin: self.geometry.margin,
             };
             match row {
                 Row::Heading(_) | Row::Tail => {
@@ -486,6 +489,7 @@ impl DiffView {
         cx: &Context<Self>,
     ) -> Option<()> {
         let wrap = self.settings.wrap_lines;
+        let margin = self.margin();
         let Body::Rows(rows) = &self.shown.as_ref()?.body else {
             return None;
         };
@@ -502,6 +506,7 @@ impl DiffView {
         });
         let last_wrap = self.geometry.wrap;
         let document = &rows.document;
+        self.geometry.margin = margin;
         let moved =
             self.geometry
                 .update(rows.id, document, rows.numbers, metrics, bounds.size, wrap);
@@ -618,6 +623,9 @@ impl DiffView {
             }
             None => vec![line.new_number.or(line.old_number)],
         };
+        if let Some(look) = self.plain.as_ref().and_then(|plain| plain.look.as_ref()) {
+            painter.look(look(at.line as usize), place);
+        }
         painter.background(line.kind, place, marked);
         painter.numbers(line.kind, &numbers, number, place, marked, window);
         painter.text(line, &drawn, place, marked, trailing, window);
@@ -730,6 +738,22 @@ impl Painter<'_> {
         self.frame.behind.push(fill(bounds, hatch));
     }
 
+    /// What another view has to say of the line.
+    fn look(&mut self, marks: super::plain::Marks, place: &Place) {
+        let left = place.left + place.margin;
+        let width = place.width - place.margin;
+        let mut quad = |height, color| {
+            let bounds = Bounds::new(point(left, place.top), size(width, height));
+            self.frame.behind.push(fill(bounds, color));
+        };
+        if let Some(color) = marks.behind {
+            quad(place.height, color);
+        }
+        if let Some(color) = marks.above {
+            quad(px(1.), color);
+        }
+    }
+
     fn background(&mut self, kind: LineKind, place: &Place, marked: &Marked) {
         let bounds = Bounds::new(
             point(place.left, place.top),
@@ -789,7 +813,7 @@ impl Painter<'_> {
                 continue;
             };
             let text = self.shape(number.to_string().into(), color, window);
-            let right = place.left + width * (index + 1) as f32 - px(2.);
+            let right = place.left + place.margin + width * (index + 1) as f32 - px(2.);
             let at = point(right - text.width(), place.top);
             self.frame.gutter_text.push((text, at));
         }
@@ -799,7 +823,7 @@ impl Painter<'_> {
             LineKind::Removed => ("\u{2212}", self.palette.removed),
         };
         let text = self.shape(mark.into(), color, window);
-        let left = place.left + width * numbers.len() as f32 + self.metrics.char;
+        let left = place.left + place.margin + width * numbers.len() as f32 + self.metrics.char;
         self.frame.gutter_text.push((text, point(left, place.top)));
     }
 

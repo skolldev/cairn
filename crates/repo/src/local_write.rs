@@ -48,6 +48,17 @@ pub enum LocalWrite {
     /// Put back what a Job discarded, from the copy it kept. Changes nothing if one of the files
     /// has changed since.
     RestoreDiscarded(Oid),
+    /// Write this file into the worktree as it was in the commit `from`, over whatever is there:
+    /// `git restore --source=<from> -- <path>`. The index stays as it is, so the difference shows
+    /// as unstaged. The caller confirms it first.
+    ///
+    /// A copy of what was there is kept, and offered back, as of a [`Discard`](Self::Discard).
+    /// Fails, changing nothing, if the commit doesn't have the file, or if a directory with files
+    /// in it is in its place.
+    RestoreFile {
+        path: RepoPath,
+        from: Oid,
+    },
     Commit(CommitRequest),
     /// `git switch --detach` to this commit.
     SwitchDetached(Oid),

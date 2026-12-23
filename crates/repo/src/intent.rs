@@ -212,7 +212,7 @@ pub struct FileHistoryRequest {
 }
 
 /// One file's blame.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BlameRequest {
     /// The file's path in that commit, or in the working tree.
     pub path: RepoPath,

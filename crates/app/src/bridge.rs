@@ -12,9 +12,12 @@ use std::time::Duration;
 use cairn_repo::{Generation, RepoService, Snapshot};
 use gpui::{Context, Entity, Task, Window};
 
+use crate::blame_view::BlameView;
 use crate::commit_panel::CommitPanel;
+use crate::compare_view::CompareView;
 use crate::details_panel::DetailsPanel;
 use crate::diff_view::DiffView;
+use crate::file_history::HistoryView;
 use crate::graph_view::GraphView;
 use crate::jobs::JobsView;
 use crate::operations::Operations;
@@ -43,6 +46,9 @@ pub struct Views {
     pub graph: Entity<GraphView>,
     pub details: Entity<DetailsPanel>,
     pub diff: Entity<DiffView>,
+    pub history: Entity<HistoryView>,
+    pub blame: Entity<BlameView>,
+    pub compare: Entity<CompareView>,
 }
 
 pub struct Bridge {
@@ -62,6 +68,9 @@ pub struct Bridge {
     graph_shown: Option<Generation>,
     diff_shown: Option<Generation>,
     search_shown: Option<Generation>,
+    history_shown: Option<Generation>,
+    blame_shown: Option<Generation>,
+    comparison_shown: Option<Generation>,
     /// A drain already ran this frame. The next-frame callback drains whatever came since.
     armed: bool,
     /// Ends the wait if no frame comes. Replacing it cancels the last one.
@@ -101,6 +110,9 @@ impl Bridge {
             graph_shown: None,
             diff_shown: None,
             search_shown: None,
+            history_shown: None,
+            blame_shown: None,
+            comparison_shown: None,
             armed: false,
             frameless_drain: None,
         }
@@ -286,8 +298,32 @@ impl Bridge {
                             .update(cx, |view, cx| view.set_search(search, cx));
                     }
                 }
-                // No panel asks for these yet.
-                Snapshot::FileHistory(_) | Snapshot::Blame(_) | Snapshot::Comparison(_) => {}
+                Snapshot::FileHistory(history) => {
+                    if not_older(&mut self.history_shown, history.generation) {
+                        self.views
+                            .history
+                            .update(cx, |view, cx| view.set_history(history, cx));
+                    }
+                }
+                Snapshot::Blame(blame) => {
+                    if not_older(&mut self.blame_shown, blame.generation) {
+                        self.views
+                            .blame
+                            .update(cx, |view, cx| view.set_blame(blame, cx));
+                    }
+                }
+                Snapshot::Comparison(comparison) => {
+                    if newer(
+                        &mut self.comparison_shown,
+                        comparison.generation,
+                        "comparison",
+                        &comparison.span,
+                    ) {
+                        self.views
+                            .compare
+                            .update(cx, |view, cx| view.set_comparison(comparison, cx));
+                    }
+                }
                 Snapshot::Quit => {
                     let tab = self.views.tab;
                     self.views

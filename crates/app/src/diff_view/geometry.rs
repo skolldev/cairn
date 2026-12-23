@@ -56,6 +56,7 @@ struct Key {
     char: Pixels,
     line: Pixels,
     wrap: bool,
+    margin: Pixels,
 }
 
 /// The rows of one document at one width.
@@ -65,6 +66,8 @@ pub struct Geometry {
     /// Where each row starts, and the end of the last.
     tops: Vec<f64>,
     pub split: bool,
+    /// Left of the line numbers: what the view leaves to another.
+    pub margin: Pixels,
     /// The width of one column of line numbers, its padding included.
     pub number: Pixels,
     /// Left of the text: the line numbers and the mark. Of one side, when split.
@@ -92,6 +95,7 @@ impl Geometry {
             char: metrics.char,
             line: metrics.line,
             wrap,
+            margin: self.margin,
         };
         if self.key.as_ref() == Some(&key) {
             return false;
@@ -101,12 +105,14 @@ impl Geometry {
         let digits = document.last_number.max(1).ilog10() as f32 + 1.;
         self.split = split;
         self.number = metrics.char * digits.max(3.) + px(12.);
+        // A file that isn't a diff has no marks beside its numbers.
+        let marks = if self.margin > px(0.) { 1. } else { 3. };
         let columns = if split || numbers == Numbers::One {
             1.
         } else {
             2.
         };
-        self.gutter = (self.number * columns + metrics.char * 3. + px(4.)).round();
+        self.gutter = (self.margin + self.number * columns + metrics.char * marks + px(4.)).round();
         self.side = if split {
             (viewport.width / 2.).round()
         } else {

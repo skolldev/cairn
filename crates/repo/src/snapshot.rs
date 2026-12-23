@@ -292,20 +292,27 @@ impl JobSnapshot {
     /// later, its Job fails if the repository has moved on, and changes nothing.
     pub fn undo(&self) -> Option<Undo> {
         let discarded = || {
+            let what = match &self.kind {
+                JobKind::Write(LocalWrite::RestoreFile { path, .. }) => {
+                    format!("Bring back {path} as it was")
+                }
+                _ => "Bring back what was discarded".to_owned(),
+            };
             Some(Undo {
-                what: "Bring back what was discarded".to_owned(),
+                what,
                 intent: self.restore_discarded()?,
             })
         };
         self.undo.clone().or_else(discarded)
     }
 
-    /// Undoes what this Job discarded, if it has ended and kept a copy.
+    /// Undoes what this Job discarded or wrote over, if it has ended and kept a copy.
     pub fn restore_discarded(&self) -> Option<Intent> {
         let discards = matches!(
             self.kind,
             JobKind::Write(
                 LocalWrite::Discard(_)
+                    | LocalWrite::RestoreFile { .. }
                     | LocalWrite::ApplyPart {
                         to: PatchTarget::Discard,
                         ..

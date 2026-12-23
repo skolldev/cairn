@@ -126,6 +126,7 @@ impl LocalWrite {
             } => Refresh::Index(Touched::default()),
             LocalWrite::Discard(_)
             | LocalWrite::RestoreDiscarded(_)
+            | LocalWrite::RestoreFile { .. }
             | LocalWrite::ApplyPart {
                 to: PatchTarget::Discard,
                 ..
@@ -175,6 +176,7 @@ impl LocalWrite {
             } => index::apply_part(write, request, saw, part, *to),
             LocalWrite::Discard(paths) => discard::discard(write, paths),
             LocalWrite::RestoreDiscarded(copy) => kept::restore(write, copy),
+            LocalWrite::RestoreFile { path, from } => discard::restore_from(write, path, from),
             LocalWrite::Commit(request) => commit::commit(write, request),
             LocalWrite::SwitchDetached(id) => branches::switch_detached(write, id),
             LocalWrite::CreateBranch { name, at, switch } => {
