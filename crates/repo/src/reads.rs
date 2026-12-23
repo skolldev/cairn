@@ -336,11 +336,15 @@ impl Reads {
                 self.search_slot.drop_jobs();
                 return;
             };
+            let grapher = self.grapher.clone();
             self.submit_publishing(
                 &self.search_slot,
                 path,
                 asked,
-                move |path, job, publish| commits::search(path, job, &query, publish),
+                move |path, job, publish| match grapher.whole(path, job)? {
+                    Some(layout) => commits::search(path, job, &layout, &query, publish),
+                    None => Err("superseded".to_owned()),
+                },
                 |p| &mut p.search,
             );
         });

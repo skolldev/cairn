@@ -1,7 +1,9 @@
 //! Staging, unstaging and discarding.
 
 use super::Write;
-use crate::{PatchTarget, RepoPath};
+use cairn_diff::Selection;
+
+use crate::{DiffRequest, FileDiff, PatchTarget, RepoPath};
 
 pub(super) fn stage(write: &mut Write, paths: &[RepoPath]) -> Result<(), String> {
     let _ = (write, paths);
@@ -23,8 +25,14 @@ pub(super) fn unstage_all(write: &mut Write) -> Result<(), String> {
     Err("not built yet".to_owned())
 }
 
-pub(super) fn apply(write: &mut Write, patch: &[u8], to: PatchTarget) -> Result<(), String> {
-    let _ = (write, patch, to);
+pub(super) fn apply_part(
+    write: &mut Write,
+    request: &DiffRequest,
+    saw: &FileDiff,
+    part: &Selection,
+    to: PatchTarget,
+) -> Result<(), String> {
+    let _ = (write, request, saw, part, to);
     Err("not built yet".to_owned())
 }
 
