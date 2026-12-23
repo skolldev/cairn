@@ -1,7 +1,11 @@
 //! Domain types and errors shared by every Cairn crate.
 
+pub mod commit;
 pub mod refs;
+pub mod state;
 pub mod status;
 
+pub use commit::{CommitDetails, CommitFile, CommitSummary, LineStats, Signature};
 pub use refs::{Head, Oid, RefEntry, RefName, Refs, Stash, Upstream};
+pub use state::{InProgress, Remote, RepoState};
 pub use status::{ChangeKind, FileChange, RepoPath};
