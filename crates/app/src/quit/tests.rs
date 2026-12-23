@@ -364,10 +364,12 @@ fn closing_the_window_waits_for_a_local_write_in_a_tab_off_screen(cx: &mut TestA
 
 #[gpui::test]
 fn a_force_quit_gives_up_on_every_tab(cx: &mut TestAppContext) {
-    let f = fixture();
+    // Both are blocked: a service with nothing to wait for quits without being forced.
+    let (f, g) = (fixture(), fixture());
     let mut app = open(cx, Some(&f.repo));
     app.start_a_blocked_switch(&f);
-    let idle = open_another_tab(&mut app, &f);
+    app.open_in_window(&g.repo);
+    app.start_a_blocked_switch(&g);
 
     app.close();
     app.until("the banner is up", |app| app.banner_shown());
@@ -377,11 +379,14 @@ fn a_force_quit_gives_up_on_every_tab(cx: &mut TestAppContext) {
         Some("Force quit while git is running?")
     );
     // Seen red: a Force quit sent before the answer exits within this window.
-    app.assert_stays_open(&idle, "force quit without an answer");
+    app.assert_stays_open(&g.repo, "force quit without an answer");
     app.answer("Force quit");
-    // Seen red: a Force quit sent only to the tab on screen times out here.
+    // Seen red: a Force quit sent to one service only times out here.
     app.until("the app exits", |app| app.exited.get());
-    assert!(!f.release.0.exists(), "the hook is still blocked");
+    assert!(
+        !f.release.0.exists() && !g.release.0.exists(),
+        "the hooks are still blocked"
+    );
 }
 
 #[gpui::test]

@@ -86,5 +86,10 @@ fn what_cant_be_done_now_says_why_and_does_nothing(cx: &mut TestAppContext) {
     app.type_in_palette("fetch");
     assert!(app.shown("palette:Fetch"));
     app.enter();
-    assert!(app.shown("command-palette"), "a disabled entry was chosen");
+    // Not whether it is drawn, which it is until it has faded out.
+    let open = app
+        .cx
+        .update(|window, cx| gpui_component::WindowExt::has_active_dialog(window, cx));
+    // Seen red: an entry that can be chosen although it is refused.
+    assert!(open, "a disabled entry was chosen");
 }
