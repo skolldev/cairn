@@ -125,11 +125,14 @@ pub(crate) fn file_diff(
         .args(paths.into_iter().flatten().map(os_path));
     let out = run(invocation, under)?;
     let files = cairn_diff::parse_limited(&out, MAX_LINES).map_err(|e| e.to_string())?;
-    // A file that became a symlink prints as a deletion and then an addition, and one path can
-    // be another's old name. The one asked for by its new name comes first.
-    let named = |diff: &&FileDiff| diff.new_path.as_ref() == Some(&request.path);
-    let found = files.iter().find(named).or_else(|| files.first()).cloned();
-    Ok(found)
+    // A file that became a symlink prints as a deletion and then an addition: the addition is
+    // shown. git answers for `from` too, and for what is in a directory of this name, and neither
+    // is this file.
+    let path = Some(&request.path);
+    let is_now = |diff: &&FileDiff| diff.new_path.as_ref() == path;
+    let was = |diff: &&FileDiff| diff.new_path.is_none() && diff.old_path.as_ref() == path;
+    let found = files.iter().find(is_now);
+    Ok(found.or_else(|| files.iter().find(was)).cloned())
 }
 
 /// An untracked file as wholly added, as `git add` would store it. git compares a file
