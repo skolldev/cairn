@@ -109,9 +109,10 @@ struct Request {
 }
 
 impl Request {
-    /// `None` for a request git wouldn't write: a line without `=`, a control character in a
-    /// value, or one of these keys twice. A URL that smuggles a line break past git would look
-    /// like that, and could make a token go to another host than the one git is talking to.
+    /// `None` for a request git wouldn't write: a line without `=`, or one of these keys twice. A
+    /// URL that smuggles a line break past git would look like that, and could make a token go to
+    /// another host than the one git is talking to. Other control characters are no part of a
+    /// host, so [`key_for`] refuses them.
     fn read(stdin: impl Read) -> Option<Self> {
         let mut bytes = Vec::new();
         stdin.take(MAX_REQUEST).read_to_end(&mut bytes).ok()?;
@@ -126,7 +127,7 @@ impl Request {
                 "password" => &mut request.password,
                 _ => continue,
             };
-            if value.chars().any(char::is_control) || field.replace(value.to_owned()).is_some() {
+            if field.replace(value.to_owned()).is_some() {
                 return None;
             }
         }

@@ -282,6 +282,12 @@ fn a_check_uses_only_the_saved_token() {
     assert_eq!(fixture.status(&server.url()), TokenStatus::Rejected);
     let args = fixture.helper.check_args(&account, &url).unwrap();
     assert!(!format!("{args:?}").contains("from-the-users-helper"));
+
+    // Nor may the user's helper answer where the token doesn't apply, as after a redirect.
+    let elsewhere = Server::private("me", "from-the-users-helper", &fixture.head);
+    let out = check(&fixture, &account, &elsewhere.url());
+    assert!(!out.status.success());
+    assert_eq!(elsewhere.credentials_seen(), [""; 0]);
 }
 
 /// Without `http.proactiveAuth` a wrong token looks fine on a public repository, because the server
