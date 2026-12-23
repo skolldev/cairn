@@ -319,9 +319,14 @@ fn a_push_without_an_upstream_offers_to_set_one(cx: &mut TestAppContext) {
     app.until("the branch is on the remote", |_| {
         !git(&f.origin, &["branch", "--list", "topic"]).is_empty()
     });
-    app.until("it tracks it", |app| {
+    // git writes the upstream after the branch has landed, so only the Job's end says it is there.
+    app.until("the push has ended", |app| {
         app.draw();
-        !app.shown("job:set-upstream")
+        let pushed = |(kind, state): &(JobKind, JobState)| {
+            matches!(kind, JobKind::Push(PushRequest::Branch { .. }))
+                && *state == JobState::Done(Ok(()))
+        };
+        app.jobs_seen().iter().any(pushed) && !app.shown("job:set-upstream")
     });
     assert_eq!(
         git(&f.repo, &["config", "branch.topic.remote"]).trim(),

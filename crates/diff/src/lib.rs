@@ -16,6 +16,6 @@ mod words;
 
 pub use highlight::{DiffHighlighter, Highlighter, highlight, load_syntaxes};
 pub use model::{DiffBody, DiffLine, FileDiff, Highlights, Hunk, LineKind, Span, TextDiff, Token};
-pub use parse::{DIFF_ARGS, ParseError, parse, parse_limited, print};
+pub use parse::{DIFF_ARGS, ParseError, parse, parse_limited, path_of, print};
 pub use patch::{Direction, Selection, patch};
 pub use words::{SplitRow, mark_changes, split_rows};

@@ -7,9 +7,10 @@ use crate::outbox::{Latest, Pending};
 use crate::queries::{read_refs, read_staged, read_unstaged, read_untracked};
 use crate::scheduler::{JobContext, Running, Slot};
 use crate::{
-    CommitDetails, DiffRequest, DiffSource, FileChange, GraphOptions, Oid, Outbox, Refresh,
-    RepoPath, SearchQuery, SlotSnapshot, Touched, ahead_behind, commits, conflict, diff, fallback,
-    graph, narrow, state,
+    BlameRequest, CommitDetails, Comparison, DiffRequest, DiffSource, FileChange,
+    FileHistoryRequest, GraphOptions, Oid, Outbox, Refresh, RepoPath, SearchQuery, SlotSnapshot,
+    Touched, ahead_behind, blame, commits, compare, conflict, diff, fallback, file_history, graph,
+    narrow, state,
 };
 
 /// The Read Job Slots and the outbox, shared with Local write Jobs so they can refresh.
@@ -23,9 +24,13 @@ pub(crate) struct Reads {
     pub(crate) commit_slot: Slot,
     pub(crate) diff_slot: Slot,
     pub(crate) conflict_slot: Slot,
+    pub(crate) comparison_slot: Slot,
     /// In the Background lane, as the counts and the graph are.
-    pub(crate) history_slot: Slot,
     pub(crate) search_slot: Slot,
+    pub(crate) file_history_slot: Slot,
+    pub(crate) blame_slot: Slot,
+    pub(crate) last_history: Arc<file_history::Last>,
+    pub(crate) last_blame: Arc<blame::Last>,
     pub(crate) grapher: Arc<graph::Grapher>,
     /// What the UI last asked to see of the open repository, to read again when it changes.
     pub(crate) shown: Mutex<Shown>,
@@ -48,21 +53,28 @@ pub(crate) struct Shown {
     diff: Option<DiffRequest>,
     conflict: Option<RepoPath>,
     search: Option<SearchQuery>,
+    file_history: Option<FileHistoryRequest>,
+    blame: Option<BlameRequest>,
+    comparison: Option<Comparison>,
 }
 
 impl Reads {
     /// Forgets what the UI asked of the repository that was open.
     pub(crate) fn opened(&self, path: &Path) {
-        self.history_slot.drop_jobs();
         self.counter.opened(path);
         self.grapher.opened(path);
         *self.shown.lock().unwrap() = Shown::default();
+        self.last_history.forget();
+        self.last_blame.forget();
         for slot in [
             &self.commits_slot,
             &self.commit_slot,
             &self.diff_slot,
             &self.conflict_slot,
             &self.search_slot,
+            &self.file_history_slot,
+            &self.blame_slot,
+            &self.comparison_slot,
         ] {
             slot.drop_jobs();
         }
@@ -83,8 +95,10 @@ impl Reads {
             &self.commit_slot,
             &self.diff_slot,
             &self.conflict_slot,
-            &self.history_slot,
             &self.search_slot,
+            &self.file_history_slot,
+            &self.blame_slot,
+            &self.comparison_slot,
         ] {
             slot.drop_jobs();
         }
@@ -165,14 +179,12 @@ impl Reads {
         self.unstaged_narrowed.everything();
         self.untracked_narrowed.everything();
         self.submit_unstaged_and_untracked(path, asked);
-        self.refresh_diff(path, None, asked);
-        self.refresh_conflict(path, None, asked);
+        self.refresh_file(path, None, asked);
     }
 
     /// Reads Unstaged and Untracked again, narrowed to the files an External change touched.
     pub(crate) fn refresh_worktree(&self, path: &Path, touched: Touched, asked: Asked) {
-        self.refresh_diff(path, Some(&touched), asked);
-        self.refresh_conflict(path, Some(&touched), asked);
+        self.refresh_file(path, Some(&touched), asked);
         self.submit_worktree(path, touched, asked);
     }
 
@@ -192,15 +204,32 @@ impl Reads {
         self.unstaged_narrowed.index();
         self.untracked_narrowed.index();
         self.submit_worktree(path, touched, asked);
-        self.refresh_diff(path, None, asked);
-        self.refresh_conflict(path, None, asked);
+        self.refresh_file(path, None, asked);
     }
 
-    /// Reads the diff shown again if it is of a file being worked on, and `touched`, when only
-    /// the worktree changed, names that file.
-    fn refresh_diff(&self, path: &Path, touched: Option<&Touched>, asked: Asked) {
-        let shown = self.shown.lock().unwrap().diff.clone();
-        let Some(request) = shown else { return };
+    /// Reads what is shown of one file again, its diff, conflict, blame and history, if it is of a
+    /// file being worked on, and `touched`, when only the worktree changed, names that file.
+    fn refresh_file(&self, path: &Path, touched: Option<&Touched>, asked: Asked) {
+        let shown = self.shown.lock().unwrap();
+        let history = shown.file_history.as_ref();
+        // Only HEAD can change it, and that is never the worktree alone.
+        if let Some(request) = history.filter(|h| h.from.is_none() && touched.is_none()) {
+            self.submit_file_history(path, request.clone(), asked);
+        }
+        let blame = shown.blame.as_ref().filter(|blame| blame.at.is_none());
+        if let Some(request) = blame
+            && touched.is_none_or(|touched| touched.paths.contains(request.path.as_bytes()))
+        {
+            self.submit_blame(path, request.clone(), asked);
+        }
+        if let Some(file) = &shown.conflict
+            && touched.is_none_or(|touched| touched.paths.contains(file.as_bytes()))
+        {
+            self.submit_conflict(path, file.clone(), asked);
+        }
+        let Some(request) = shown.diff.clone() else {
+            return;
+        };
         let changed = match (&request.source, touched) {
             (DiffSource::Commit(_) | DiffSource::Between { .. }, _) => false,
             (DiffSource::Staged, Some(_)) => false,
@@ -209,16 +238,6 @@ impl Reads {
         };
         if changed {
             self.submit_diff(path, request, asked);
-        }
-    }
-
-    /// Reads the conflict shown again, unless only files other than its own were `touched`.
-    fn refresh_conflict(&self, path: &Path, touched: Option<&Touched>, asked: Asked) {
-        let shown = self.shown.lock().unwrap().conflict.clone();
-        if let Some(file) = shown
-            && touched.is_none_or(|touched| touched.paths.contains(file.as_bytes()))
-        {
-            self.submit_conflict(path, file, asked);
         }
     }
 
@@ -247,6 +266,9 @@ impl Reads {
                 pending.commit.failed,
                 pending.diff.failed,
                 pending.conflict.failed,
+                pending.file_history.failed,
+                pending.blame.failed,
+                pending.comparison.failed,
             ]
         };
         let [
@@ -260,6 +282,9 @@ impl Reads {
             commit,
             diff,
             conflict,
+            file_history,
+            blame,
+            comparison,
         ] = failed;
         if !failed.contains(&true) {
             tracing::debug!("no Slot shows an error; nothing to recheck");
@@ -302,6 +327,15 @@ impl Reads {
         }
         if let Some(file) = shown.conflict.clone().filter(|_| conflict) {
             self.submit_conflict(path, file, asked);
+        }
+        if let Some(request) = shown.file_history.clone().filter(|_| file_history) {
+            self.submit_file_history(path, request, asked);
+        }
+        if let Some(request) = shown.blame.clone().filter(|_| blame) {
+            self.submit_blame(path, request, asked);
+        }
+        if let Some(compared) = shown.comparison.clone().filter(|_| comparison) {
+            self.submit_comparison(path, compared, asked);
         }
     }
 
@@ -357,6 +391,43 @@ impl Reads {
             match file {
                 Some(file) => self.submit_conflict(path, file, asked),
                 None => self.conflict_slot.drop_jobs(),
+            }
+        });
+    }
+
+    pub(crate) fn show_file_history(
+        &self,
+        request: Option<FileHistoryRequest>,
+        span: &tracing::Span,
+    ) {
+        self.ask(span, |path, shown, asked| {
+            shown.file_history = request.clone();
+            // Asking again reads again, and fills in from nothing.
+            self.last_history.forget();
+            match request {
+                Some(request) => self.submit_file_history(path, request, asked),
+                None => self.file_history_slot.drop_jobs(),
+            }
+        });
+    }
+
+    pub(crate) fn show_blame(&self, request: Option<BlameRequest>, span: &tracing::Span) {
+        self.ask(span, |path, shown, asked| {
+            shown.blame = request.clone();
+            self.last_blame.forget();
+            match request {
+                Some(request) => self.submit_blame(path, request, asked),
+                None => self.blame_slot.drop_jobs(),
+            }
+        });
+    }
+
+    pub(crate) fn show_comparison(&self, comparison: Option<Comparison>, span: &tracing::Span) {
+        self.ask(span, |path, shown, asked| {
+            shown.comparison = comparison.clone();
+            match comparison {
+                Some(comparison) => self.submit_comparison(path, comparison, asked),
+                None => self.comparison_slot.drop_jobs(),
             }
         });
     }
@@ -423,6 +494,38 @@ impl Reads {
             asked,
             move |path, job, publish| conflict::read(path, job, &file, publish),
             |p| &mut p.conflict,
+        );
+    }
+
+    fn submit_file_history(&self, path: &Path, request: FileHistoryRequest, asked: Asked) {
+        let last = self.last_history.clone();
+        self.submit_publishing(
+            &self.file_history_slot,
+            path,
+            asked,
+            move |path, job, publish| file_history::read(path, job, &request, &last, publish),
+            |p| &mut p.file_history,
+        );
+    }
+
+    fn submit_blame(&self, path: &Path, request: BlameRequest, asked: Asked) {
+        let last = self.last_blame.clone();
+        self.submit_publishing(
+            &self.blame_slot,
+            path,
+            asked,
+            move |path, job, publish| blame::read(path, job, &request, &last, publish),
+            |p| &mut p.blame,
+        );
+    }
+
+    fn submit_comparison(&self, path: &Path, comparison: Comparison, asked: Asked) {
+        self.submit(
+            &self.comparison_slot,
+            path,
+            asked,
+            move |path, job| compare::read(path, job, &comparison),
+            |p| &mut p.comparison,
         );
     }
 
