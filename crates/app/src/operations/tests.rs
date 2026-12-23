@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cairn_repo::{JobState, Oid, RepoPath, ResetMode};
+use cairn_repo::{Intent, JobKind, JobState, LocalWrite, Oid, RepoPath, ResetMode};
 use gpui::{KeyUpEvent, Keystroke, TestAppContext};
 
 use crate::testing::{App, git, hermetic, open, repo_with_commit};
@@ -132,6 +132,19 @@ impl App<'_> {
         self.draw();
     }
 
+    /// Waits for a marker: a Local write that runs after any the test has sent so far, so that
+    /// what isn't on disk by then was never asked for.
+    fn until_writes_ran(&mut self, repo: &Path) {
+        self.operate(|operations, _, _| {
+            operations.write(LocalWrite::CreateTag {
+                name: "marker".to_owned(),
+                at: None,
+                message: None,
+            });
+        });
+        self.until("the marker is written", |_| has(repo, "refs/tags/marker"));
+    }
+
     fn until_jobs_end(&mut self) {
         self.until("every Job has ended", |app| {
             app.draw();
@@ -193,10 +206,10 @@ fn enter_never_deletes_a_branch_with_commits_of_its_own(cx: &mut TestAppContext)
     app.operate(|operations, window, cx| operations.delete_branch("spike", window, cx));
     let lost = "dialog:note:1 commit on it, and on no other branch or tag, will be lost.";
     assert!(app.shown(lost));
-    // Seen red: with the button focused whatever it does, Enter deleted the branch.
     app.keys("enter");
     assert!(!app.shown("dialog:submit"), "Enter is Cancel here");
-    assert!(app.jobs_seen().is_empty());
+    app.until_writes_ran(&f.repo);
+    // Seen red: with the button focused whatever it does, Enter deleted the branch.
     assert!(has(&f.repo, "refs/heads/spike"));
 
     app.operate(|operations, window, cx| operations.delete_branch("spike", window, cx));
@@ -371,6 +384,13 @@ fn a_rejected_push_offers_a_force_that_needs_a_yes_of_its_own(cx: &mut TestAppCo
     app.click("offer:Force with lease…");
     app.draw();
     app.keys("enter");
+    // The marker: a later Job in the queue a forced push would be in.
+    app.send(Intent::Fetch);
+    app.until("the fetch has ended", |app| {
+        app.jobs_seen()
+            .iter()
+            .any(|(kind, state)| *kind == JobKind::Fetch && *state == JobState::Done(Ok(())))
+    });
     assert_eq!(rev(&f.origin, "topic"), theirs, "Enter forced the push");
 
     app.operate(|operations, window, cx| {
@@ -444,6 +464,7 @@ fn a_hard_reset_names_the_files_it_loses_and_waits_for_a_click(cx: &mut TestAppC
     assert!(app.shown(warning));
     assert!(app.shown("dialog:note:1 commit on no other branch or tag will be lost."));
     app.keys("enter");
+    app.until_writes_ran(&f.repo);
     assert_ne!(rev(&f.repo, "HEAD"), first, "Enter reset it");
     let to = Oid::from_hex(first.clone());
     app.operate(|operations, window, cx| {
@@ -567,7 +588,8 @@ fn a_discard_asks_first_and_can_be_undone(cx: &mut TestAppContext) {
     let text = || std::fs::read_to_string(&file).unwrap();
     discard(&mut app);
     app.keys("enter");
-    assert!(app.jobs_seen().is_empty(), "Enter discarded it");
+    app.until_writes_ran(&f.repo);
+    assert_eq!(text(), "changed\n", "Enter discarded it");
     discard(&mut app);
     app.click("dialog:submit");
     app.until("the way back is offered", |app| {
@@ -620,4 +642,22 @@ fn a_branch_merges_though_a_tag_has_its_name(cx: &mut TestAppContext) {
     app.until("main has the work", |_| {
         rev(&f.repo, "main") == rev(&f.repo, "refs/heads/same")
     });
+}
+
+#[gpui::test]
+fn a_force_never_replaces_commits_the_user_hasnt_seen(cx: &mut TestAppContext) {
+    let f = fixture();
+    f.branch_with_work("topic");
+    git(&f.repo, &["push", "--quiet", "-u", "origin", "topic"]);
+    let mut app = f.open(cx);
+    let theirs = f.others_push("topic");
+    app.operate(|operations, window, cx| {
+        operations.force_push("topic", "origin", "topic", window, cx);
+    });
+    app.click("dialog:submit");
+    app.until("a fetch is offered", |app| {
+        app.draw();
+        app.shown("offer:Fetch")
+    });
+    assert_eq!(rev(&f.origin, "topic"), theirs);
 }

@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use cairn_repo::{
-    Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite, Oid, PullMode, PushRequest,
+    Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite, Oid, PullMode, PushRejection,
+    PushRequest,
 };
 use gpui::{App, IntoElement, RenderOnce, SharedString, Window, prelude::*};
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -89,7 +90,11 @@ impl Operations {
             return;
         }
         match &job.kind {
-            JobKind::Push(push) if rejected(error) => self.push_rejected(push, window, cx),
+            JobKind::Push(push) => match job.push_rejected() {
+                Some(PushRejection::Behind) => self.push_rejected(push, window, cx),
+                Some(PushRejection::StaleLease) => self.lease_is_stale(push, window, cx),
+                _ => {}
+            },
             JobKind::Write(LocalWrite::IntegrateUpstream(PullMode::FastForwardOnly))
                 if diverged(error) =>
             {
@@ -107,7 +112,9 @@ impl Operations {
         };
         let branch = match push {
             PushRequest::Configured => current.clone(),
-            PushRequest::Branch { branch, .. } => branch.clone(),
+            PushRequest::Branch { branch, .. } | PushRequest::Overwrite { branch, .. } => {
+                branch.clone()
+            }
             _ => return,
         };
         let there = self.push_target(&branch, push, cx);
@@ -133,6 +140,28 @@ impl Operations {
                         force.force_push(&force_branch, &remote, &to, window, cx);
                     },
                 )]),
+            window,
+            cx,
+        );
+    }
+
+    /// The remote's branch isn't where the user saw it, so what they agreed to lose isn't all
+    /// that would be lost. They have to see it first.
+    fn lease_is_stale(&self, push: &PushRequest, window: &mut Window, cx: &mut App) {
+        let there = match push {
+            PushRequest::Branch { remote, to, .. } | PushRequest::Overwrite { remote, to, .. } => {
+                format!("{remote}/{to}")
+            }
+            PushRequest::DeleteBranch { remote, branch } => format!("{remote}/{branch}"),
+            _ => return,
+        };
+        let this = self.clone();
+        self.offer(
+            format!("{there} has moved since you last fetched"),
+            "Nothing was changed there. Fetch, look at what is new, and try again.",
+            [offer_button("Fetch", true, move |_, _| {
+                this.send(Intent::Fetch)
+            })],
             window,
             cx,
         );
@@ -298,14 +327,6 @@ impl RenderOnce for Offer {
                 (self.act)(window, cx);
             })
     }
-}
-
-/// Whether git's error is a remote refusing to lose commits, or a lease that no longer holds.
-fn rejected(error: &str) -> bool {
-    error.contains("[rejected]")
-        && ["non-fast-forward", "fetch first", "stale info"]
-            .iter()
-            .any(|reason| error.contains(reason))
 }
 
 fn diverged(error: &str) -> bool {

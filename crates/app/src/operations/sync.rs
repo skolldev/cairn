@@ -1,6 +1,6 @@
 //! Push and pull.
 
-use cairn_repo::{Head, Intent, JobKind, LocalWrite, PullMode, PushRequest};
+use cairn_repo::{Head, Intent, JobKind, LocalWrite, PullMode, PushRequest, RefName};
 use gpui::{App, SharedString, Window};
 
 use super::dialogs::{Answers, Form, Verdict};
@@ -137,7 +137,9 @@ impl Operations {
         push: &PushRequest,
         cx: &App,
     ) -> Option<(String, String)> {
-        if let PushRequest::Branch { remote, to, .. } = push {
+        if let PushRequest::Branch { remote, to, .. } | PushRequest::Overwrite { remote, to, .. } =
+            push
+        {
             return Some((remote.clone(), to.clone()));
         }
         let repo = self.repo.read(cx);
@@ -161,13 +163,23 @@ impl Operations {
             .map(|count| count.behind)
             .filter(|n| *n > 0);
         let there = format!("{remote}/{to}");
-        let push = PushRequest::Branch {
+        // What is confirmed here is the loss of what the user can see, so the push holds only
+        // while the remote is still there.
+        let seen = repo.find(&RefName::new(format!("refs/remotes/{there}")));
+        let Some(expected) = seen.map(|entry| entry.target.clone()) else {
+            self.tell(
+                format!("Cairn hasn't seen {there} yet. Fetch first."),
+                window,
+                cx,
+            );
+            return;
+        };
+        let at = expected.short(7).to_owned();
+        let push = PushRequest::Overwrite {
             branch: branch.to_owned(),
             remote: remote.to_owned(),
             to: to.to_owned(),
-            set_upstream: false,
-            force_with_lease: true,
-            tags: false,
+            expected,
         };
         let command = command::push(&push);
         let mut form = Form::new(format!("Replace {there} with your {branch}"));
@@ -195,7 +207,7 @@ impl Operations {
                 verdict = verdict.warn(format!("{to} looks like the default branch."));
             }
             verdict
-                .note("The lease: git refuses if somebody has pushed there since you last fetched.")
+                .note(format!("git refuses if {there} isn't at {at} any more."))
                 .command(command.clone())
         };
         let this = self.clone();

@@ -130,6 +130,21 @@ pub fn push(push: &PushRequest) -> String {
             });
             words
         }
+        PushRequest::Overwrite {
+            branch,
+            remote,
+            to,
+            expected,
+        } => words([
+            "push",
+            &format!("--force-with-lease={to}:{}", expected.short(10)),
+            remote,
+            &if branch == to {
+                branch.clone()
+            } else {
+                format!("{branch}:{to}")
+            },
+        ]),
         PushRequest::Tag { remote, tag } => words(["push", remote, &format!("refs/tags/{tag}")]),
         PushRequest::DeleteBranch { remote, branch } => words(["push", remote, "--delete", branch]),
         PushRequest::DeleteTag { remote, tag } => {
