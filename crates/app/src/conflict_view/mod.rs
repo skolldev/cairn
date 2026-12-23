@@ -53,6 +53,8 @@ use sides::Sides;
 const LINGER: Duration = Duration::from_millis(180);
 /// How long the code's colours wait for the user to stop typing.
 const TYPING: Duration = Duration::from_millis(60);
+/// A longer text isn't coloured, here as anywhere.
+const MOST_COLOURED: usize = 2 * 1024 * 1024;
 
 pub struct ConflictView {
     operations: Operations,
@@ -286,14 +288,10 @@ impl ConflictView {
             self.undo = None;
             (self.settled, self.finished) = (0, false);
         }
-        let step = |state: &Option<InProgress>| state.as_ref().map(InProgress::command);
-        if step(&during) != step(&self.during) || during.is_none() && self.during.is_some() {
-            (self.settled, self.finished) = (0, false);
-            self.undo = None;
-        }
-        // The next step of a rebase, whose conflicts are others.
+        // Another merge, or the next step of a rebase: its conflicts are others.
         if during != self.during {
             self.kept.retain(|_, ready| ready.saving.is_some());
+            (self.settled, self.finished) = (0, false);
             self.undo = None;
         }
         self.during = during;
@@ -713,6 +711,9 @@ impl ConflictView {
         };
         let path = ready.draft.conflict.path.clone();
         let editor = ready.draft.editor.clone();
+        if editor.read(cx).text().len() > MOST_COLOURED {
+            return;
+        }
         let task = cx.spawn(async move |this, cx| {
             if !after.is_zero() {
                 cx.background_executor().timer(after).await;

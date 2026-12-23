@@ -115,6 +115,10 @@ impl ConflictView {
             Some(slash) => path.split_at(slash + 1),
             None => ("", path.as_str()),
         };
+        let added = self.draft().is_some_and(|ready| {
+            let seen = &ready.draft.conflict.seen;
+            seen.base.is_none() && seen.ours.is_some() && seen.theirs.is_some()
+        });
         let title = if self.open.is_none() {
             div().child("Conflicts").into_any_element()
         } else {
@@ -171,7 +175,14 @@ impl ConflictView {
                             .size(px(14.))
                             .text_color(palette.conflicted),
                     )
-                    .child(title),
+                    .child(title)
+                    .children(added.then(|| {
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child("added on both sides")
+                    })),
             )
             .children(self.counter(&palette, cx))
             .child(self.tools(cx))

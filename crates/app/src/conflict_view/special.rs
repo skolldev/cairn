@@ -341,7 +341,11 @@ impl ConflictView {
             Button::new("conflicts-close")
                 .debug_selector(|| "conflicts-close".to_owned())
                 .small()
-                .label("Look at the changes first")
+                .label(if label.is_empty() {
+                    "Close"
+                } else {
+                    "Look at the changes first"
+                })
                 .on_click(cx.listener(|view, _, _, cx| view.close(cx)))
                 .into_any_element(),
         );

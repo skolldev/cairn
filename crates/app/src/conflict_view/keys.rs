@@ -115,5 +115,16 @@ pub fn bind(cx: &mut App) {
             }
         }
     }
+    // Looks in the result, where the window's own would leave the file to look for a commit.
+    let result = KeyBindingContextPredicate::parse(RESULT).expect("a valid context");
+    let find = KeyBinding::load(
+        "secondary-f",
+        Box::new(gpui_component::input::Search),
+        Some(Rc::new(result)),
+        false,
+        None,
+        cx,
+    );
+    bindings.push(find.expect("a valid key"));
     cx.bind_keys(bindings);
 }

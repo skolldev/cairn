@@ -274,7 +274,10 @@ impl SidesElement {
 /// One line about to be painted.
 struct Cell<'a> {
     left: Pixels,
+    width: Pixels,
     top: Pixels,
+    /// Which of the frame's sides its text is in.
+    clip: usize,
     pick: Option<Pick>,
     slot: usize,
     row: usize,
@@ -335,6 +338,12 @@ impl ConflictView {
             );
             (clip, Vec::new(), Vec::new())
         });
+        // The lines of the base go across both.
+        let whole = Bounds::new(
+            point(bounds.left() + gutter, bounds.top()),
+            size(bounds.size.width - gutter, bounds.size.height),
+        );
+        let clips = clips.chain([(whole, Vec::new(), Vec::new())]);
         let mut frame = Frame {
             behind: Vec::new(),
             sides: clips.collect(),
@@ -368,15 +377,14 @@ impl ConflictView {
                 }
                 Row::Tail => {}
                 row @ (Row::Pair { .. } | Row::One { .. }) => {
-                    for slot in 0..slots {
-                        // The base is one line across both.
-                        if matches!(row, Row::One { .. }) && slot > 0 {
-                            continue;
-                        }
+                    let across = matches!(row, Row::One { .. });
+                    for slot in 0..if across { 1 } else { slots } {
                         let pick = row.line(slot);
                         let drawn = pick.and_then(|pick| self.drawn_line(pick, &palette));
                         let cell = Cell {
                             left: bounds.left() + side * slot as f32,
+                            width: if across { bounds.size.width } else { side },
+                            clip: if across { slots } else { slot },
                             top,
                             pick,
                             slot,
@@ -435,9 +443,9 @@ impl ConflictView {
         frame: &mut Frame,
         window: &Window,
     ) {
-        let (side, gutter) = (self.placed.side, self.placed.gutter);
+        let gutter = self.placed.gutter;
         let line = metrics.line;
-        let bounds = Bounds::new(point(cell.left, cell.top), size(side, line));
+        let bounds = Bounds::new(point(cell.left, cell.top), size(cell.width, line));
         let Some((pick, drawn)) = cell.pick.zip(drawn) else {
             let hatch: Background = pattern_slash(palette.border.opacity(0.55), 1., 7.);
             frame.behind.push(fill(bounds, palette.panel));
@@ -496,7 +504,7 @@ impl ConflictView {
         let plain = palette.text;
         for (index, piece) in drawn.pieces.iter().enumerate() {
             let left = x + metrics.char * piece.column as f32;
-            let clip = frame.sides[slot].0;
+            let clip = frame.sides[cell.clip].0;
             let columns = metrics.char * (piece.range.len() as f32 * 2. + 1.);
             if left >= clip.right() || left + columns <= clip.left() {
                 continue;
@@ -521,11 +529,13 @@ impl ConflictView {
                     let area = Bounds::new(point(from, cell.top), size(to - from, line));
                     let color = color.opacity(if left_out { 0.1 } else { 0.3 });
                     let quad = fill(area, color).corner_radii(px(2.));
-                    frame.sides[slot].1.push(quad);
+                    frame.sides[cell.clip].1.push(quad);
                 }
             }
             let shaped = drawn.shaped(index, metrics, plain, window).clone();
-            frame.sides[slot].2.push((shaped, point(left, cell.top)));
+            frame.sides[cell.clip]
+                .2
+                .push((shaped, point(left, cell.top)));
         }
         if left_out {
             // Over the text, so that what isn't taken steps back.
