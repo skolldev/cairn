@@ -43,7 +43,7 @@ pub(crate) fn details(path: &Path, job: &JobContext, id: &Oid) -> Result<CommitD
             .pop()
             .ok_or_else(|| format!("{id} isn't a commit in this repository"))?;
         let message = match cairn_read::Repo::open(path).and_then(|repo| repo.commit_message(id)) {
-            Ok(message) => message,
+            Ok(message) => message.trim_end().to_owned(),
             Err(_) => {
                 let args = ["show", "--no-patch", "--no-show-signature", "--format=%B"];
                 let out = git(path, job.cli_stop(), &args, &[id])?;

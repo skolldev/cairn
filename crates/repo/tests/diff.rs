@@ -1,0 +1,195 @@
+//! The diff of one file, against what `git diff` prints.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use cairn_repo::{
+    DiffBody, DiffRequest, DiffSource, FileDiff, Intent, LineKind, Oid, RepoPath, Snapshot,
+};
+use common::{Harness, Seen, git, git_read, open};
+
+fn request(source: DiffSource, path: &str) -> DiffRequest {
+    DiffRequest {
+        source,
+        path: RepoPath::new(path),
+        from: None,
+        context: 3,
+        ignore_whitespace: false,
+    }
+}
+
+/// The newest answer to `request` that `wanted` accepts.
+fn answer(
+    seen: &mut Seen,
+    harness: &Harness,
+    request: &DiffRequest,
+    wanted: impl Fn(Option<&FileDiff>) -> bool,
+) -> Option<Arc<FileDiff>> {
+    let find = |seen: &Seen| {
+        seen.all.iter().rev().find_map(|s| match s {
+            Snapshot::Diff(diff) => {
+                let answer = diff.result.as_ref().expect("the diff is read");
+                (answer.request == *request && wanted(answer.diff.as_deref()))
+                    .then(|| answer.diff.clone())
+            }
+            _ => None,
+        })
+    };
+    seen.until(harness, |seen| find(seen).is_some());
+    find(seen).unwrap()
+}
+
+fn show(harness: &Harness, request: &DiffRequest) -> Option<Arc<FileDiff>> {
+    harness.service.send(Intent::ShowDiff(Some(request.clone())));
+    answer(&mut Seen::default(), harness, request, |_| true)
+}
+
+/// git's own hunks for a file, without the header above the first one.
+fn hunks(repo: &Path, args: &[&str]) -> String {
+    let patch = String::from_utf8(git_read(repo, args)).unwrap();
+    patch[patch.find("@@").expect("git prints a hunk")..].to_owned()
+}
+
+fn repo() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    git(dir.path(), &["init", "--quiet", repo.to_str().unwrap()]);
+    let body: String = (0..60).map(|n| format!("fn f{n}() {{}}\n")).collect();
+    std::fs::write(repo.join("code.rs"), body).unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "--quiet", "-m", "base"]);
+    (dir, repo)
+}
+
+fn edit(repo: &Path, from: &str, to: &str) {
+    let file = repo.join("code.rs");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains(from));
+    std::fs::write(file, text.replacen(from, to, 1)).unwrap();
+}
+
+#[test]
+fn each_source_gives_gits_own_hunks_with_colours() {
+    let (_dir, repo) = repo();
+    edit(&repo, "fn f5()", "fn five()");
+    git(&repo, &["add", "."]);
+    edit(&repo, "fn f40()", "fn forty()");
+    let harness = Harness::start();
+    open(&harness, &repo);
+    for (source, args) in [
+        (DiffSource::Unstaged, vec!["diff"]),
+        (DiffSource::Staged, vec!["diff", "--cached"]),
+        (
+            DiffSource::Commit(Oid::from_hex(git(&repo, &["rev-parse", "HEAD"]).trim())),
+            vec!["show", "--format="],
+        ),
+    ] {
+        let request = request(source, "code.rs");
+        harness.service.send(Intent::ShowDiff(Some(request.clone())));
+        // The last answer of the generation has every line's colours.
+        let coloured = |diff: Option<&FileDiff>| {
+            matches!(diff, Some(FileDiff { body: DiffBody::Text(text), .. })
+                if text.highlights.as_ref().is_some_and(|h| h.new.len() == 60 && !h.new[59].is_empty()))
+        };
+        let diff = answer(&mut Seen::default(), &harness, &request, coloured).unwrap();
+        let printed = String::from_utf8(cairn_diff::print(&diff)).unwrap();
+        assert_eq!(printed[printed.find("@@").unwrap()..], hunks(&repo, &args));
+    }
+}
+
+#[test]
+fn an_open_diff_follows_the_file_and_ends_when_nothing_is_left() {
+    let (_dir, repo) = repo();
+    edit(&repo, "fn f5()", "fn five()");
+    let harness = Harness::start();
+    open(&harness, &repo);
+    let request = request(DiffSource::Unstaged, "code.rs");
+    harness.service.send(Intent::ShowDiff(Some(request.clone())));
+    let mut seen = Seen::default();
+    let count = |diff: Option<&FileDiff>| match diff.map(|d| &d.body) {
+        Some(DiffBody::Text(text)) => text.hunks.len(),
+        _ => 0,
+    };
+    answer(&mut seen, &harness, &request, |diff| count(diff) == 1);
+    edit(&repo, "fn f40()", "fn forty()");
+    answer(&mut seen, &harness, &request, |diff| count(diff) == 2);
+    git(&repo, &["add", "."]);
+    answer(&mut seen, &harness, &request, |diff| diff.is_none());
+}
+
+#[test]
+fn an_untracked_file_is_wholly_added_as_git_add_would_store_it() {
+    let (_dir, repo) = repo();
+    git(&repo, &["config", "core.autocrlf", "true"]);
+    std::fs::write(repo.join("new file.txt"), "one\r\ntwo\r\nlast").unwrap();
+    std::fs::write(repo.join("data.bin"), [1u8, 0, 2]).unwrap();
+    std::fs::write(repo.join("empty"), "").unwrap();
+    let harness = Harness::start();
+    open(&harness, &repo);
+
+    let diff = show(&harness, &request(DiffSource::Untracked, "new file.txt")).unwrap();
+    git(&repo, &["add", "new file.txt"]);
+    let printed = String::from_utf8(cairn_diff::print(&diff)).unwrap();
+    // Seen red: with the file's bytes taken as they are on disk, each line keeps its CR.
+    assert_eq!(
+        printed[printed.find("@@").unwrap()..],
+        hunks(&repo, &["diff", "--cached", "--", "new file.txt"])
+    );
+    let body = |path| show(&harness, &request(DiffSource::Untracked, path)).unwrap().body.clone();
+    assert_eq!(
+        body("data.bin"),
+        DiffBody::Binary {
+            old_size: None,
+            new_size: Some(3)
+        }
+    );
+    assert_eq!(body("empty"), DiffBody::Empty);
+}
+
+#[test]
+fn a_renamed_file_is_compared_with_its_old_name_and_globs_in_names_match_themselves() {
+    let (_dir, repo) = repo();
+    // Windows takes no `*` in a name, but `[` is a glob too.
+    git(&repo, &["mv", "code.rs", "co[d]e.rs"]);
+    std::fs::write(repo.join("code.rs"), "a file the glob would match\n").unwrap();
+    git(&repo, &["add", "."]);
+    let file = repo.join("co[d]e.rs");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("fn f7()", "fn seven()")).unwrap();
+    git(&repo, &["add", "."]);
+    let harness = Harness::start();
+    open(&harness, &repo);
+    let mut request = request(DiffSource::Staged, "co[d]e.rs");
+    request.from = Some(RepoPath::new("code.rs"));
+    let diff = show(&harness, &request).unwrap();
+    assert_eq!(diff.new_path, Some(RepoPath::new("co[d]e.rs")));
+    let DiffBody::Text(text) = &diff.body else {
+        panic!("not text: {diff:?}")
+    };
+    let changed = text.hunks.iter().flat_map(|h| &h.lines);
+    assert!(changed.clone().any(|l| l.kind == LineKind::Added));
+}
+
+#[test]
+fn a_merge_is_compared_with_its_first_parent() {
+    let (_dir, repo) = repo();
+    let start = git(&repo, &["symbolic-ref", "--short", "HEAD"]);
+    git(&repo, &["switch", "--quiet", "-c", "side"]);
+    edit(&repo, "fn f5()", "fn five()");
+    git(&repo, &["commit", "--quiet", "-am", "side"]);
+    git(&repo, &["switch", "--quiet", start.trim()]);
+    edit(&repo, "fn f40()", "fn forty()");
+    git(&repo, &["commit", "--quiet", "-am", "main"]);
+    git(&repo, &["merge", "--quiet", "--no-edit", "side"]);
+    let harness = Harness::start();
+    open(&harness, &repo);
+    let merge = Oid::from_hex(git(&repo, &["rev-parse", "HEAD"]).trim());
+    let diff = show(&harness, &request(DiffSource::Commit(merge), "code.rs")).unwrap();
+    let printed = String::from_utf8(cairn_diff::print(&diff)).unwrap();
+    assert_eq!(
+        printed[printed.find("@@").unwrap()..],
+        hunks(&repo, &["diff", "HEAD^1", "HEAD"])
+    );
+}

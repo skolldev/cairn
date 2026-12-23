@@ -116,8 +116,8 @@ pub(crate) fn file_diff(
     Ok(found)
 }
 
-/// An untracked file as wholly added. git compares with nothing only through `--no-index`,
-/// which doesn't convert line endings as `git add` would, so this reads the file itself.
+/// An untracked file as wholly added, as `git add` would store it. git itself compares a file
+/// with nothing only through `--no-index`, which never converts its line endings.
 fn untracked(workdir: &Path, path: &RepoPath) -> Result<FileDiff, String> {
     let file = workdir.join(os_path(path));
     let said = |e: std::io::Error| format!("couldn't read {path}: {e}");
@@ -135,7 +135,13 @@ fn untracked(workdir: &Path, path: &RepoPath) -> Result<FileDiff, String> {
             },
         ));
     } else {
-        ("100644", std::fs::read(&file).map_err(said)?)
+        let content = std::fs::read(&file).map_err(said)?;
+        let stored = cairn_read::Repo::open(workdir).and_then(|repo| repo.as_stored(path, &content));
+        let stored = stored.unwrap_or_else(|error| {
+            tracing::warn!(%error, "couldn't convert an untracked file; showing it as it is");
+            content
+        });
+        (if executable(&metadata) { "100755" } else { "100644" }, stored)
     };
     // As git decides it, by a NUL in the first 8000 bytes.
     let body = if content[..content.len().min(8000)].contains(&0) {
@@ -149,6 +155,20 @@ fn untracked(workdir: &Path, path: &RepoPath) -> Result<FileDiff, String> {
         all_added(&content)
     };
     Ok(added(path, mode, body))
+}
+
+fn executable(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        metadata.permissions().mode() & 0o100 != 0
+    }
+    // git for Windows leaves `core.fileMode` off.
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        false
+    }
 }
 
 fn added(path: &RepoPath, mode: &str, body: DiffBody) -> FileDiff {
