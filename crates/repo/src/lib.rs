@@ -54,7 +54,7 @@ pub use service::RepoService;
 pub use snapshot::{
     ChangesSnapshot, CommitSnapshot, CommitsSnapshot, Count, Counts, CountsSnapshot, DiffAnswer,
     DiffSnapshot, Generation, GraphSnapshot, History, JobId, JobKind, JobSnapshot, JobState,
-    RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot,
+    RefsSnapshot, SearchResults, SearchSnapshot, Sides, SlotSnapshot, Snapshot, StateSnapshot,
     UntrackedSnapshot,
 };
 pub use tokens::{Tokens, TokensSnapshot};

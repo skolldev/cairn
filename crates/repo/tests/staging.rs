@@ -489,6 +489,7 @@ fn request(source: DiffSource, path: &str) -> DiffRequest {
         from: None,
         context: 3,
         ignore_whitespace: false,
+        unlimited: false,
     }
 }
 

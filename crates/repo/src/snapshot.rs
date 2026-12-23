@@ -341,6 +341,16 @@ pub struct DiffAnswer {
     pub request: DiffRequest,
     /// `None` when the two sides are the same, as after the last change was staged.
     pub diff: Option<Arc<FileDiff>>,
+    /// Both sides' content, when git calls the file binary and its name says that it is a
+    /// picture. Not when one of them is too big to show.
+    pub picture: Option<Sides>,
+}
+
+/// A file's content before and after, `None` where it isn't there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sides {
+    pub old: Option<Arc<[u8]>>,
+    pub new: Option<Arc<[u8]>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

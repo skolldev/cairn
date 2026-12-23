@@ -46,6 +46,8 @@ embed-resource = "3.0.12"
 keyring = "4.2.0"
 # Local time for commit dates: the version gpui already builds.
 jiff = "0.2.39"
+# The one GPUI decodes with, with a part of the formats it asks for, so nothing more is built.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 libc = "0.2.191"
 windows-sys = "0.61.2"
 notify = "8.2.1"
