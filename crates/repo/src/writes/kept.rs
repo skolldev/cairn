@@ -6,6 +6,10 @@
 //! hold secrets. git keeps it as long as it keeps a dropped stash: until a `git gc` two weeks
 //! later or more, by default. So nothing here ever needs clearing up. The Job's output names it,
 //! and `git fsck --no-reflogs --lost-found` finds it if that is lost.
+//!
+//! Bringing a file back must not overwrite a later edit. A file whose changes were all discarded
+//! is as the index has it until it is edited. One that lost a part still has the rest, so its
+//! copy is two commits: the file as it was, and on top of that, as the discard left it.
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -35,10 +39,42 @@ pub(crate) fn kept(output: &str) -> Option<Oid> {
     Some(Oid::from_hex(id.trim()))
 }
 
-/// Keeps a copy of these files as they are now, and says so in the Job's output. Files that are
-/// gone or too large are left out, the large ones by name. An error means that nothing was kept,
-/// so nothing may be discarded.
+/// Keeps a copy of these files as they are now, and says so in the Job's output. An error means
+/// that nothing was kept, so nothing may be discarded.
 pub(super) fn keep(write: &mut Write, files: &[&[u8]]) -> Result<(), String> {
+    if let Some(id) = copy(write, files, None)? {
+        offer(write, &id);
+    }
+    Ok(())
+}
+
+/// Runs `discard`, which discards a part of `file`, with a copy kept from before it.
+pub(super) fn keep_around(
+    write: &mut Write,
+    file: &[u8],
+    discard: impl FnOnce(&mut Write) -> Result<(), String>,
+) -> Result<(), String> {
+    let before = copy(write, &[file], None)?;
+    discard(write)?;
+    if let Some(before) = before {
+        // Without what it left, the copy still comes back if nothing else is unstaged.
+        let left = copy(write, &[file], Some(&before)).ok().flatten();
+        offer(write, &left.unwrap_or(before));
+    }
+    Ok(())
+}
+
+fn offer(write: &mut Write, id: &str) {
+    (write.output)(format!("{KEPT}{id}\n").as_bytes());
+}
+
+/// Commits these files as they are now, on top of `parent`, and returns the commit. Files that
+/// are gone or too large are left out, and the output names the large ones.
+fn copy(
+    write: &mut Write,
+    files: &[&[u8]],
+    parent: Option<&str>,
+) -> Result<Option<String>, String> {
     let mut stream = Vec::new();
     let mut large = Vec::new();
     let (mut count, mut total) = (0, 0);
@@ -85,11 +121,6 @@ pub(super) fn keep(write: &mut Write, files: &[&[u8]]) -> Result<(), String> {
         stream.extend_from_slice(&content);
         stream.push(b'\n');
     }
-    if count > 0 {
-        let id = commit(write, &stream)
-            .map_err(|e| format!("Nothing was discarded, because a copy couldn't be kept: {e}"))?;
-        (write.output)(format!("{KEPT}{id}\n").as_bytes());
-    }
     if !large.is_empty() {
         (write.output)(
             format!(
@@ -99,12 +130,17 @@ pub(super) fn keep(write: &mut Write, files: &[&[u8]]) -> Result<(), String> {
             .as_bytes(),
         );
     }
-    Ok(())
+    if count == 0 && parent.is_none() {
+        return Ok(None);
+    }
+    commit(write, &stream, parent)
+        .map(Some)
+        .map_err(|e| format!("Nothing was discarded, because a copy couldn't be kept: {e}"))
 }
 
 /// Makes a commit of the files in `stream`, in the terms of `git fast-import`, which needs a
 /// branch to put it on. The reset takes the commit off it again, so the branch is never written.
-fn commit(write: &mut Write, stream: &[u8]) -> Result<String, String> {
+fn commit(write: &mut Write, stream: &[u8], parent: Option<&str>) -> Result<String, String> {
     const BRANCH: &str = "refs/cairn/discarded";
     const MESSAGE: &str = "Discarded in Cairn\n";
     let now = SystemTime::now()
@@ -117,6 +153,10 @@ fn commit(write: &mut Write, stream: &[u8]) -> Result<String, String> {
             MESSAGE.len()
         )
         .as_bytes(),
+        parent
+            .map(|parent| format!("from {parent}\ndeleteall\n"))
+            .unwrap_or_default()
+            .as_bytes(),
         stream,
         format!("get-mark :1\nreset {BRANCH}\n\ndone\n").as_bytes(),
     ]
@@ -132,7 +172,13 @@ fn commit(write: &mut Write, stream: &[u8]) -> Result<String, String> {
 /// Writes the files of the copy `id` back as they were. A file that has changed since, or that
 /// something is in the way of, stops all of it before anything is written.
 pub(super) fn restore(write: &mut Write, id: &Oid) -> Result<(), String> {
-    let mut files = read(write, id)?;
+    let before = write.ask(["rev-parse", "--verify", "--quiet", &format!("{id}^")])?;
+    let (mut files, left) = if before.status.success() {
+        let before = String::from_utf8_lossy(&before.stdout).trim().to_owned();
+        (read(write, &before)?, read(write, id.as_str())?)
+    } else {
+        (read(write, id.as_str())?, Vec::new())
+    };
     let mut in_place = Vec::new();
     let mut changed = Vec::new();
     files.retain(|file| {
@@ -147,6 +193,13 @@ pub(super) fn restore(write: &mut Write, id: &Oid) -> Result<(), String> {
         match at.symlink_metadata() {
             Err(_) => true,
             Ok(meta) if file.is_at(&at, &meta) => false,
+            Ok(meta)
+                if left
+                    .iter()
+                    .any(|left| left.path == file.path && left.is_at(&at, &meta)) =>
+            {
+                true
+            }
             Ok(_) => {
                 in_place.push(file.path.clone());
                 true
@@ -238,9 +291,9 @@ impl File {
 }
 
 /// The files of the copy `id`.
-fn read(write: &Write, id: &Oid) -> Result<Vec<File>, String> {
+fn read(write: &Write, id: &str) -> Result<Vec<File>, String> {
     let out = write
-        .ask(["ls-tree", "-r", "-z", id.as_str()])?
+        .ask(["ls-tree", "-r", "-z", id])?
         .success()
         .map_err(|e| e.to_string())?;
     let mut files = Vec::new();

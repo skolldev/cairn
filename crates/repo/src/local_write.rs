@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use crate::{ChangeKind, FileChange, Oid, RefName, RepoPath};
+use cairn_diff::Selection;
+
+use crate::{ChangeKind, DiffRequest, FileChange, FileDiff, Oid, RefName, RepoPath};
 
 /// One change to the local repository. Paths are never empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,9 +20,17 @@ pub enum LocalWrite {
     Unstage(Vec<RepoPath>),
     /// Every staged change but the conflicted files, which stay conflicted.
     UnstageAll,
-    /// Apply part of a file's diff, as `cairn_diff::patch` cut it.
-    ApplyPatch {
-        patch: Arc<[u8]>,
+    /// Stage, unstage or discard part of a file's diff. The Job reads the diff again and fails,
+    /// changing nothing, if it is no longer what the user `saw`: `git apply` would otherwise find
+    /// a similar place for the lines and put them there without a word.
+    ///
+    /// A discard keeps a copy of the file first, as [`Discard`](Self::Discard) does. git writes
+    /// the file as a checkout would, so mixed line endings end up a checkout's.
+    ApplyPart {
+        /// The diff they were looking at. It must not ignore whitespace.
+        request: DiffRequest,
+        saw: Arc<FileDiff>,
+        part: Selection,
         to: PatchTarget,
     },
     /// Throw away these files' unstaged changes. An untracked file is deleted, and so are the
@@ -155,7 +165,7 @@ impl LocalWrite {
     }
 }
 
-/// What [`LocalWrite::ApplyPatch`] applies its patch to.
+/// What [`LocalWrite::ApplyPart`] does with the part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchTarget {
     /// Into the index.

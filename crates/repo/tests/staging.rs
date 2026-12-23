@@ -2,7 +2,13 @@
 
 mod common;
 
-use cairn_repo::{Intent, JobState, LocalWrite, RepoPath, Snapshot};
+use std::collections::{BTreeMap, BTreeSet};
+
+use cairn_diff::Selection;
+use cairn_repo::{
+    DiffBody, DiffRequest, DiffSource, Intent, JobState, LineKind, LocalWrite, PatchTarget,
+    RepoPath, Snapshot,
+};
 use common::writing::{Sandbox, paths, put};
 use common::{git_output, git_read, job_of, refs_of, trace};
 
@@ -474,4 +480,175 @@ fn only_a_discard_that_ended_offers_to_undo_it() {
         offers[0].restore_discarded(),
         Some(Intent::Write(LocalWrite::RestoreDiscarded(_)))
     ));
+}
+
+fn request(source: DiffSource, path: &str) -> DiffRequest {
+    DiffRequest {
+        source,
+        path: RepoPath::new(path),
+        from: None,
+        context: 3,
+        ignore_whitespace: false,
+    }
+}
+
+/// The changed lines of `path`'s diff whose text is in `lines`, to do `to` with.
+fn part(
+    s: &Sandbox,
+    source: DiffSource,
+    path: &str,
+    lines: &[&str],
+    to: PatchTarget,
+) -> LocalWrite {
+    let request = request(source, path);
+    let saw = s.diff(&request);
+    let DiffBody::Text(text) = &saw.body else {
+        panic!("{saw:?}");
+    };
+    let mut part = BTreeMap::<usize, BTreeSet<usize>>::new();
+    for (h, hunk) in text.hunks.iter().enumerate() {
+        for (l, line) in hunk.lines.iter().enumerate() {
+            let content = String::from_utf8_lossy(&line.content);
+            if line.kind != LineKind::Context && lines.contains(&content.trim_end()) {
+                part.entry(h).or_default().insert(l);
+            }
+        }
+    }
+    LocalWrite::ApplyPart {
+        request,
+        saw,
+        part: Selection::Lines(part),
+        to,
+    }
+}
+
+#[test]
+fn chosen_lines_are_staged_unstaged_and_discarded_and_the_others_stay() {
+    use DiffSource::{Staged, Unstaged};
+    let mut s = Sandbox::with(|repo| {
+        common::git(repo, &["config", "core.autocrlf", "true"]);
+        put(repo, "sp ace.txt", "a\r\nb\r\nc\r\n");
+        common::git(repo, &["add", "-A"]);
+        common::git(repo, &["commit", "--quiet", "-m", "first"]);
+    });
+    let edited = "a\r\none\r\nb\r\ntwo\r\nc\r\nthree\r\n";
+    s.put("sp ace.txt", edited);
+    let staged = |s: &Sandbox| s.git(&["show", ":sp ace.txt"]);
+
+    let write = part(
+        &s,
+        Unstaged,
+        "sp ace.txt",
+        &["one", "three"],
+        PatchTarget::Stage,
+    );
+    s.done(write);
+    assert_eq!(staged(&s), "a\none\nb\nc\nthree\n");
+    assert_eq!(s.read("sp ace.txt"), edited);
+    let status = s.status();
+    assert_eq!((status.staged.len(), status.unstaged.len()), (1, 1));
+
+    let write = part(&s, Staged, "sp ace.txt", &["three"], PatchTarget::Unstage);
+    s.done(write);
+    assert_eq!(staged(&s), "a\none\nb\nc\n");
+
+    let write = part(&s, Unstaged, "sp ace.txt", &["two"], PatchTarget::Discard);
+    let job = s.done(write);
+    assert_eq!(s.read("sp ace.txt"), "a\r\none\r\nb\r\nc\r\nthree\r\n");
+    assert_eq!(staged(&s), "a\none\nb\nc\n");
+    s.status();
+
+    // `three` is unstaged still, which isn't an edit made since.
+    let undo = job.restore_discarded().expect("a copy was kept");
+    assert_eq!(s.send(undo.clone()).state, JobState::Done(Ok(())));
+    assert_eq!(s.read("sp ace.txt"), edited);
+    s.put("sp ace.txt", "a later edit\r\n");
+    assert!(matches!(s.send(undo).state, JobState::Done(Err(_))));
+    assert_eq!(s.read("sp ace.txt"), "a later edit\r\n");
+}
+
+#[test]
+fn an_untracked_file_is_staged_in_part_and_the_rest_shows_as_unstaged() {
+    use DiffSource::Untracked;
+    let mut s = Sandbox::new(&[("file", "1\n")]);
+    s.put("new", "one\ntwo\n");
+    s.done(part(&s, Untracked, "new", &["two"], PatchTarget::Stage));
+    assert_eq!(s.git(&["show", ":new"]), "two\n");
+    assert_eq!(s.read("new"), "one\ntwo\n");
+    let status = s.status();
+    assert_eq!(status.staged, ["A new"]);
+    assert_eq!(status.unstaged, ["M new"]);
+
+    s.put("other", "one\ntwo\n");
+    s.done(part(&s, Untracked, "other", &["one"], PatchTarget::Discard));
+    assert_eq!(s.read("other"), "two\n");
+    s.done(part(&s, Untracked, "other", &["two"], PatchTarget::Discard));
+    assert!(!s.exists("other"));
+}
+
+#[test]
+fn a_part_of_a_diff_that_is_out_of_date_is_refused_and_changes_nothing() {
+    let block = "same\nsame\nsame\n";
+    let mut s = Sandbox::new(&[("file", &format!("{block}{block}{block}"))]);
+    s.put("file", &format!("{block}new\n{block}{block}"));
+    let old = part(
+        &s,
+        DiffSource::Unstaged,
+        "file",
+        &["new"],
+        PatchTarget::Stage,
+    );
+    // The control: as long as nothing changed, the same Job works.
+    s.done(old.clone());
+    s.done(LocalWrite::UnstageAll);
+
+    // The line moved. Seen red: without the comparison, git stages it where it was, without a
+    // word, because its surroundings look the same.
+    s.put("file", &format!("{block}{block}new\n{block}"));
+    let error = s.fails(old.clone());
+    assert_eq!(
+        error,
+        "file has changed since this diff was shown, so nothing was done. Look at it again."
+    );
+    assert_eq!(s.status().staged, [""; 0]);
+
+    // The same lines, but no longer a change at all.
+    s.git(&["checkout", "--quiet", "--", "file"]);
+    assert!(s.fails(old).contains("has changed since"));
+}
+
+#[test]
+fn a_part_no_patch_can_be_cut_for_is_refused() {
+    let mut s = Sandbox::new(&[("file", "a  b\n")]);
+    s.put("file", "a b\nnew\n");
+    let LocalWrite::ApplyPart {
+        request, saw, part, ..
+    } = part(
+        &s,
+        DiffSource::Unstaged,
+        "file",
+        &["new"],
+        PatchTarget::Stage,
+    )
+    else {
+        unreachable!()
+    };
+    let write = |request: &DiffRequest, part: &Selection, to| LocalWrite::ApplyPart {
+        request: request.clone(),
+        saw: saw.clone(),
+        part: part.clone(),
+        to,
+    };
+    let ignoring = DiffRequest {
+        ignore_whitespace: true,
+        ..request.clone()
+    };
+    let error = s.fails(write(&ignoring, &part, PatchTarget::Stage));
+    assert!(error.contains("ignores whitespace"), "{error}");
+    let error = s.fails(write(&request, &part, PatchTarget::Unstage));
+    assert!(error.contains("no such part"), "{error}");
+    let nothing = Selection::Hunks(BTreeSet::new());
+    let error = s.fails(write(&request, &nothing, PatchTarget::Stage));
+    assert!(error.contains("Select a changed line"), "{error}");
+    assert_eq!(s.status().staged, [""; 0]);
 }

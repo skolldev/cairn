@@ -110,13 +110,13 @@ impl LocalWrite {
             }),
             LocalWrite::StageAll
             | LocalWrite::UnstageAll
-            | LocalWrite::ApplyPatch {
+            | LocalWrite::ApplyPart {
                 to: PatchTarget::Stage | PatchTarget::Unstage,
                 ..
             } => Refresh::Index(Touched::default()),
             LocalWrite::Discard(_)
             | LocalWrite::RestoreDiscarded(_)
-            | LocalWrite::ApplyPatch {
+            | LocalWrite::ApplyPart {
                 to: PatchTarget::Discard,
                 ..
             } => Refresh::Status,
@@ -132,7 +132,12 @@ impl LocalWrite {
             LocalWrite::StageAll => index::stage_all(write),
             LocalWrite::Unstage(paths) => index::unstage(write, paths),
             LocalWrite::UnstageAll => index::unstage_all(write),
-            LocalWrite::ApplyPatch { patch, to } => index::apply(write, patch, *to),
+            LocalWrite::ApplyPart {
+                request,
+                saw,
+                part,
+                to,
+            } => index::apply_part(write, request, saw, part, *to),
             LocalWrite::Discard(paths) => discard::discard(write, paths),
             LocalWrite::RestoreDiscarded(copy) => kept::restore(write, copy),
             LocalWrite::Commit(request) => commit::commit(write, request),

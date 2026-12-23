@@ -179,7 +179,7 @@ impl JobSnapshot {
             self.kind,
             JobKind::Write(
                 LocalWrite::Discard(_)
-                    | LocalWrite::ApplyPatch {
+                    | LocalWrite::ApplyPart {
                         to: PatchTarget::Discard,
                         ..
                     }

@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cairn_repo::{FileChange, Intent, JobSnapshot, JobState, LocalWrite, RepoPath, Snapshot};
+use cairn_repo::{
+    DiffRequest, FileChange, FileDiff, Intent, JobSnapshot, JobState, LocalWrite, RepoPath,
+    Snapshot,
+};
 
 use super::{Harness, Status, changes, git, git_status, is_ended, job_of, open, path};
 
@@ -139,6 +142,23 @@ impl Sandbox {
             Snapshot::Staged(s) => s.result.clone().ok(),
             _ => None,
         })
+    }
+
+    /// What a user sees who asks for this diff now, from a service of its own, so that no
+    /// earlier answer can be taken for it.
+    pub fn diff(&self, request: &DiffRequest) -> Arc<FileDiff> {
+        let harness = Harness::start();
+        harness.service.send(Intent::Open(self.repo.clone()));
+        harness
+            .service
+            .send(Intent::ShowDiff(Some(request.clone())));
+        let seen = harness.drain_until(|s| matches!(s, Snapshot::Diff(_)));
+        seen.iter()
+            .find_map(|s| match s {
+                Snapshot::Diff(d) => d.result.as_ref().unwrap().diff.clone(),
+                _ => None,
+            })
+            .expect("the file has changes")
     }
 
     pub fn put(&self, name: &str, content: &str) {

@@ -1,8 +1,11 @@
-//! Staging and unstaging.
+//! Staging and unstaging, and doing either to part of a file, or discarding that part.
 
 use super::Write;
+use super::kept;
 use super::paths::on_disk;
-use crate::{PatchTarget, RepoPath};
+use crate::diff::{Under, file_diff};
+use crate::{DiffRequest, DiffSource, FileDiff, PatchTarget, RepoPath};
+use cairn_diff::{Direction, Selection};
 
 /// The mode git gives a submodule.
 pub(super) const SUBMODULE: &[u8] = b"160000";
@@ -127,7 +130,58 @@ pub(super) fn unstage_all(write: &mut Write) -> Result<(), String> {
         .map(drop)
 }
 
-pub(super) fn apply(write: &mut Write, patch: &[u8], to: PatchTarget) -> Result<(), String> {
-    let _ = (write, patch, to);
-    Err("not built yet".to_owned())
+/// `git apply` of a patch cut from the diff the user saw, if it still is the file's diff.
+pub(super) fn apply_part(
+    write: &mut Write,
+    request: &DiffRequest,
+    saw: &FileDiff,
+    part: &Selection,
+    to: PatchTarget,
+) -> Result<(), String> {
+    let direction = match (&request.source, to) {
+        (DiffSource::Unstaged | DiffSource::Untracked, PatchTarget::Stage) => Direction::Stage,
+        (DiffSource::Staged, PatchTarget::Unstage) => Direction::Unstage,
+        (DiffSource::Unstaged | DiffSource::Untracked, PatchTarget::Discard) => Direction::Discard,
+        _ => return Err("This diff has no such part to stage, unstage or discard.".to_owned()),
+    };
+    if request.ignore_whitespace {
+        return Err(
+            "This diff ignores whitespace, so its lines aren't the file's. Show whitespace \
+             changes to stage, unstage or discard a part of it."
+                .to_owned(),
+        );
+    }
+    let now = file_diff(write.workdir, request, &Under::Write(write.gate))?;
+    let Some(diff) = now.filter(|now| is_same(now, saw)) else {
+        return Err(format!(
+            "{} has changed since this diff was shown, so nothing was done. Look at it again.",
+            request.path
+        ));
+    };
+    let patch = cairn_diff::patch(&diff, part, direction).ok_or(
+        "Nothing here can be done in part. Select a changed line, or take the whole file.",
+    )?;
+    let apply = |write: &mut Write| {
+        write
+            .git_with_stdin(direction.apply_args(), patch)
+            .map(drop)
+    };
+    match to {
+        PatchTarget::Stage | PatchTarget::Unstage => apply(write),
+        PatchTarget::Discard => kept::keep_around(write, request.path.as_bytes(), apply),
+    }
+}
+
+/// Whether two diffs of one file are the same change. Colours and marked words aren't part of it.
+fn is_same(a: &FileDiff, b: &FileDiff) -> bool {
+    let file = |diff: &FileDiff| {
+        (
+            diff.old_path.clone(),
+            diff.new_path.clone(),
+            diff.old_mode.clone(),
+            diff.new_mode.clone(),
+            std::mem::discriminant(&diff.body),
+        )
+    };
+    file(a) == file(b) && cairn_diff::print(a) == cairn_diff::print(b)
 }
