@@ -3,12 +3,62 @@
 
 use std::ops::Range;
 
+use gpui::SharedString;
+
 /// A line longer than this wasn't broken by hand, so the break after it was meant.
 const WIDEST: usize = 100;
 /// Nobody breaks prose narrower than this: shorter lines are short on purpose.
 const NARROWEST: usize = 45;
 /// How much room a hand leaves at the end of a line that one more word would have filled.
 const SLACK: usize = 8;
+
+/// How much of a body is laid out before the user asks for the rest, which takes the window a
+/// while to do for a message that a tool wrote a log into.
+const SHORT_LINES: usize = 200;
+const SHORT: usize = 16 << 10;
+/// The most that is laid out at all.
+const LONGEST: usize = 256 << 10;
+
+/// A message's body as the panel shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub text: SharedString,
+    /// How many bytes of it are left out.
+    pub more: usize,
+    /// Asking for all of it shows more.
+    pub expands: bool,
+}
+
+pub fn shown(message: &str, all: bool) -> Shown {
+    let body = body(message);
+    let end = if all {
+        fitting(body, usize::MAX, LONGEST)
+    } else {
+        fitting(body, SHORT_LINES, SHORT)
+    };
+    Shown {
+        text: reflow(&body[..end]).into(),
+        more: body.len() - end,
+        expands: !all && end < body.len(),
+    }
+}
+
+/// How much of `text` is no more than so many lines and bytes: whole lines, unless the first is
+/// longer than that.
+fn fitting(text: &str, lines: usize, bytes: usize) -> usize {
+    let mut end = 0;
+    for line in text.split_inclusive('\n').take(lines) {
+        if end + line.len() > bytes {
+            return if end == 0 {
+                text.floor_char_boundary(bytes)
+            } else {
+                end
+            };
+        }
+        end += line.len();
+    }
+    end
+}
 
 /// The message without its subject: what follows the first blank line.
 pub fn body(message: &str) -> &str {
@@ -220,6 +270,34 @@ The importer has three parts now, which used to be one.
 The reader takes the file, and that is all of it.
 The parser is the part that everybody will want to look at the closest.";
         assert_eq!(reflow(body), body);
+    }
+
+    #[test]
+    fn a_body_nobody_reads_to_its_end_is_cut_until_asked_for() {
+        let short = "One.\n\nTwo.";
+        let lines = "a line of a log\n".repeat(10_000);
+        let one = "ü".repeat(1 << 20);
+        let cut = |body: &str, all| shown(&format!("Subject\n\n{body}"), all);
+        let whole = Shown {
+            text: short.into(),
+            more: 0,
+            expands: false,
+        };
+        assert_eq!(
+            [cut(short, false), cut(short, true)],
+            [whole.clone(), whole]
+        );
+
+        let start = cut(&lines, false);
+        assert_eq!(start.text.lines().count(), SHORT_LINES);
+        assert_eq!(start.more, lines.trim_end().len() - SHORT_LINES * 16);
+        assert!(start.expands);
+        assert_eq!(cut(&lines, true).text, lines.trim_end());
+
+        assert!(cut(&one, false).text.len() <= SHORT);
+        let most = cut(&one, true);
+        assert_eq!((most.text.len(), most.expands), (LONGEST, false));
+        assert_eq!(most.more, one.len() - LONGEST);
     }
 
     #[test]

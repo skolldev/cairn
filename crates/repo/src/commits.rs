@@ -193,7 +193,7 @@ pub(crate) fn parse_summary(record: &[u8]) -> Result<CommitSummary, String> {
         parents: parents.split_whitespace().map(Oid::from_hex).collect(),
         author: signature(an, ae, ad),
         committer: signature(cn, ce, cd),
-        subject: subject.to_owned(),
+        subject: cairn_core::cut_subject(subject),
     })
 }
 

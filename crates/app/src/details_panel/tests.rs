@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use cairn_repo::{DiffSource, Oid};
-use gpui::TestAppContext;
+use gpui::{ScrollDelta, ScrollEvent, TestAppContext, point, px};
 
 use crate::selection::Selected;
 use crate::testing::{App, git, open, repo_with_commit};
@@ -134,4 +134,41 @@ fn a_commit_that_cannot_be_read_says_so(cx: &mut TestAppContext) {
     app.select_commit(&id(&repo, "HEAD"));
     app.until_drawn("details:totals:4:+3:-1");
     assert!(!app.shown("details:error"));
+}
+
+#[gpui::test]
+fn a_message_as_long_as_a_log_is_shown_in_part_until_asked_for(cx: &mut TestAppContext) {
+    let (_dir, repo) = fixture();
+    let log = "warning: a line of a build's log, which a tool wrote here\n".repeat(5_000);
+    let file = repo.join("message");
+    std::fs::write(&file, format!("Subject\n\n{log}")).unwrap();
+    let from = format!("--file={}", file.display());
+    git(&repo, &["commit", "--quiet", "--allow-empty", &from]);
+    let mut app = open(cx, Some(&repo));
+    app.until_drawn("sidebar:refs/heads/main");
+    app.select_commit(&id(&repo, "HEAD"));
+    // Seen red: all of it was laid out, again for every frame.
+    app.until_drawn("details:show-all");
+    // They follow the text.
+    let position = app.bounds("details").unwrap().center() - point(px(0.), px(100.));
+    app.cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+        ..ScrollEvent::default()
+    });
+    app.draw();
+    app.click("details:copy-message");
+    let copied = app.cx.read_from_clipboard().unwrap().text().unwrap();
+    assert_eq!(copied, format!("Subject\n\n{}", log.trim_end()));
+
+    let height = |app: &mut App| app.bounds("details:body").unwrap().size.height;
+    let start = height(&mut app);
+    app.click("details:show-all");
+    assert!(height(&mut app) > start * 2.);
+    assert!(!app.shown("details:show-all"));
+    // The next commit starts short again.
+    app.select_commit(&id(&repo, "HEAD~"));
+    app.until_drawn("details:totals:4:+3:-1");
+    app.select_commit(&id(&repo, "HEAD"));
+    app.until_drawn("details:show-all");
 }

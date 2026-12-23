@@ -408,7 +408,7 @@ impl Parser {
                     id: id.clone(),
                     author: who("author"),
                     committer: who("committer"),
-                    subject: field("summary").to_owned(),
+                    subject: cairn_core::cut_subject(field("summary")),
                 })
             });
             commit.clone()

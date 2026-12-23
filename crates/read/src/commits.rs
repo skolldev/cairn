@@ -36,7 +36,7 @@ pub(crate) fn summaries(
                 parents: commit.parents().collect(),
                 author: commit.signature(commit.author),
                 committer: commit.signature(commit.committer),
-                subject: subject(&commit.text(commit.message)),
+                subject: cairn_core::cut_subject(&subject(&commit.text(commit.message))),
             }))
         })
         .collect()

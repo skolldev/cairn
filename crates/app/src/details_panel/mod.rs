@@ -11,8 +11,8 @@ use cairn_repo::{
     CommitDetails, CommitFile, CommitSnapshot, DiffSource, Oid, RefEntry, RefName, Signature,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, relative,
+    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::label::Label;
@@ -21,6 +21,7 @@ use gpui_component::scroll::ScrollableElement;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme as _, IconName, Sizable, h_flex, v_flex};
 
+use crate::diff_view::states::bytes;
 use crate::file_list::{self, FileItem, FileList, FileListEvent, files};
 use crate::operations::Operations;
 use crate::selection::{Selected, Selection};
@@ -43,6 +44,8 @@ pub struct DetailsPanel {
     files: Entity<FileList>,
     /// The commit shown. While another is being read, it is still the last one.
     commit: Option<Arc<CommitSnapshot>>,
+    /// Its message's body, or the start of it.
+    body: Option<message::Shown>,
     /// Why the selected commit couldn't be read.
     error: Option<String>,
     /// The selected commit has taken longer than [`KEEP_LAST`] to read.
@@ -81,6 +84,7 @@ impl DetailsPanel {
             selection,
             files,
             commit: None,
+            body: None,
             error: None,
             slow: false,
             wanted: None,
@@ -96,6 +100,7 @@ impl DetailsPanel {
                 self.files
                     .update(cx, |files, cx| files.replace_items(items, cx));
                 self.error = None;
+                self.body = Some(message::shown(&details.message, false));
                 self.commit = Some(commit);
             }
             // An amend reads HEAD's commit through the same Slot, for the commit panel.
@@ -402,9 +407,51 @@ impl DetailsPanel {
             .child(file_list::tree_button("commit-tree", cx))
     }
 
-    fn commit(&self, details: &CommitDetails, cx: &App) -> AnyElement {
-        let palette = cx.palette();
-        let body = message::reflow(message::body(&details.message));
+    /// What was left out of the message, and the way to it.
+    fn rest_of_body(&self, body: &message::Shown, cx: &mut Context<Self>) -> impl IntoElement {
+        let left_out = match body.expands {
+            true => format!("{} more", bytes(body.more as u64)),
+            false => format!("The last {} aren't shown", bytes(body.more as u64)),
+        };
+        h_flex()
+            .gap_2()
+            .text_xs()
+            .text_color(cx.palette().muted)
+            .child(left_out)
+            .when(body.expands, |line| {
+                line.child(
+                    Button::new("show-all")
+                        .debug_selector(|| "details:show-all".to_owned())
+                        .xsmall()
+                        .label("Show all")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let details = this.details();
+                            this.body = details.map(|d| message::shown(&d.message, true));
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                Button::new("copy-message")
+                    .debug_selector(|| "details:copy-message".to_owned())
+                    .ghost()
+                    .xsmall()
+                    .label("Copy message")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(details) = this.details() {
+                            let whole = ClipboardItem::new_string(details.message.clone());
+                            cx.write_to_clipboard(whole);
+                        }
+                    })),
+            )
+    }
+
+    fn commit(&self, details: &CommitDetails, cx: &mut Context<Self>) -> AnyElement {
+        let palette = cx.palette().clone();
+        let body = self.body.as_ref().filter(|body| !body.text.is_empty());
+        let rest = body
+            .filter(|body| body.more > 0)
+            .map(|body| self.rest_of_body(body, cx).into_any_element());
         // Each part takes what it needs. Where both can't have that, a long message gives way to
         // a few files, and a long list of files to the message.
         let rows = file_list::ROW_HEIGHT * details.files.len().min(FILES_SHOWN) as f32;
@@ -435,14 +482,13 @@ impl DetailsPanel {
                             .children(self.refs(details, cx))
                             .child(self.people(details, cx))
                             .child(self.parents(details, cx))
-                            .when(!body.is_empty(), |commit| {
-                                commit.child(
-                                    div()
-                                        .id("body")
-                                        .debug_selector(|| "details:body".to_owned())
-                                        .child(Label::new(body).selectable(true)),
-                                )
-                            }),
+                            .children(body.map(|body| {
+                                div()
+                                    .id("body")
+                                    .debug_selector(|| "details:body".to_owned())
+                                    .child(Label::new(body.text.clone()).selectable(true))
+                            }))
+                            .children(rest),
                     )
                     .overflow_y_scrollbar()
                     // Named after the commit, so that the next one starts at its top.

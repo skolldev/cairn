@@ -20,7 +20,8 @@ pub struct CommitSummary {
     pub parents: Vec<Oid>,
     pub author: Signature,
     pub committer: Signature,
-    /// The message's subject as `git log --format=%s` prints it: its first paragraph on one line.
+    /// The message's subject as `git log --format=%s` prints it: its first paragraph on one line. Cut
+    /// off where nobody would read on.
     pub subject: String,
 }
 
@@ -47,4 +48,16 @@ pub struct CommitFile {
 pub struct LineStats {
     pub added: u32,
     pub removed: u32,
+}
+
+/// The longest subject anything shows, in characters.
+const LONGEST_SUBJECT: usize = 1000;
+
+/// `subject`, or its start if a tool wrote a whole file into it. It is one line that every row
+/// lays out, however little of it is in view.
+pub fn cut_subject(subject: &str) -> String {
+    match subject.char_indices().nth(LONGEST_SUBJECT) {
+        Some((end, _)) => format!("{}…", &subject[..end]),
+        None => subject.to_owned(),
+    }
 }
