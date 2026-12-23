@@ -728,8 +728,10 @@ dependencies = [
 name = "cairn-auth"
 version = "0.0.0"
 dependencies = [
- "cairn-core",
+ "cairn-write",
  "keyring",
+ "keyring-core",
+ "tempfile",
 ]
 
 [[package]]
