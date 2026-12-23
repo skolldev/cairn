@@ -17,7 +17,7 @@ use crate::details_panel::DetailsPanel;
 use crate::diff_view::DiffView;
 use crate::graph_view::GraphView;
 use crate::jobs::JobsView;
-use crate::quit::QuitView;
+use crate::quit::{QuitView, TabId};
 use crate::recent::RecentView;
 use crate::refs_view::RefsView;
 use crate::repo_model::RepoModel;
@@ -28,6 +28,8 @@ const FRAMELESS_DRAIN: Duration = Duration::from_millis(100);
 
 /// The entities that show Snapshots.
 pub struct Views {
+    /// Whose service this is, for the two views that serve every tab: `quit` and `recent`.
+    pub tab: TabId,
     pub refs: Entity<RefsView>,
     pub status: Entity<CommitPanel>,
     pub quit: Entity<QuitView>,
@@ -133,9 +135,10 @@ impl Bridge {
             match snapshot {
                 Snapshot::Refs(refs) => {
                     if newer(&mut self.refs_shown, refs.generation, "refs", &refs.span) {
+                        let tab = self.views.tab;
                         self.views
                             .recent
-                            .update(cx, |view, cx| view.refs_shown(&refs, cx));
+                            .update(cx, |view, cx| view.refs_shown(tab, &refs, cx));
                         self.views
                             .repo
                             .update(cx, |repo, cx| repo.set_refs(refs.clone(), cx));
@@ -152,6 +155,9 @@ impl Bridge {
                         "staged",
                         &staged.span,
                     ) {
+                        self.views
+                            .repo
+                            .update(cx, |repo, cx| repo.set_staged(staged.clone(), cx));
                         self.views.status.update(cx, |view, cx| {
                             view.set_staged(staged);
                             cx.notify();
@@ -165,23 +171,30 @@ impl Bridge {
                         "unstaged",
                         &unstaged.span,
                     ) {
+                        self.views
+                            .repo
+                            .update(cx, |repo, cx| repo.set_unstaged(unstaged.clone(), cx));
                         self.views.status.update(cx, |view, cx| {
                             view.set_unstaged(unstaged);
                             cx.notify();
                         });
                     }
                 }
-                // The banner shows the newest Job; a waiting Quit reads them on its own.
+                // The status bar shows the newest Job; a waiting Quit reads them on its own.
                 Snapshot::Job(job) => {
+                    let tab = self.views.tab;
                     self.views
                         .quit
-                        .update(cx, |view, cx| view.record_job(job.clone(), cx));
+                        .update(cx, |view, cx| view.record_job(tab, job.clone(), cx));
                     self.views
                         .jobs
                         .update(cx, |view, cx| view.record_job(job, cx));
                 }
                 Snapshot::Counts(counts) => {
                     if not_older(&mut self.counts_shown, counts.generation) {
+                        self.views
+                            .repo
+                            .update(cx, |repo, cx| repo.set_counts(counts.clone(), cx));
                         self.views.refs.update(cx, |view, cx| {
                             view.set_counts(counts);
                             cx.notify();
@@ -245,7 +258,12 @@ impl Bridge {
                             .update(cx, |view, cx| view.set_search(search, cx));
                     }
                 }
-                Snapshot::Quit => self.views.quit.update(cx, |view, cx| view.exit(cx)),
+                Snapshot::Quit => {
+                    let tab = self.views.tab;
+                    self.views
+                        .quit
+                        .update(cx, |view, cx| view.service_quit(tab, cx));
+                }
                 Snapshot::Untracked(untracked) => {
                     if newer(
                         &mut self.untracked_shown,

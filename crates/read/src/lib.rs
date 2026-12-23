@@ -13,12 +13,14 @@
 //! Untracked files come from the directory walk alone. Staged and Unstaged are read by the
 //! CLI (#13), so an index-vs-worktree pass here would only repeat their work.
 
+mod discover;
 mod excludes;
 mod index;
 mod refs;
 mod untracked;
 mod walk;
 
+pub use discover::repository_around;
 pub use excludes::Excludes;
 pub use index::{Index, IndexChanges};
 

@@ -1,29 +1,43 @@
-//! The Jobs `app` has seen, by [`JobId`], from their Snapshots, and the banner showing the
-//! newest: queued or running with its latest output line, done for a moment, or failed with
-//! git's own words until the user dismisses them or starts another Job. A switch git refused
-//! because local changes would be overwritten also offers Stash and switch.
+//! The Jobs `app` has seen, by [`JobId`], from their Snapshots. The status bar shows the newest:
+//! queued or running with its latest output line, or done for a moment. One that failed also
+//! gets a panel with git's own words, which stays until the user dismisses it. A switch git
+//! refused because local changes would be overwritten offers Stash and switch there. The
+//! [`log`] lists them all.
 //!
 //! A queued or running fetch has a Stop button. A Local write Job has none (ADR 0002):
 //! Quit and Force quit handle a running one, and [`QuitView`](crate::quit::QuitView) reads
 //! the same Snapshots on its own.
 
+pub mod failure;
+pub mod log;
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use cairn_repo::{Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite};
 use gpui::{
-    Context, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled, Task, Window,
-    div, prelude::*, rgb,
+    Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled, Task,
+    Window, div, prelude::*, px,
 };
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::spinner::Spinner;
+use gpui_component::{Icon, Selectable, Sizable};
 
-/// How long a Job that ended well stays on screen.
+use crate::actions::ToggleGitLog;
+use crate::icons::IconName;
+use crate::repo_model::RepoModel;
+use crate::theme::ActivePalette;
+
+/// How long a Job that ended well stays in the status bar.
 const DONE_SHOWN: Duration = Duration::from_secs(3);
 
-/// What the banner shows of one Job.
+/// How many Jobs the log keeps, with their output.
+const KEPT: usize = 500;
+
+/// What the status bar shows of one Job.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Banner {
     Queued {
@@ -49,34 +63,102 @@ pub enum Banner {
     },
 }
 
-/// The user clicked Stash and switch: send this Intent.
-pub struct StashAndSwitch(pub Intent);
-
-impl EventEmitter<StashAndSwitch> for JobsView {}
+/// The user took up what a failed Job offered: send this Intent.
+pub struct SendIntent(pub Intent);
 
 /// The user asked to stop this Network Job.
 pub struct StopJob(pub JobId);
 
-#[derive(Default)]
+/// A Job has ended. Emitted once for each.
+pub struct JobEnded(pub Arc<JobSnapshot>);
+
+impl EventEmitter<SendIntent> for JobsView {}
+impl EventEmitter<StopJob> for JobsView {}
+impl EventEmitter<JobEnded> for JobsView {}
+
+/// A Job and when the window heard of it, for the log.
+pub struct Seen {
+    pub job: Arc<JobSnapshot>,
+    pub asked: SystemTime,
+    started: Option<Instant>,
+    /// How long git ran, once it has ended. `None` for a Job stopped before it started.
+    pub took: Option<Duration>,
+    /// Cairn started it, not the user, so its failure doesn't interrupt.
+    pub automatic: bool,
+}
+
+/// Who a Fetch Intent was sent for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    ByUser,
+    ByTimer,
+}
+
 pub struct JobsView {
-    jobs: BTreeMap<JobId, Arc<JobSnapshot>>,
+    repo: Entity<RepoModel>,
+    jobs: BTreeMap<JobId, Seen>,
     /// Jobs up to this one are off screen: dismissed, or done and shown for long enough.
     hidden_through: Option<JobId>,
     /// Hides the newest Job once it has been shown done for [`DONE_SHOWN`].
     hide_done: Option<Task<()>>,
     /// A Fetch Intent has been sent, and no Snapshot of its Job has arrived yet.
-    fetch_asked: bool,
+    fetch_asked: Option<Asked>,
+    /// The failed Job whose panel is up.
+    failure: Option<JobId>,
+    log_open: bool,
 }
 
 impl JobsView {
+    pub fn new(repo: Entity<RepoModel>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&repo, |_, _, cx| cx.notify()).detach();
+        Self {
+            repo,
+            jobs: BTreeMap::new(),
+            hidden_through: None,
+            hide_done: None,
+            fetch_asked: None,
+            failure: None,
+            log_open: false,
+        }
+    }
+
     pub fn record_job(&mut self, job: Arc<JobSnapshot>, cx: &mut Context<Self>) {
         let id = job.id;
-        if job.kind == JobKind::Fetch {
-            self.fetch_asked = false;
+        let mut automatic = false;
+        if job.kind == JobKind::Fetch && !self.jobs.contains_key(&id) {
+            automatic = self.fetch_asked.take() == Some(Asked::ByTimer);
+        }
+        let seen = self.jobs.entry(id).or_insert_with(|| Seen {
+            job: job.clone(),
+            asked: SystemTime::now(),
+            started: None,
+            took: None,
+            automatic,
+        });
+        let had_ended = ended(&seen.job.state);
+        seen.job = job.clone();
+        if job.state != JobState::Queued && seen.started.is_none() && !ended(&job.state) {
+            seen.started = Some(Instant::now());
+        }
+        let ends = ended(&job.state) && (!had_ended || seen.took.is_none());
+        if ends {
+            // A Job so short that the window never saw it run took next to nothing.
+            let ran = job.state != JobState::Stopped || seen.started.is_some();
+            let took = seen.started.map_or(Duration::ZERO, |at| at.elapsed());
+            seen.took = ran.then_some(took);
+        }
+        match &job.state {
+            JobState::Done(Err(_)) if !seen.automatic => self.failure = Some(id),
+            JobState::Done(Ok(())) => {
+                let settled = self.failure().is_some_and(|failed| settles(&job, failed));
+                if settled {
+                    self.failure = None;
+                }
+            }
+            _ => {}
         }
         let ended_well = matches!(job.state, JobState::Done(Ok(())) | JobState::Stopped);
-        self.jobs.insert(id, job);
-        if self.newest().is_some_and(|newest| newest.id == id) {
+        if self.newest().is_some_and(|newest| newest.job.id == id) {
             self.hide_done = ended_well.then(|| {
                 let timer = cx.background_executor().timer(DONE_SHOWN);
                 cx.spawn(async move |this, cx| {
@@ -85,35 +167,61 @@ impl JobsView {
                 })
             });
         }
+        while self.jobs.len() > KEPT {
+            let Some((oldest, _)) = self.jobs.iter().find(|(_, seen)| ended(&seen.job.state))
+            else {
+                break;
+            };
+            let oldest = *oldest;
+            self.jobs.remove(&oldest);
+        }
+        if ends {
+            cx.emit(JobEnded(job));
+        }
         cx.notify();
     }
 
     /// Every Job seen, oldest first, as its newest Snapshot.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn seen(&self) -> impl Iterator<Item = &Arc<JobSnapshot>> {
-        self.jobs.values()
+        self.jobs.values().map(|seen| &seen.job)
+    }
+
+    /// The same, newest first, with when each ran.
+    fn history(&self) -> impl Iterator<Item = &Seen> {
+        self.jobs.values().rev()
     }
 
     /// Records that a Fetch Intent has been sent, until its Job's first Snapshot arrives.
     pub fn record_fetch_sent(&mut self) {
-        self.fetch_asked = true;
+        self.fetch_asked = Some(Asked::ByUser);
+    }
+
+    /// The same for one the auto-fetch timer sent: if it fails, only the status bar and the log
+    /// say so.
+    pub fn record_automatic_fetch_sent(&mut self) {
+        self.fetch_asked = Some(Asked::ByTimer);
     }
 
     /// Whether a fetch has been asked for and hasn't ended, so another would only queue.
     pub fn fetching(&self) -> bool {
-        self.fetch_asked || self.jobs.values().any(|job| unended_fetch(job))
+        self.fetch_asked.is_some() || self.running(|kind| *kind == JobKind::Fetch)
     }
 
-    fn newest(&self) -> Option<&Arc<JobSnapshot>> {
+    /// Whether a Job like this is queued or running.
+    pub fn running(&self, like: impl Fn(&JobKind) -> bool) -> bool {
+        self.seen().any(|job| !ended(&job.state) && like(&job.kind))
+    }
+
+    fn newest(&self) -> Option<&Seen> {
         self.jobs.values().next_back()
     }
 
-    /// The newest Job, if the user can stop it: a fetch that hasn't ended. A push isn't
+    /// The newest Job, if the user can stop it: a Network Job that hasn't ended. A push isn't
     /// offered, because stopping one can leave the user's work unpublished.
     fn stoppable(&self) -> Option<JobId> {
-        self.newest()
-            .filter(|job| unended_fetch(job))
-            .map(|job| job.id)
+        let job = &self.newest()?.job;
+        let stops = !job.kind.is_local_write() && !matches!(job.kind, JobKind::Push(_));
+        (stops && !ended(&job.state)).then_some(job.id)
     }
 
     fn hide_through(&mut self, id: JobId, cx: &mut Context<Self>) {
@@ -121,9 +229,41 @@ impl JobsView {
         cx.notify();
     }
 
-    /// What the banner shows, if anything: the newest Job, unless it is hidden.
+    /// The failed Job whose panel is up.
+    pub fn failure(&self) -> Option<&Arc<JobSnapshot>> {
+        Some(&self.jobs.get(&self.failure?)?.job)
+    }
+
+    /// Takes the failure's panel off the screen. The log keeps it. Returns whether one was up.
+    pub fn dismiss_failure(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.failure.take() else {
+            return false;
+        };
+        if self.newest().is_some_and(|newest| newest.job.id == id) {
+            self.hidden_through = Some(id);
+        }
+        cx.notify();
+        true
+    }
+
+    /// Dismisses the failure and does what it offered.
+    fn take_offer(&mut self, intent: Intent, cx: &mut Context<Self>) {
+        self.dismiss_failure(cx);
+        cx.emit(SendIntent(intent));
+    }
+
+    pub fn log_open(&self) -> bool {
+        self.log_open
+    }
+
+    pub fn toggle_log(&mut self, cx: &mut Context<Self>) {
+        self.log_open = !self.log_open;
+        cx.notify();
+    }
+
+    /// What the status bar shows, if anything: the newest Job, unless it is hidden.
     pub fn banner(&self) -> Option<Banner> {
-        let job = self.newest()?;
+        let job = &self.newest()?.job;
         if self.hidden_through.is_some_and(|hidden| job.id <= hidden) {
             return None;
         }
@@ -145,9 +285,27 @@ impl JobsView {
     }
 }
 
-/// Whether `job` is a fetch that is queued or running.
-fn unended_fetch(job: &JobSnapshot) -> bool {
-    job.kind == JobKind::Fetch && matches!(job.state, JobState::Queued | JobState::Running)
+fn ended(state: &JobState) -> bool {
+    matches!(state, JobState::Done(_) | JobState::Stopped)
+}
+
+/// Whether `done`, which ended well, makes an earlier failure old news: the user tried the same
+/// thing again and it worked, or got out of the conflicts it stopped in.
+fn settles(done: &JobSnapshot, failed: &JobSnapshot) -> bool {
+    use std::mem::discriminant;
+    match (&done.kind, &failed.kind) {
+        (JobKind::Write(LocalWrite::Continue { .. } | LocalWrite::Abort), JobKind::Write(_)) => {
+            true
+        }
+        (JobKind::Write(done), JobKind::Write(failed)) => {
+            discriminant(done) == discriminant(failed)
+        }
+        (
+            JobKind::Switch { .. } | JobKind::SwitchToRemote { .. },
+            JobKind::Switch { .. } | JobKind::SwitchToRemote { .. },
+        ) => true,
+        (done, failed) => discriminant(done) == discriminant(failed),
+    }
 }
 
 /// The git command a Job runs, as the user would type it.
@@ -208,116 +366,122 @@ fn write_title(write: &LocalWrite) -> String {
     format!("git {command}")
 }
 
-impl EventEmitter<StopJob> for JobsView {}
-
-const DIM: u32 = 0x7d8590;
-const FAILED: u32 = 0xff7a90;
-
 impl Render for JobsView {
+    /// The status bar.
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = cx.palette().clone();
+        let bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .h(px(24.))
+            .pl_2()
+            .pr_1()
+            .bg(palette.panel)
+            .border_t_1()
+            .border_color(palette.border)
+            .text_size(px(12.))
+            .text_color(palette.muted)
+            .overflow_hidden();
+        let log = Button::new("git-log")
+            .debug_selector(|| "statusbar:git-log".to_owned())
+            .ghost()
+            .xsmall()
+            .icon(IconName::SquareTerminal)
+            .label("Git log")
+            .selected(self.log_open)
+            .tooltip_with_action("What Cairn ran, and what git said", &ToggleGitLog, None)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_log(cx)));
+        bar.child(self.newest_line(cx)).child(log)
+    }
+}
+
+impl JobsView {
+    fn newest_line(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let palette = cx.palette().clone();
         let Some(banner) = self.banner() else {
-            return div();
+            let workdir = self.repo.read(cx).workdir().map(|dir| dir.display());
+            return div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .children(workdir.map(|dir| dir.to_string()))
+                .into_any_element();
         };
         let row = div()
             .debug_selector(|| "job".to_owned())
             .flex()
-            .items_start()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(rgb(0x2a2f37));
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_2();
+        let named = |title: String| {
+            div()
+                .flex_none()
+                .max_w(gpui::relative(0.6))
+                .truncate()
+                .text_color(palette.text)
+                .child(title)
+        };
         let line = |selector: &'static str, text: SharedString| {
             div()
                 .debug_selector(move || selector.to_owned())
+                .flex_none()
                 .child(text)
         };
+        let icon = |name: IconName, color| Icon::new(name).size(px(13.)).text_color(color);
+        let spinner = Spinner::new().with_size(px(13.)).color(palette.accent);
         let stop = self.stoppable().map(|id| {
-            div()
-                .id("job-stop")
+            Button::new("job-stop")
                 .debug_selector(|| "job:stop".to_owned())
-                .px_2()
-                .py_1()
-                .rounded_sm()
-                .bg(rgb(0x2a2f37))
-                .cursor_pointer()
+                .xsmall()
+                .label("Stop")
+                .tooltip("Stop git")
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(StopJob(id))))
-                .child("Stop")
         });
         match banner {
             Banner::Queued { title } => row
-                .child(div().child(title))
-                .child(
-                    line("job:queued", "Waiting for git…".into())
-                        .flex_1()
-                        .text_color(rgb(DIM)),
-                )
-                .children(stop),
+                .child(icon(IconName::Clock, palette.muted))
+                .child(named(title))
+                .child(line("job:queued", "Waiting for the Job before it".into()))
+                .children(stop)
+                .into_any_element(),
             Banner::Running { title, output } => row
-                .child(div().child(title))
-                .child(line("job:running", "Running…".into()).text_color(rgb(DIM)))
+                .child(spinner)
+                .child(named(title))
+                .child(line("job:running", "Running".into()))
                 .children(output.map(|output| {
                     line("job:output", output.into())
-                        .flex_1()
+                        .flex_initial()
                         .min_w_0()
-                        .text_color(rgb(DIM))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
+                        .truncate()
                 }))
-                .children(stop),
+                .children(stop)
+                .into_any_element(),
             Banner::Done { title } => row
-                .child(div().child(title))
-                .child(line("job:done", "Done".into()).text_color(rgb(DIM))),
+                .child(icon(IconName::Check, palette.success))
+                .child(named(title))
+                .child(line("job:done", "Done".into()))
+                .into_any_element(),
             Banner::Stopped { title } => row
-                .child(div().child(title))
-                .child(line("job:stopped", "Stopped".into()).text_color(rgb(DIM))),
-            Banner::Failed { title, error, .. } => {
-                let newest = self.newest();
-                let id = newest.map(|job| job.id);
-                let offer = newest.and_then(|job| job.stash_and_switch());
-                let button = |id: &'static str| {
-                    div()
-                        .id(id)
-                        .debug_selector(move || format!("job:{id}"))
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(rgb(0x2a2f37))
-                        .cursor_pointer()
-                };
-                row.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().child(title))
-                        .child(
-                            line("job:failed", error.into())
-                                .font_family("monospace")
-                                .text_color(rgb(FAILED)),
-                        ),
-                )
-                .children(offer.map(|intent| {
-                    button("stash-and-switch")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(id) = id {
-                                this.hide_through(id, cx);
-                            }
-                            cx.emit(StashAndSwitch(intent.clone()));
-                        }))
-                        .child("Stash and switch")
-                }))
-                .child(
-                    button("dismiss")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(id) = id {
-                                this.hide_through(id, cx);
-                            }
-                        }))
-                        .child("Dismiss"),
-                )
+                .child(icon(IconName::CircleStop, palette.muted))
+                .child(named(title))
+                .child(line("job:stopped", "Stopped".into()))
+                .into_any_element(),
+            Banner::Failed { title, .. } => {
+                let id = self.newest().map(|seen| seen.job.id);
+                row.id("job-failed-line")
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.failure = id;
+                        cx.notify();
+                    }))
+                    .child(icon(IconName::CircleAlert, palette.danger))
+                    .child(named(title))
+                    .child(line("job:failed-line", "Failed".into()).text_color(palette.danger))
+                    .into_any_element()
             }
         }
     }

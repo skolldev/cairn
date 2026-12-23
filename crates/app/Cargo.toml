@@ -29,6 +29,7 @@ gpui_platform.workspace = true
 gpui-component.workspace = true
 gpui-kit-assets.workspace = true
 async-channel.workspace = true
+jiff.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

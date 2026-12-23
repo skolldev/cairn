@@ -42,6 +42,8 @@ criterion = { version = "0.8.2", default-features = false, features = ["cargo_be
 # cairn-app's macOS terminate guard: the version gpui_platform_macos uses.
 objc2 = "=0.6.5"
 keyring = "4.2.0"
+# Local time for commit dates: the version gpui already builds.
+jiff = "0.2.39"
 libc = "0.2.191"
 windows-sys = "0.61.2"
 notify = "8.2.1"

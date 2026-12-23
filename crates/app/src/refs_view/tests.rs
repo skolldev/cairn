@@ -457,7 +457,7 @@ fn a_repository_that_never_opened_says_couldnt_open(cx: &mut TestAppContext) {
     let mut app = open(cx, Some(dir.path()));
     app.until("the sidebar shows git's error", |app| {
         app.draw();
-        app.shown("sidebar:error:Couldn't open")
+        app.shown("open-failed")
     });
 }
 
@@ -476,6 +476,6 @@ fn opening_again_a_repository_that_read_before_says_couldnt_open_when_it_fails(
     app.open_repo(&repo);
     app.until("the sidebar shows git's error", |app| {
         app.draw();
-        app.shown("sidebar:error:Couldn't open")
+        app.shown("open-failed")
     });
 }

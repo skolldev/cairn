@@ -1,0 +1,197 @@
+//! The strip over the panels while git is stopped in the middle of something: what it is, how
+//! far it got, and the ways on.
+
+use cairn_repo::{InProgress, JobKind, LocalWrite};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_component::dialog::DialogButtonProps;
+use gpui_component::{Disableable, Icon, Sizable, WindowExt};
+
+use crate::actions::{AbortOperation, ContinueOperation, SkipStep};
+use crate::icons::IconName;
+use crate::theme::ActivePalette;
+use crate::workspace::Workspace;
+
+/// What is in progress, in words.
+fn describe(operation: &InProgress, branch: Option<&str>) -> String {
+    let into = branch.map(|branch| format!(" into {branch}"));
+    let into = into.unwrap_or_default();
+    match operation {
+        InProgress::Merge => format!("Merging{into}"),
+        InProgress::CherryPick { commit } => {
+            format!("Cherry-picking {}{into}", commit.short(8))
+        }
+        InProgress::Revert { commit } => format!("Reverting {}", commit.short(8)),
+        InProgress::Rebase { branch, onto, .. } => {
+            let what = branch.as_deref().unwrap_or("a detached HEAD");
+            match onto {
+                Some(onto) => format!("Rebasing {what} onto {}", onto.short(8)),
+                None => format!("Rebasing {what}"),
+            }
+        }
+        InProgress::ApplyMailbox => "Applying mailed patches".to_owned(),
+        InProgress::Bisect => "Bisecting".to_owned(),
+    }
+}
+
+/// How far it got, and what is in the way.
+fn progress(operation: &InProgress, conflicts: usize) -> Vec<String> {
+    let step = match operation {
+        InProgress::Rebase { step, total, .. } if *total > 0 => {
+            Some(format!("step {step} of {total}"))
+        }
+        _ => None,
+    };
+    let left = match conflicts {
+        0 => None,
+        1 => Some("1 file has conflicts".to_owned()),
+        n => Some(format!("{n} files have conflicts")),
+    };
+    step.into_iter().chain(left).collect()
+}
+
+fn moving_on(workspace: &Workspace, cx: &gpui::App) -> bool {
+    workspace.jobs.read(cx).running(|kind| {
+        matches!(
+            kind,
+            JobKind::Write(LocalWrite::Continue { .. } | LocalWrite::Skip | LocalWrite::Abort)
+        )
+    })
+}
+
+pub fn in_progress(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    let repo = workspace.repo.read(cx);
+    let operation = repo.in_progress()?;
+    let conflicts = repo.conflicts();
+    let bisecting = *operation == InProgress::Bisect;
+    let can_skip = operation.can_skip();
+    let said = describe(operation, repo.branch());
+    let progress = progress(operation, conflicts);
+    let busy = moving_on(workspace, cx);
+    let palette = cx.palette().clone();
+    let go_on = Button::new("continue")
+        .debug_selector(|| "in-progress:continue".to_owned())
+        .small()
+        .primary()
+        .label("Continue")
+        .disabled(conflicts > 0 || busy);
+    let go_on = if conflicts > 0 {
+        go_on.tooltip("Resolve every conflict and stage the files first")
+    } else {
+        go_on.tooltip_with_action(
+            "Go on with the changes as they are",
+            &ContinueOperation,
+            None,
+        )
+    };
+    Some(
+        div()
+            .debug_selector(|| "in-progress".to_owned())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .h(px(34.))
+            .pl_3()
+            .pr_2()
+            .bg(palette.warning.opacity(0.1))
+            .border_b_1()
+            .border_color(palette.border)
+            .child(
+                Icon::new(IconName::GitMerge)
+                    .size(px(15.))
+                    .text_color(palette.warning),
+            )
+            .child(div().min_w_0().truncate().child(said))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette.muted)
+                    .child(progress.join(" · ")),
+            )
+            .children(
+                (!bisecting)
+                    .then(|| go_on.on_click(cx.listener(|this, _, _, cx| self::go_on(this, cx)))),
+            )
+            .children(can_skip.then(|| {
+                Button::new("skip")
+                    .debug_selector(|| "in-progress:skip".to_owned())
+                    .small()
+                    .label("Skip")
+                    .disabled(busy)
+                    .tooltip_with_action("Leave this commit out", &SkipStep, None)
+                    .on_click(cx.listener(|this, _, _, cx| self::skip(this, cx)))
+            }))
+            .child(
+                Button::new("abort")
+                    .debug_selector(|| "in-progress:abort".to_owned())
+                    .small()
+                    .label(if bisecting { "End bisect" } else { "Abort" })
+                    .disabled(busy)
+                    .tooltip_with_action("Give up and go back to before it", &AbortOperation, None)
+                    .on_click(cx.listener(|this, _, window, cx| self::abort(this, window, cx))),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Goes on, unless a conflict is in the way, with the message git prepared.
+pub fn go_on(workspace: &Workspace, cx: &gpui::App) {
+    let repo = workspace.repo.read(cx);
+    let can = repo
+        .in_progress()
+        .is_some_and(|operation| *operation != InProgress::Bisect);
+    if can && repo.conflicts() == 0 && !moving_on(workspace, cx) {
+        workspace
+            .operations
+            .write(LocalWrite::Continue { message: None });
+    }
+}
+
+pub fn skip(workspace: &Workspace, cx: &gpui::App) {
+    let operation = workspace.repo.read(cx).in_progress();
+    if operation.is_some_and(InProgress::can_skip) && !moving_on(workspace, cx) {
+        workspace.operations.write(LocalWrite::Skip);
+    }
+}
+
+/// Gives up, asking first when that throws away something the user did: a change in the working
+/// tree, such as a resolved conflict, or the steps of a rebase already made.
+pub fn abort(workspace: &Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let repo = workspace.repo.read(cx);
+    let Some(operation) = repo.in_progress() else {
+        return;
+    };
+    if moving_on(workspace, cx) {
+        return;
+    }
+    let past_steps = matches!(operation, InProgress::Rebase { step, .. } if *step > 1);
+    let bisecting = *operation == InProgress::Bisect;
+    let operations = workspace.operations.clone();
+    if bisecting || (!repo.has_changes() && !past_steps) {
+        operations.write(LocalWrite::Abort);
+        return;
+    }
+    let title = format!("Abort the {}?", operation.command());
+    let detail = if past_steps {
+        "The steps already made are undone, and conflicts you resolved in them are lost."
+    } else {
+        "Conflicts you resolved and other changes made since it began are lost."
+    };
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let operations = operations.clone();
+        alert.title(title.clone()).description(detail).button_props(
+            DialogButtonProps::default()
+                .ok_text("Abort")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Keep going")
+                .show_cancel(true)
+                .on_ok(move |_, _, _| {
+                    operations.write(LocalWrite::Abort);
+                    true
+                }),
+        )
+    });
+}

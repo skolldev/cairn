@@ -9,7 +9,8 @@ use cairn_repo::{Intent, PushRequest};
 use gpui::{Modifiers, TestAppContext, px, size};
 
 use crate::testing::{
-    App, Release, block_until, git, hermetic, open, post_checkout_hook, slash, slow_remote,
+    App, Release, block_until, git, hermetic, open, post_checkout_hook, repo_with_commit, slash,
+    slow_remote,
 };
 
 /// How long a test waits when nothing marks what must not happen. A close that exits
@@ -323,5 +324,160 @@ fn closing_after_a_push_ended_doesnt_ask(cx: &mut TestAppContext) {
     // Seen red: a view that keeps ended Jobs never gets here.
     app.close();
     assert_eq!(app.prompt(), None);
+    app.until("the app exits", |app| app.exited.get());
+}
+
+/// Opens a second, idle repository in a tab of its own, which is then the one on screen.
+fn open_another_tab(app: &mut App, f: &Fixture) -> PathBuf {
+    let idle = repo_with_commit(f.repo.parent().unwrap(), "idle");
+    let first = app.workspace.clone();
+    app.open_in_window(&idle);
+    assert_ne!(app.workspace, first, "opened in the same tab");
+    app.until("the second repository is shown", |app| {
+        app.draw();
+        app.shown("sidebar:current:refs/heads/main")
+    });
+    idle
+}
+
+#[gpui::test]
+fn closing_the_window_waits_for_a_local_write_in_a_tab_off_screen(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open(cx, Some(&f.repo));
+    app.start_a_blocked_switch(&f);
+    let idle = open_another_tab(&mut app, &f);
+
+    app.close();
+    app.until("the banner is up", |app| app.banner_shown());
+    // Seen red: `service_quit` exiting at the first service's Quit, which the idle tab's sends
+    // at once.
+    app.assert_stays_open(&idle, "exited while git ran in the other tab");
+
+    f.release();
+    app.until("the app exits", |app| app.exited.get());
+    // The hook was let run to its end, not killed.
+    assert_eq!(
+        git(&f.repo, &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/other"
+    );
+}
+
+#[gpui::test]
+fn a_force_quit_gives_up_on_every_tab(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open(cx, Some(&f.repo));
+    app.start_a_blocked_switch(&f);
+    let idle = open_another_tab(&mut app, &f);
+
+    app.close();
+    app.until("the banner is up", |app| app.banner_shown());
+    app.close();
+    assert_eq!(
+        app.prompt().as_deref(),
+        Some("Force quit while git is running?")
+    );
+    // Seen red: a Force quit sent before the answer exits within this window.
+    app.assert_stays_open(&idle, "force quit without an answer");
+    app.answer("Force quit");
+    // Seen red: a Force quit sent only to the tab on screen times out here.
+    app.until("the app exits", |app| app.exited.get());
+    assert!(!f.release.0.exists(), "the hook is still blocked");
+}
+
+#[gpui::test]
+fn closing_the_window_asks_about_a_push_in_a_tab_off_screen(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open(cx, Some(&f.repo));
+    app.start_blocked(Intent::Push(PushRequest::Configured), &f);
+    let idle = open_another_tab(&mut app, &f);
+
+    app.close();
+    // Seen red: `on_close` looking only at the tab on screen.
+    assert_eq!(app.prompt().as_deref(), Some("A push is running"));
+    app.answer("Keep pushing");
+    app.assert_stays_open(&idle, "exited after Keep pushing");
+    f.release();
+    app.until("the push reaches the remote", |_| f.remote_has_the_push());
+}
+
+#[gpui::test]
+fn closing_a_tab_waits_for_its_local_write_and_leaves_the_window_open(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open(cx, Some(&f.repo));
+    app.start_a_blocked_switch(&f);
+    let writing = app.workspace.clone();
+    open_another_tab(&mut app, &f);
+
+    app.click("tab:close:copy");
+    // The tab stays in sight while git runs in it.
+    app.settle(&f.repo);
+    app.draw();
+    assert!(app.shown("tab:copy"), "closed under a blocked hook");
+    assert_eq!(app.prompt(), None);
+
+    f.release();
+    app.until("the tab is gone", |app| {
+        app.draw();
+        !app.shown("tab:copy")
+    });
+    assert!(!app.exited.get(), "closing a tab closed the window");
+    assert_eq!(
+        git(&f.repo, &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/other"
+    );
+    // Its service goes with it. Seen red: `closing` keeping the tab after its `TabQuit`.
+    let gone = writing.downgrade();
+    drop(writing);
+    app.until("its workspace is dropped", |_| gone.upgrade().is_none());
+}
+
+#[gpui::test]
+fn closing_the_window_still_waits_for_a_tab_that_is_closing(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open(cx, Some(&f.repo));
+    app.start_a_blocked_switch(&f);
+    let idle = open_another_tab(&mut app, &f);
+    app.click("tab:close:copy");
+
+    app.close();
+    app.until("the banner is up", |app| app.banner_shown());
+    // Seen red: `close_tab` taking the service out of `services` as it sends the Quit.
+    app.assert_stays_open(&idle, "exited while the closed tab's git ran");
+    f.release();
+    app.until("the app exits", |app| app.exited.get());
+}
+
+#[gpui::test]
+fn closing_a_tab_that_pushes_asks_first(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open(cx, Some(&f.repo));
+    app.start_blocked(Intent::Push(PushRequest::Configured), &f);
+    open_another_tab(&mut app, &f);
+
+    app.click("tab:close:copy");
+    // Seen red: `close_tab` sending the Quit whatever runs.
+    assert_eq!(
+        app.prompt().as_deref(),
+        Some("A push is running in this tab")
+    );
+    app.answer("Keep pushing");
+    f.release();
+    app.until("the push reaches the remote", |_| f.remote_has_the_push());
+    app.draw();
+    assert!(app.shown("tab:copy"));
+}
+
+#[gpui::test]
+fn no_tab_opens_once_a_quit_has_begun(cx: &mut TestAppContext) {
+    let f = fixture();
+    let idle = repo_with_commit(f.repo.parent().unwrap(), "idle");
+    let mut app = open(cx, Some(&f.repo));
+    app.quit_under_a_blocked_hook(&f);
+
+    let before = app.workspace.clone();
+    app.open_in_window(&idle);
+    // Seen red: a tab started now has a service that no Quit reaches, and the exit never comes.
+    assert_eq!(app.workspace, before);
+    f.release();
     app.until("the app exits", |app| app.exited.get());
 }

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cairn_repo::{JobKind, JobState, RefName};
+use cairn_repo::{Intent, JobKind, JobState, RefName};
 use gpui::TestAppContext;
 
 use super::Banner;
@@ -113,25 +113,60 @@ fn a_switch_git_refuses_shows_gits_own_stderr_until_dismissed(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn starting_another_job_replaces_a_failed_ones_error(cx: &mut TestAppContext) {
+fn a_failure_stays_until_the_same_thing_succeeds(cx: &mut TestAppContext) {
     let f = fixture();
     std::fs::write(f.repo.join("file.txt"), "local\n").unwrap();
     let mut app = open_on_main(cx, &f.repo);
-    app.double_click("sidebar:refs/heads/other");
-    app.until("the switch fails", |app| {
-        matches!(app.banner(), Some(Banner::Failed { .. }))
+    app.refused_switch_to_other();
+
+    // Something else that works leaves the failure where the user can read it.
+    app.send(Intent::Fetch);
+    app.until("the fetch is done", |app| {
+        app.draw();
+        app.shown("job:done")
     });
+    // Seen red: `record_job` clearing the failure on any Job that ends well.
+    assert!(app.shown("job:failed"));
 
     // `third` has the same `file.txt` as `main`, so the local change goes with it.
     app.double_click("sidebar:refs/heads/third");
-    // Seen red: a banner that keeps showing the oldest Job.
     app.until("the new Job shows", |app| {
         matches!(
             app.banner(),
             Some(Banner::Done { title }) if title == "git switch third"
         )
     });
+    app.draw();
+    // Seen red: `settles` never true.
+    assert!(!app.shown("job:failed"));
     assert_eq!(f.head(), "refs/heads/third");
+}
+
+#[gpui::test]
+fn the_git_log_lists_every_job_and_what_git_said(cx: &mut TestAppContext) {
+    let f = fixture();
+    std::fs::write(f.repo.join("file.txt"), "local\n").unwrap();
+    let mut app = open_on_main(cx, &f.repo);
+    app.refused_switch_to_other();
+    app.click("job:dismiss");
+    app.double_click("sidebar:refs/heads/third");
+    app.until("the switch to third is done", |app| {
+        matches!(app.banner(), Some(Banner::Done { .. }))
+    });
+
+    assert!(!app.shown("git-log"));
+    app.click("statusbar:git-log");
+    assert!(app.shown("git-log"));
+    // A dismissed failure is still there.
+    let failed = app
+        .bounds("log:git switch other")
+        .expect("the failed switch");
+    let done = app.bounds("log:git switch third").expect("the later one");
+    // Seen red: `history` without its `rev`.
+    assert!(done.top() < failed.top(), "the newest comes first");
+
+    app.click("statusbar:git-log");
+    assert!(!app.shown("git-log"));
 }
 
 #[gpui::test]
