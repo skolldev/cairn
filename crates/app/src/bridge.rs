@@ -215,6 +215,9 @@ impl Bridge {
                 Snapshot::Graph(graph) => {
                     if not_older(&mut self.graph_shown, graph.generation) {
                         self.views
+                            .repo
+                            .update(cx, |repo, _| repo.set_graph(graph.clone()));
+                        self.views
                             .graph
                             .update(cx, |view, cx| view.set_graph(graph, cx));
                     }

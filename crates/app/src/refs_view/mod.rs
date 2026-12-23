@@ -23,6 +23,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState, MoveDown};
 use gpui_component::menu::PopupMenu;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable as _, h_flex};
 
 use crate::icons::IconName;
@@ -692,6 +693,7 @@ impl RefsView {
         let operations = self.operations.clone();
         Some(
             h_flex()
+                .id("graph-only")
                 .debug_selector(|| "sidebar:graph-only".to_owned())
                 .mx_2()
                 .mb_1()
@@ -701,6 +703,11 @@ impl RefsView {
                 .gap_2()
                 .rounded_sm()
                 .bg(palette.row_selected)
+                .tooltip({
+                    let names: Vec<&str> = only.iter().map(RefName::short).collect();
+                    let text = format!("The graph shows only {} and HEAD", names.join(", "));
+                    move |window, cx| Tooltip::new(text.clone()).build(window, cx)
+                })
                 .child(
                     Icon::new(IconName::ListFilter)
                         .size(px(13.))
@@ -711,7 +718,7 @@ impl RefsView {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(SharedString::from(format!("Graph shows only {what}"))),
+                        .child(SharedString::from(format!("Graph: {what}"))),
                 )
                 .child(
                     div()

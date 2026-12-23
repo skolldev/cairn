@@ -1,11 +1,14 @@
 //! What moves HEAD's branch or adds to it: merge, rebase, cherry-pick, revert and reset. And
 //! discarding changes, which like a hard reset can't be undone.
 
-use cairn_repo::{Intent, JobKind, LocalWrite, MergeMode, Oid, RefEntry, RepoPath, ResetMode};
+use cairn_repo::{
+    Head, Intent, JobKind, LocalWrite, MergeMode, Oid, RefEntry, RefName, RepoPath, ResetMode,
+};
 use gpui::{App, SharedString, Window};
 
 use super::dialogs::{Answers, Form, Verdict};
 use super::{Operations, command, count, shown};
+use crate::reach;
 
 const MERGES: [MergeMode; 4] = [
     MergeMode::Default,
@@ -310,24 +313,68 @@ impl Operations {
         self.send(Intent::Switch(branch.to_owned()));
     }
 
-    /// How many commits this branch has that nothing else has: no other branch, tag or stash,
-    /// here or on a remote. `None` when the graph can't tell.
+    /// How many commits this branch has that no other branch or tag has, here or on a remote.
+    /// `None` when the graph can't tell.
     pub(super) fn only_on(&self, branch: &RefEntry, cx: &App) -> Option<usize> {
-        let _ = (branch, cx);
-        None
+        let others = self.commits_of_refs(&branch.name, cx)?;
+        reach::only_from(self.repo.read(cx).history()?, &branch.target, &others)
+    }
+
+    /// How many commits no branch or tag has any more once HEAD's branch is reset to `to`.
+    fn left_behind(&self, to: &Oid, cx: &App) -> Option<usize> {
+        let repo = self.repo.read(cx);
+        let Head::Branch { name, target } = &repo.refs()?.head else {
+            return None;
+        };
+        let mut others = self.commits_of_refs(name, cx)?;
+        others.push(to.clone());
+        reach::only_from(repo.history()?, target.as_ref()?, &others)
+    }
+
+    /// The commits every branch and tag but `but` is at.
+    fn commits_of_refs(&self, but: &RefName, cx: &App) -> Option<Vec<Oid>> {
+        let refs = self.repo.read(cx).refs()?;
+        let entries = refs.local.iter().chain(&refs.remote).chain(&refs.tags);
+        let mut commits: Vec<Oid> = entries
+            .filter(|entry| entry.name != *but)
+            .map(|entry| entry.peeled.as_ref().unwrap_or(&entry.target).clone())
+            .collect();
+        // Being checked out keeps a commit too.
+        if let Head::Detached { target } = &refs.head {
+            commits.push(target.clone());
+        }
+        commits.sort_unstable();
+        commits.dedup();
+        Some(commits)
     }
 
     /// The local branches whose every commit HEAD has too, but for the one it is on and those a
     /// remote has as its default. `None` when the graph can't tell yet.
     pub(super) fn merged(&self, cx: &App) -> Option<Vec<String>> {
-        let _ = cx;
-        None
-    }
-
-    /// How many commits nothing has any more once HEAD's branch is reset to `to`.
-    fn left_behind(&self, to: &Oid, cx: &App) -> Option<usize> {
-        let _ = (to, cx);
-        None
+        let repo = self.repo.read(cx);
+        let refs = repo.refs()?;
+        let remotes = repo.remotes();
+        let kept = |name: &str| {
+            Some(name) == repo.branch()
+                || matches!(name, "main" | "master")
+                || remotes
+                    .iter()
+                    .any(|remote| repo.is_default_branch(remote, name))
+        };
+        let tips: Vec<Oid> = refs
+            .local
+            .iter()
+            .map(|entry| entry.target.clone())
+            .collect();
+        let merged = reach::led_to(repo.history()?, repo.head()?, &tips)?;
+        let names = refs.local.iter().map(|entry| entry.name.short());
+        Some(
+            names
+                .zip(merged)
+                .filter(|(name, merged)| *merged && !kept(name))
+                .map(|(name, _)| name.to_owned())
+                .collect(),
+        )
     }
 }
 

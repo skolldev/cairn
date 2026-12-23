@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use cairn_repo::{
-    ChangesSnapshot, Count, CountsSnapshot, Head, InProgress, Oid, RefEntry, RefName, Refs,
-    RefsSnapshot, RepoPath, RepoState, StateSnapshot, UntrackedSnapshot,
+    ChangesSnapshot, Count, CountsSnapshot, GraphSnapshot, Head, History, InProgress, Oid,
+    RefEntry, RefName, Refs, RefsSnapshot, RepoPath, RepoState, StateSnapshot, UntrackedSnapshot,
 };
 use gpui::Context;
 
@@ -19,6 +19,7 @@ pub struct RepoModel {
     staged: Option<Arc<ChangesSnapshot>>,
     unstaged: Option<Arc<ChangesSnapshot>>,
     untracked: Option<Arc<UntrackedSnapshot>>,
+    graph: Option<Arc<GraphSnapshot>>,
 }
 
 impl RepoModel {
@@ -52,6 +53,12 @@ impl RepoModel {
         cx.notify();
     }
 
+    /// Keeps the graph for [`history`](Self::history). It tells nobody, since it comes in many
+    /// pieces and no panel but the graph's own shows it.
+    pub fn set_graph(&mut self, graph: Arc<GraphSnapshot>) {
+        self.graph = Some(graph);
+    }
+
     /// Another repository is opening.
     pub fn opening(&mut self, cx: &mut Context<Self>) {
         *self = Self::default();
@@ -77,6 +84,11 @@ impl RepoModel {
             Head::Branch { name, .. } => Some(name.short()),
             Head::Detached { .. } => None,
         }
+    }
+
+    /// The history the graph shows.
+    pub fn history(&self) -> Option<&History> {
+        self.graph.as_ref()?.result.as_ref().ok()
     }
 
     /// The commit HEAD is at. `None` while its branch has none, and before refs were read.

@@ -22,6 +22,7 @@ mod jobs;
 mod measure;
 mod operations;
 mod quit;
+mod reach;
 mod recent;
 mod refs_view;
 mod repo_model;

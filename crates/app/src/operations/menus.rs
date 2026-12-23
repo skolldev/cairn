@@ -382,7 +382,6 @@ impl Operations {
             IconName::GitCompareArrows,
             format!("Rebase {head} onto it…"),
         )
-        .unless(unless)
         .unless(busy)
         .run(
             menu,
