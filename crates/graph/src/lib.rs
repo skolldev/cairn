@@ -1,10 +1,3 @@
-<<<<<<< HEAD
-//! Lane layout from a commit stream, incremental and cacheable.
-
-/// Every row of a graph. Placeholder: the graph branch replaces this file.
-#[derive(Clone, Debug, Default)]
-pub struct Layout {}
-=======
 //! Lane layout for the commit graph, built from a commit stream as it arrives.
 //!
 //! [`LayoutBuilder`] takes commits in walk order, children before parents, and gives a
@@ -94,4 +87,3 @@ pub enum EdgeKind {
     /// that parent, the row has a [`Pass`](Self::Pass) in column `to` as well.
     FromNode,
 }
->>>>>>> swarm/graph
