@@ -68,11 +68,17 @@ impl Fixture {
         rev(&self.origin, branch)
     }
 
+    /// The window with refs, changes and the whole graph read.
     fn open<'a>(&self, cx: &'a mut TestAppContext) -> App<'a> {
         let mut app = open(cx, Some(&self.repo));
-        app.until("the sidebar shows main", |app| {
+        app.until("the repository is read", |app| {
             app.draw();
+            let repo = app.workspace.read_with(app.cx, |w, _| w.repo.clone());
             app.shown("sidebar:refs/heads/main")
+                && repo.read_with(app.cx, |repo, _| {
+                    repo.uncommitted().is_some()
+                        && repo.history().is_some_and(|history| history.complete)
+                })
         });
         app
     }
@@ -180,18 +186,15 @@ fn enter_never_deletes_a_branch_with_commits_of_its_own(cx: &mut TestAppContext)
     let mut app = f.open(cx);
 
     app.operate(|operations, window, cx| operations.delete_branch("spike", window, cx));
+    let lost = "dialog:note:1 commit on it, and on no other branch or tag, will be lost.";
+    assert!(app.shown(lost));
+    // Seen red: with the button focused whatever it does, Enter deleted the branch.
     app.keys("enter");
-    app.until("git refuses or the dialog closes", |app| {
-        app.draw();
-        !app.shown("dialog:submit") || app.shown("dialog:note:It has commits that main doesn't.")
-    });
-    if app.shown("dialog:submit") {
-        // git found out, so the window asks again, with Cancel under Enter.
-        app.keys("enter");
-    }
-    assert!(has(&f.repo, "refs/heads/spike"), "Enter deleted it");
+    assert!(!app.shown("dialog:submit"), "Enter is Cancel here");
+    assert!(app.jobs_seen().is_empty());
+    assert!(has(&f.repo, "refs/heads/spike"));
 
-    app.operate(|operations, window, cx| operations.force_delete_branch("spike", window, cx));
+    app.operate(|operations, window, cx| operations.delete_branch("spike", window, cx));
     app.click("dialog:submit");
     app.until("it is gone and offered back", |app| {
         app.draw();
@@ -205,6 +208,42 @@ fn enter_never_deletes_a_branch_with_commits_of_its_own(cx: &mut TestAppContext)
         app.shown("sidebar:refs/heads/spike")
     });
     assert_eq!(rev(&f.repo, "spike"), at);
+}
+
+#[gpui::test]
+fn a_branch_git_finds_unmerged_is_asked_about_again(cx: &mut TestAppContext) {
+    let f = fixture();
+    // Its commit is on another branch, so nothing is lost, but HEAD doesn't have it.
+    f.branch_with_work("spike");
+    git(&f.repo, &["branch", "copy", "spike"]);
+    let mut app = f.open(cx);
+    app.operate(|operations, window, cx| operations.delete_branch("spike", window, cx));
+    app.keys("enter");
+    app.until("the window asks again", |app| {
+        app.draw();
+        app.shown("dialog:note:It has commits that main doesn't.")
+    });
+    assert!(has(&f.repo, "refs/heads/spike"));
+    app.click("dialog:submit");
+    app.until("it is gone", |_| !has(&f.repo, "refs/heads/spike"));
+}
+
+#[gpui::test]
+fn merged_branches_are_those_head_has_all_of(cx: &mut TestAppContext) {
+    let f = fixture();
+    git(&f.repo, &["branch", "done"]);
+    f.commit("more");
+    f.branch_with_work("doing");
+    git(&f.repo, &["switch", "--quiet", "-c", "here"]);
+    let mut app = f.open(cx);
+    let operations = app
+        .workspace
+        .read_with(app.cx, |workspace, _| workspace.operations.clone());
+    // Not `main`, which HEAD has all of too, nor the branch it is on.
+    assert_eq!(
+        app.cx.read(|cx| operations.merged(cx)),
+        Some(vec!["done".to_owned()])
+    );
 }
 
 #[gpui::test]
@@ -372,16 +411,13 @@ fn a_hard_reset_names_the_files_it_loses_and_waits_for_a_click(cx: &mut TestAppC
     let first = rev(&f.repo, "HEAD~1");
     std::fs::write(f.repo.join("file.txt"), "changed\n").unwrap();
     let mut app = f.open(cx);
-    app.until("the change is read", |app| {
-        app.draw();
-        app.shown("status:M:file.txt")
-    });
     let to = Oid::from_hex(first.clone());
     app.operate(|operations, window, cx| {
         operations.reset(to, ResetMode::Hard, window, cx);
     });
     let warning = "dialog:note:Uncommitted changes in 1 file will be lost for good.";
     assert!(app.shown(warning));
+    assert!(app.shown("dialog:note:1 commit on no other branch or tag will be lost."));
     app.keys("enter");
     assert_ne!(rev(&f.repo, "HEAD"), first, "Enter reset it");
     let to = Oid::from_hex(first.clone());
@@ -403,9 +439,9 @@ fn stashing_takes_untracked_files_only_when_asked(cx: &mut TestAppContext) {
     std::fs::write(f.repo.join("file.txt"), "changed\n").unwrap();
     std::fs::write(f.repo.join("new.txt"), "new\n").unwrap();
     let mut app = f.open(cx);
-    app.until("the changes are read", |app| {
+    app.until("the untracked file is read", |app| {
         app.draw();
-        app.shown("status:M:file.txt") && app.shown("status:?:new.txt")
+        app.shown("status:?:new.txt")
     });
     app.operate(|operations, window, cx| operations.stash(window, cx));
     app.write_text("half done");
