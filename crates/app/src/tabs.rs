@@ -189,6 +189,18 @@ impl Tabs {
         })
     }
 
+    /// What the strip calls each tab.
+    #[cfg(test)]
+    pub fn names(&self, cx: &App) -> Vec<String> {
+        let started = self.tabs.iter().filter_map(|tab| tab.workspace.as_ref());
+        started.map(|tab| tab.read(cx).name().to_string()).collect()
+    }
+
+    /// Whether a tab has the repository at `path` open.
+    pub fn has(&self, path: &Path, cx: &App) -> bool {
+        self.tab_of(path, cx).is_some()
+    }
+
     /// Puts a tab on screen, starting its Repo service if this is the first time.
     pub fn show(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let ix = ix.min(self.tabs.len() - 1);
@@ -412,6 +424,17 @@ impl Tabs {
     pub fn open_palette(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
         if !window.has_active_dialog(cx) {
             command_palette::open(cx.entity(), scope, window, cx);
+        }
+    }
+
+    /// Lists what moved HEAD lately, to go back to.
+    pub fn open_recent_actions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let refused = self
+            .active()
+            .read(cx)
+            .refuses(actions::Needs::Repository, cx);
+        if refused.is_none() {
+            self.open_palette(Scope::Moves, window, cx);
         }
     }
 
@@ -640,6 +663,9 @@ impl Render for Tabs {
                     this.open_palette(Scope::Repositories, window, cx);
                 }),
             )
+            .on_action(cx.listener(|this, _: &actions::RecentActions, window, cx| {
+                this.open_recent_actions(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &actions::NewTab, window, cx| {
                 this.new_tab(window, cx);
             }))

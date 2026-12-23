@@ -11,8 +11,8 @@ use cairn_repo::{
     LocalWrite, Oid,
 };
 use gpui::{
-    Anchor, App, Context, Entity, Focusable as _, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Window, div, prelude::*, px,
+    Anchor, AnyElement, App, Context, Entity, Focusable as _, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -20,8 +20,10 @@ use gpui_component::input::{IndentInline, InputEvent, OutdentInline, Textarea, T
 use gpui_component::label::Label;
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme as _, Disableable, IconName, Sizable, h_flex, v_flex};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme as _, Disableable, Icon, IconName, Sizable, h_flex, v_flex};
 
+use super::identity::IdentityForm;
 use crate::actions;
 use crate::file_list::files;
 use crate::operations::Operations;
@@ -51,6 +53,8 @@ struct Draft {
     no_verify: bool,
     /// The message git prepared that was last put in the field.
     prepared: Option<String>,
+    /// What `commit.template` last put in the field. Until it is changed it is no message.
+    template: Option<String>,
     failure: Option<Failure>,
     sent: Option<Sent>,
 }
@@ -113,6 +117,9 @@ pub struct CommitBox {
     draft: Draft,
     drafts: HashMap<PathBuf, Draft>,
     counts: Counts,
+    identity: Entity<IdentityForm>,
+    /// The form is up, and has been told so.
+    asks_who: bool,
     /// Why the shortcut did nothing.
     hint: Option<String>,
     /// The newest Job seen.
@@ -145,6 +152,8 @@ impl CommitBox {
             cx.observe(operations.repo(), |this, _, cx| this.repo_changed(cx)),
         ];
         Self {
+            identity: cx.new(|cx| IdentityForm::new(operations.clone(), window, cx)),
+            asks_who: false,
             operations,
             field,
             pending: None,
@@ -209,7 +218,41 @@ impl CommitBox {
         }
         self.follow_head(cx);
         self.follow_prepared_message(cx);
+        self.follow_template(cx);
         cx.notify();
+    }
+
+    /// Whether `text` is no message yet: empty, or only what the template put there.
+    fn is_blank(&self, text: &str) -> bool {
+        let text = text.trim();
+        text.is_empty() || self.draft.template.as_deref().map(str::trim) == Some(text)
+    }
+
+    /// Starts an empty message with the template's text, once for each template: the user may
+    /// have cleared it.
+    fn follow_template(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.operations.repo().read(cx).state() else {
+            return;
+        };
+        let template = state.commit_template.as_ref();
+        let text = template
+            .map(|template| template.message.trim_end().to_owned())
+            .filter(|text| !text.is_empty());
+        if text == self.draft.template {
+            return;
+        }
+        // The message a merge or an amend brought is in the field, and this comes after it.
+        let blank = self.is_blank(&self.message(cx));
+        self.draft.template = text;
+        if blank && self.draft.amend.is_none() {
+            self.start_over(cx);
+        }
+    }
+
+    /// An empty field, or one with the template in it.
+    fn start_over(&mut self, cx: &mut Context<Self>) {
+        let text = self.draft.template.clone().unwrap_or_default();
+        self.set_message(text, Undo::Forget, cx);
     }
 
     fn change_repo(&mut self, workdir: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -270,11 +313,11 @@ impl CommitBox {
         }
         let text = self.message(cx);
         match prepared {
-            Some(message) if text.trim().is_empty() => {
+            Some(message) if self.is_blank(&text) => {
                 self.set_message(message.trim_end().to_owned(), Undo::Keep, cx);
             }
             None if self.draft.prepared.as_deref().map(str::trim_end) == Some(text.as_str()) => {
-                self.set_message(String::new(), Undo::Keep, cx);
+                self.start_over(cx);
             }
             _ => {}
         }
@@ -296,7 +339,7 @@ impl CommitBox {
             }
         } else if let Some(head) = self.head(cx) {
             let before = self.message(cx);
-            let read = before.trim().is_empty();
+            let read = self.is_blank(&before);
             self.draft.amend = Some(Amend {
                 of: head.clone(),
                 before,
@@ -321,14 +364,14 @@ impl CommitBox {
 
     /// A commit was read: HEAD's, when an amend asked for its message.
     pub fn commit_read(&mut self, commit: &CommitSnapshot, cx: &mut Context<Self>) {
-        let text = self.message(cx);
+        let blank = self.is_blank(&self.message(cx));
         let Some(amend) = self.draft.amend.as_mut().filter(|amend| amend.reading) else {
             return;
         };
         match &commit.result {
             Ok(details) if details.summary.id == amend.of => {
                 amend.reading = false;
-                if text.trim().is_empty() {
+                if blank {
                     let message = details.message.trim_end().to_owned();
                     amend.message = Some(message.clone());
                     self.set_message(message, Undo::Keep, cx);
@@ -349,6 +392,8 @@ impl CommitBox {
     /// Follows the Job this box started, in whichever repository it runs.
     pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) {
         self.last_job = self.last_job.max(Some(job.id));
+        self.identity
+            .update(cx, |identity, cx| identity.record_job(job, cx));
         let open = self.workdir.as_ref() == Some(&job.workdir);
         let draft = if open {
             &mut self.draft
@@ -392,10 +437,10 @@ impl CommitBox {
                 // What the user typed while git worked isn't in the commit.
                 if !open {
                     if draft.text == sent.request.message {
-                        draft.text.clear();
+                        draft.text = draft.template.clone().unwrap_or_default();
                     }
                 } else if self.message(cx) == sent.request.message {
-                    self.set_message(String::new(), Undo::Forget, cx);
+                    self.start_over(cx);
                 }
             }
             Some(Err(error)) => {
@@ -460,8 +505,12 @@ impl CommitBox {
             ))
         } else if staged == 0 && unstaged == 0 && !amend && !merging {
             Some("There is nothing to commit".to_owned())
+        } else if self.identity.read(cx).is_needed(cx) {
+            Some("Say who is committing first".to_owned())
         } else if self.message(cx).trim().is_empty() {
             Some("Write a commit message first".to_owned())
+        } else if !amend && self.is_blank(&self.message(cx)) {
+            Some("Fill in the message first: it is still the template".to_owned())
         } else {
             None
         };
@@ -617,6 +666,7 @@ impl CommitBox {
                 ),
             )
             .child(div().flex_1())
+            .children(self.marks(cx))
             .children(set.into_iter().filter(|(on, _)| *on).map(|(_, label)| {
                 div()
                     .px_1()
@@ -642,6 +692,52 @@ impl CommitBox {
                         .child(format!("{subject}/{SUBJECT_LIMIT}")),
                 )
             })
+    }
+
+    /// That the commit will be signed, and the template it is written after, each a mark that
+    /// says more under the pointer.
+    fn marks(&self, cx: &App) -> Vec<AnyElement> {
+        let palette = cx.palette();
+        let Some(state) = self.operations.repo().read(cx).state() else {
+            return Vec::new();
+        };
+        let mark = |id: &'static str, icon: crate::icons::IconName| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .flex_none()
+                .child(Icon::new(icon).size(px(13.)).text_color(palette.muted))
+        };
+        let signs = state.signs_commits.then(|| {
+            mark("commit:signed", crate::icons::IconName::KeyRound)
+                .tooltip(|window, cx| {
+                    Tooltip::new("git signs your commits, as commit.gpgSign says").build(window, cx)
+                })
+                .into_any_element()
+        });
+        let template = state.commit_template.as_ref().map(|template| {
+            let whole = SharedString::from(template.whole.trim_end().to_owned());
+            mark("commit:template", crate::icons::IconName::FileText)
+                .tooltip(move |window, cx| {
+                    let whole = whole.clone();
+                    Tooltip::element(move |_, cx| {
+                        v_flex()
+                            .max_w(px(420.))
+                            .child("The template for messages here, commit.template:")
+                            .child(
+                                div()
+                                    .pt_1()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_xs()
+                                    .text_color(cx.palette().muted)
+                                    .child(whole.clone()),
+                            )
+                    })
+                    .build(window, cx)
+                })
+                .into_any_element()
+        });
+        template.into_iter().chain(signs).collect()
     }
 
     fn options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -680,6 +776,11 @@ impl Render for CommitBox {
                 Undo::Keep => field.replace_all(text, window, cx),
                 Undo::Forget => field.set_value(text, window, cx),
             });
+        }
+        let asks_who = self.identity.read(cx).is_needed(cx);
+        if asks_who != std::mem::replace(&mut self.asks_who, asks_who) && asks_who {
+            self.identity
+                .update(cx, |identity, cx| identity.show(window, cx));
         }
         let palette = cx.palette().clone();
         let offer = self.offer(cx);
@@ -735,6 +836,7 @@ impl Render for CommitBox {
                 ),
             )
             .child(self.switches(cx))
+            .children(asks_who.then(|| self.identity.clone()))
             .children(self.hint.clone().map(|hint| {
                 line(hint)
                     .debug_selector(|| "commit:hint".to_owned())

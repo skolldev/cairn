@@ -11,36 +11,49 @@ mod names;
 mod refs;
 mod remotes;
 mod stashes;
+mod submodules;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod undo;
 mod web;
+mod worktrees;
+#[cfg(test)]
+mod worktrees_tests;
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use cairn_repo::{Intent, LocalWrite, PushRequest, RepoService};
-use gpui::{App, Entity, SharedString, Window};
+use gpui::{App, Entity, SharedString, WeakEntity, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
 
 use crate::repo_model::RepoModel;
+use crate::tabs::Tabs;
 use follow_up::FollowUps;
+
+pub use submodules::standing;
+pub use worktrees::checked_out;
 
 /// Cheap to clone: each panel holds its own.
 #[derive(Clone)]
 pub struct Operations {
     service: Arc<RepoService>,
     repo: Entity<RepoModel>,
+    /// Where another repository opens, such as a worktree of this one.
+    tabs: WeakEntity<Tabs>,
     follow_ups: Rc<RefCell<FollowUps>>,
 }
 
 impl Operations {
-    pub fn new(service: Arc<RepoService>, repo: Entity<RepoModel>) -> Self {
+    pub fn new(service: Arc<RepoService>, repo: Entity<RepoModel>, tabs: WeakEntity<Tabs>) -> Self {
         Self {
             service,
             repo,
+            tabs,
             follow_ups: Rc::default(),
         }
     }
@@ -55,6 +68,17 @@ impl Operations {
 
     pub fn write(&self, write: LocalWrite) {
         self.send(Intent::Write(write));
+    }
+
+    /// Opens the repository in this folder in the tab that has it, or in a new one.
+    pub fn open_in_tab(&self, path: &Path, window: &mut Window, cx: &mut App) {
+        // git writes slashes on Windows too, and the rest of the window doesn't.
+        let path: PathBuf = path.components().collect();
+        let tabs = self.tabs.clone();
+        // Deferred, because the tabs look at the workspace this is called from.
+        window.defer(cx, move |window, cx| {
+            let _ = tabs.update(cx, |tabs, cx| tabs.open(path, window, cx));
+        });
     }
 
     fn push_now(&self, push: PushRequest) {
@@ -90,7 +114,7 @@ fn count(n: usize, thing: &str) -> String {
 
 /// What a commit-ish is called: a ref by its short name, a full commit id shortened, and
 /// anything else as it is.
-fn shown(name: &str) -> &str {
+pub fn shown(name: &str) -> &str {
     if let Some(short) = ["refs/heads/", "refs/remotes/", "refs/tags/"]
         .iter()
         .find_map(|prefix| name.strip_prefix(prefix))

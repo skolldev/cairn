@@ -14,7 +14,7 @@ use crate::settings::Settings;
 use crate::theme::ActivePalette as _;
 
 /// One line of a menu.
-struct Item {
+pub(super) struct Item {
     icon: IconName,
     label: String,
     /// Shows its shortcut. `run` does the work.
@@ -24,7 +24,7 @@ struct Item {
     danger: bool,
 }
 
-fn item(icon: IconName, label: impl Into<String>) -> Item {
+pub(super) fn item(icon: IconName, label: impl Into<String>) -> Item {
     Item {
         icon,
         label: label.into(),
@@ -35,24 +35,28 @@ fn item(icon: IconName, label: impl Into<String>) -> Item {
 }
 
 impl Item {
-    fn key(mut self, action: impl Action) -> Self {
+    pub(super) fn key(mut self, action: impl Action) -> Self {
         self.action = Some(Box::new(action));
         self
     }
 
-    fn unless(mut self, reason: Option<impl Into<String>>) -> Self {
+    pub(super) fn unless(mut self, reason: Option<impl Into<String>>) -> Self {
         if self.unless.is_none() {
             self.unless = reason.map(Into::into);
         }
         self
     }
 
-    fn danger(mut self) -> Self {
+    pub(super) fn danger(mut self) -> Self {
         self.danger = true;
         self
     }
 
-    fn run(self, menu: PopupMenu, run: impl Fn(&mut Window, &mut App) + 'static) -> PopupMenu {
+    pub(super) fn run(
+        self,
+        menu: PopupMenu,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> PopupMenu {
         let icon = Icon::new(self.icon).small();
         if let Some(reason) = self.unless {
             let label = self.label.clone();
@@ -85,7 +89,7 @@ impl Item {
     }
 }
 
-fn copy(menu: PopupMenu, label: &str, text: impl Into<String>) -> PopupMenu {
+pub(super) fn copy(menu: PopupMenu, label: &str, text: impl Into<String>) -> PopupMenu {
     let text = text.into();
     item(IconName::Copy, label).run(menu, move |_, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -98,7 +102,7 @@ fn open(menu: PopupMenu, label: String, url: String) -> PopupMenu {
 
 impl Operations {
     /// `run`, as what one of this menu's items does.
-    fn does(
+    pub(super) fn does(
         &self,
         run: impl Fn(&Operations, &mut Window, &mut App) + 'static,
     ) -> impl Fn(&mut Window, &mut App) + 'static {
@@ -133,7 +137,7 @@ impl Operations {
             let name = branch.name.short().to_owned();
             menu = item(IconName::GitBranch, format!("Switch to {name}")).run(
                 menu,
-                self.does(move |this, _, _| this.send(Intent::Switch(name.clone()))),
+                self.does(move |this, window, cx| this.switch(&name, window, cx)),
             );
         }
         let detached = repo.branch().is_none().then_some("HEAD is on it");
@@ -223,7 +227,11 @@ impl Operations {
         let repo = self.repo.read(cx);
         let name = entry.name.short().to_owned();
         let current = repo.branch() == Some(&name);
-        let on_it = current.then_some("You are on it");
+        let on_it = if current {
+            Some("You are on it")
+        } else {
+            repo.elsewhere(&name).map(|_| "Another worktree has it")
+        };
         let upstream = entry.upstream.as_ref();
         let there = upstream
             .filter(|up| up.target.is_some())
@@ -267,6 +275,17 @@ impl Operations {
                 .separator()
         };
         let menu = self.made_from(menu, entry);
+        let menu = match repo.elsewhere(&name) {
+            None if current => menu,
+            None => item(IconName::FolderTree, "Check out in a new worktree…").run(menu, {
+                let name = name.clone();
+                self.does(move |this, window, cx| this.add_worktree(Some(&name), window, cx))
+            }),
+            Some(worktree) => item(IconName::FolderTree, "Open its worktree").run(menu, {
+                let path = worktree.path.clone();
+                self.does(move |this, window, cx| this.open_in_tab(&path, window, cx))
+            }),
+        };
         let menu = item(IconName::Pencil, "Rename…")
             .key(refs_view::Rename)
             .run(menu, {
@@ -637,6 +656,15 @@ impl Operations {
                 self.shown_in_graph(menu, "stashes", graph.stashes, |graph| {
                     graph.stashes = !graph.stashes;
                 })
+            }
+            Section::Worktrees => self.worktrees_menu(menu, cx),
+            Section::Submodules => {
+                let menu = item(IconName::RefreshCw, "Update all…").run(
+                    menu,
+                    self.does(|this, window, cx| this.update_submodules(Vec::new(), window, cx)),
+                );
+                item(IconName::Globe, "Take URLs from .gitmodules again")
+                    .run(menu, self.does(|this, _, _| this.sync_submodules()))
             }
         }
     }

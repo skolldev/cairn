@@ -165,7 +165,11 @@ impl RefsView {
         let Some(row) = self.at().map(|ix| self.rows[ix].clone()) else {
             return;
         };
-        if let Some(branch) = row.local_branch() {
+        if let Row::Worktree(worktree) = &row {
+            if operations.can_remove(worktree).is_ok() {
+                operations.remove_worktree(worktree, window, cx);
+            }
+        } else if let Some(branch) = row.local_branch() {
             operations.delete_branch(&branch, window, cx);
         } else if let Some(remote) = row.remote_branch() {
             operations.delete_remote_branch(&remote, window, cx);

@@ -27,6 +27,7 @@ mod frame_overlay;
 mod graph_view;
 mod icons;
 mod jobs;
+mod lfs_notice;
 #[cfg(feature = "measure")]
 mod measure;
 mod open_file;
@@ -68,6 +69,11 @@ use tabs::{Launch, Tabs};
 /// the defaults and nothing saved without one.
 fn init_with(file: Option<PathBuf>, cx: &mut App) {
     gpui_component::init(cx);
+    lfs_notice::init(
+        file.as_ref()
+            .map(|settings| settings.with_file_name("lfs-told.txt")),
+        cx,
+    );
     settings::init(file, cx);
     theme::follow_settings(cx);
     actions::bind_keys(cx);

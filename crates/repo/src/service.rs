@@ -81,8 +81,9 @@ impl RepoService {
             unstaged_slot: Slot::new("unstaged", &interactive),
             untracked_slot: Slot::new("untracked", &interactive),
             untracked_in_slot: Slot::new("untracked_in", &interactive),
-            head_moves_slot: Slot::new("head_moves", &interactive),
-            submodules_slot: Slot::new("submodules", &interactive),
+            // The window keeps both up to date for whenever they are looked at.
+            head_moves_slot: Slot::new("head_moves", &background),
+            submodules_slot: Slot::new("submodules", &background),
             submodule_paths: Arc::default(),
             state_slot: Slot::new("state", &interactive),
             commits_slot: Slot::new("commits", &interactive),

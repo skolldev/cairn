@@ -288,8 +288,9 @@ impl Operations {
         if paths.is_empty() {
             return;
         }
-        let untracked = self.repo.read(cx).untracked();
-        let deleted = paths.iter().filter(|path| untracked.contains(path)).count();
+        let repo = self.repo.read(cx);
+        let deleted = paths.iter().filter(|path| repo.is_untracked(path)).count();
+        let folders = paths.iter().any(|path| path.as_bytes().ends_with(b"/"));
         let changed = paths.len() - deleted;
         let title = match &paths[..] {
             [path] if deleted == 1 => format!("Delete {}", file_name(path)),
@@ -299,6 +300,7 @@ impl Operations {
         let list: Vec<String> = paths.iter().map(ToString::to_string).collect();
         let check = move |_: &Answers, _: &App| {
             let mut verdict = Verdict::ready(match (changed, deleted) {
+                (0, 1) if folders => "Delete folder".to_owned(),
                 (0, 1) => "Delete file".to_owned(),
                 (0, n) => format!("Delete {}", count(n, "file")),
                 _ => "Discard changes".to_owned(),
@@ -310,7 +312,9 @@ impl Operations {
                     verdict.lose("The files go back to what is staged, or to the last commit.");
             }
             if deleted > 0 {
-                let which = if deleted == 1 {
+                let which = if folders {
+                    "Every file git doesn't track in what is listed will be deleted.".to_owned()
+                } else if deleted == 1 {
                     "1 file git doesn't track will be deleted.".to_owned()
                 } else {
                     format!("{deleted} files git doesn't track will be deleted.")
@@ -349,7 +353,7 @@ impl Operations {
     }
 
     /// How many commits no branch or tag has any more once HEAD's branch is reset to `to`.
-    fn left_behind(&self, to: &Oid, cx: &App) -> Option<usize> {
+    pub(super) fn left_behind(&self, to: &Oid, cx: &App) -> Option<usize> {
         let repo = self.repo.read(cx);
         let Head::Branch { name, target } = &repo.refs()?.head else {
             return None;

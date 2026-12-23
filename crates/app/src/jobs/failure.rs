@@ -3,10 +3,10 @@
 //! it or takes one.
 
 use cairn_repo::{
-    AuthFailureKind, Intent, JobKind, JobSnapshot, JobState, LocalWrite, PushRejection, PushRequest,
+    AuthFailureKind, Intent, JobSnapshot, JobState, PushRejection, PushRequest, Undo,
 };
 use gpui::{
-    Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
     prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -16,7 +16,7 @@ use gpui_component::link::Link;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Icon, Sizable};
 
-use super::{AskForToken, DeleteAnyway, JobsView, links, title};
+use super::{AskForToken, DeleteAnyway, JobsView, links, title, undo};
 use crate::actions::DismissFailure;
 use crate::icons::IconName;
 use crate::repo_model::RepoModel;
@@ -42,7 +42,8 @@ enum Does {
 /// What a failed Job offers besides dismissing it, the likeliest first. `Operations` follows up
 /// a push the remote is ahead of, a stale lease and a pull that can't fast-forward, so those
 /// have none here.
-fn offers(jobs: &JobsView, job: &JobSnapshot, repo: &RepoModel) -> Vec<Offer> {
+fn offers(jobs: &JobsView, job: &JobSnapshot, cx: &App) -> Vec<Offer> {
+    let repo = jobs.repo.read(cx);
     let mut offers = Vec::new();
     let mut offer = |id, label, does| offers.push(Offer { id, label, does });
     if let Some(intent) = job.stash_and_switch() {
@@ -53,8 +54,8 @@ fn offers(jobs: &JobsView, job: &JobSnapshot, repo: &RepoModel) -> Vec<Offer> {
         offer("delete-anyway", "Delete anyway…", does);
     }
     // A discard that left some files alone has still discarded the others.
-    if let Some(intent) = jobs.undo_of(job.id) {
-        offer("undo-discard", "Undo the rest", Does::Send(intent));
+    if let Some(undo) = jobs.undo_of(job.id, cx) {
+        offer("undo-discard", "Undo the rest", Does::Send(undo.intent));
     }
     if job.push_rejected() == Some(PushRejection::NoUpstream)
         && let Some(intent) = publish(repo)
@@ -101,26 +102,36 @@ impl FailurePanel {
 }
 
 impl FailurePanel {
-    /// What a Job that ended well leaves the user to do, for as long as they are likely to want
-    /// it: the way back from a discard, or the pages the remote named after a push.
-    fn notice(&self, job: &JobSnapshot, undo: Option<Intent>, cx: &mut Context<Self>) -> gpui::Div {
+    /// What Jobs that ended well leave the user to do, for as long as they are likely to want
+    /// it: the way back from a deletion or a discard, or the pages the remote named after a push.
+    fn notice(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let palette = cx.palette().clone();
-        let said = match &job.kind {
-            JobKind::Write(LocalWrite::Discard(paths)) => match &paths[..] {
-                [path] => format!("Discarded {path}"),
-                paths => format!("Discarded {} files", paths.len()),
-            },
-            JobKind::Push(_) => "Pushed. The remote says:".to_owned(),
-            _ => "Discarded a part of a file".to_owned(),
+        let jobs = self.jobs.read(cx);
+        let noticed = jobs.noticed(cx);
+        let newest = noticed.last()?;
+        let said = undo::said(&noticed);
+        let links = links_shown(newest);
+        let undos: Vec<Undo> = noticed
+            .iter()
+            .filter_map(|job| jobs.undo_of(job.id, cx))
+            .collect();
+        let label = if jobs.is_undo(newest.id) {
+            "Redo"
+        } else {
+            "Undo"
         };
-        let undo = undo.map(|intent| {
-            Button::new("undo-discard")
+        let undo = (!undos.is_empty()).then(|| {
+            Button::new("undo-notice")
                 .debug_selector(|| "undo:undo".to_owned())
                 .small()
-                .label("Undo")
+                .label(label)
+                .tooltip(match &undos[..] {
+                    [undo] => undo.what.clone(),
+                    _ => "Bring all of them back".to_owned(),
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let intent = intent.clone();
-                    this.jobs.update(cx, |jobs, cx| jobs.take_undo(intent, cx));
+                    let undos = undos.clone();
+                    this.jobs.update(cx, |jobs, cx| jobs.take_undo(undos, cx));
                 }))
         });
         let notice = div()
@@ -143,7 +154,7 @@ impl FailurePanel {
                     .min_w_0()
                     .py_1()
                     .child(div().truncate().child(said))
-                    .children(links_shown(job)),
+                    .children(links),
             )
             .children(undo)
             .child(
@@ -157,14 +168,16 @@ impl FailurePanel {
                         this.jobs.update(cx, |jobs, cx| jobs.dismiss_notice(cx));
                     })),
             );
-        div()
-            .absolute()
-            .bottom(px(10.))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(notice)
+        Some(
+            div()
+                .absolute()
+                .bottom(px(10.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(notice),
+        )
     }
 }
 
@@ -185,21 +198,14 @@ impl Render for FailurePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
         let Some(job) = self.jobs.read(cx).failure().cloned() else {
-            let jobs = self.jobs.read(cx);
-            return match jobs.notice().cloned() {
-                Some(job) => {
-                    let undo = jobs.undo_of(job.id);
-                    self.notice(&job, undo, cx)
-                }
-                None => div(),
-            };
+            return self.notice(cx).unwrap_or_else(div);
         };
         let JobState::Done(Err(error)) = &job.state else {
             return div();
         };
         let error = SharedString::from(error.trim_end().to_owned());
         let width = (window.viewport_size().width - px(48.)).min(px(720.));
-        let offers = offers(self.jobs.read(cx), &job, self.jobs.read(cx).repo.read(cx))
+        let offers = offers(self.jobs.read(cx), &job, cx)
             .into_iter()
             .enumerate()
             .map(|(ix, offer)| {

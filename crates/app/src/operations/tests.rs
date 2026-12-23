@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use cairn_repo::{Intent, JobKind, JobState, LocalWrite, Oid, RepoPath, ResetMode};
-use gpui::{KeyUpEvent, Keystroke, TestAppContext};
+use gpui::TestAppContext;
 
 use crate::testing::{App, git, hermetic, open, repo_with_commit};
 
@@ -99,39 +99,6 @@ fn head(repo: &Path) -> String {
 }
 
 impl App<'_> {
-    /// Presses each key and lets it go, which is when a focused button acts.
-    fn press(&mut self, keys: &'static str) {
-        for key in keys.split(' ') {
-            let keystroke = Keystroke::parse(key).unwrap();
-            self.cx.simulate_keystrokes(key);
-            self.cx.simulate_event(KeyUpEvent { keystroke });
-        }
-        self.cx.run_until_parked();
-        self.draw();
-    }
-
-    fn write_text(&mut self, text: &str) {
-        self.cx.simulate_input(text);
-        self.cx.run_until_parked();
-        self.draw();
-    }
-
-    /// Runs one of the window's operations, as a menu or the command palette does.
-    fn operate(
-        &mut self,
-        operation: impl FnOnce(&crate::operations::Operations, &mut gpui::Window, &mut gpui::App),
-    ) {
-        let operations = self
-            .workspace
-            .read_with(self.cx, |workspace, _| workspace.operations.clone());
-        self.cx
-            .update(|window, cx| operation(&operations, window, cx));
-        self.cx.run_until_parked();
-        self.draw();
-        // A dialog focuses its field as it is first drawn.
-        self.draw();
-    }
-
     /// Waits for a marker: a Local write that runs after any the test has sent so far, so that
     /// what isn't on disk by then was never asked for.
     fn until_writes_ran(&mut self, repo: &Path) {
@@ -216,11 +183,11 @@ fn enter_never_deletes_a_branch_with_commits_of_its_own(cx: &mut TestAppContext)
     app.click("dialog:submit");
     app.until("it is gone and offered back", |app| {
         app.draw();
-        app.shown("offer:Restore branch")
+        app.shown("undo:undo")
     });
     assert!(!has(&f.repo, "refs/heads/spike"));
 
-    app.click("offer:Restore branch");
+    app.click("undo:undo");
     app.until("it is back", |app| {
         app.draw();
         app.shown("sidebar:refs/heads/spike")
@@ -313,9 +280,9 @@ fn several_branches_are_selected_and_deleted_together(cx: &mut TestAppContext) {
 
     app.until("all of them are offered back", |app| {
         app.draw();
-        app.shown("offer:Restore branches")
+        app.shown("undo:undo")
     });
-    app.click("offer:Restore branches");
+    app.click("undo:undo");
     app.until("they are back", |app| {
         app.draw();
         ["a", "b", "c"]

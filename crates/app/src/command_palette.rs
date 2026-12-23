@@ -8,7 +8,7 @@ mod tests;
 use std::ops::Range;
 use std::path::PathBuf;
 
-use cairn_repo::{Intent, RefName};
+use cairn_repo::{HeadAction, HeadMove, RefName};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, HighlightStyle, IntoElement, ParentElement,
     Render, SharedString, Styled, StyledText, Window, div, prelude::*, px,
@@ -18,6 +18,7 @@ use gpui_component::{Disableable, Icon, IndexPath, WindowExt};
 
 use crate::actions::{self, COMMANDS, Command, Section};
 use crate::icons::IconName;
+use crate::operations::{checked_out, shown};
 use crate::recent::{parent_shown, repo_name};
 use crate::tabs::Tabs;
 use crate::theme::ActivePalette;
@@ -33,6 +34,8 @@ pub enum Scope {
     Everything,
     Branches,
     Repositories,
+    /// What moved HEAD lately, to go back to.
+    Moves,
 }
 
 /// What choosing an entry does.
@@ -42,6 +45,7 @@ enum Does {
     Switch(String),
     SwitchToRemote(RefName),
     Open(PathBuf),
+    GoBack(HeadMove),
 }
 
 #[derive(Clone)]
@@ -63,6 +67,7 @@ pub struct CommandPalette {
     tabs: Entity<Tabs>,
     scope: Scope,
     state: Entity<CommandState>,
+    typed: String,
     /// The groups shown, best first, for the query typed.
     groups: Vec<(&'static str, Vec<Entry>)>,
 }
@@ -98,9 +103,19 @@ impl CommandPalette {
             tabs,
             scope,
             state,
+            typed: String::new(),
             groups: Vec::new(),
         };
         this.search("", cx);
+        if scope == Scope::Moves {
+            // They can still be on their way, and the terminal can make another.
+            let repo = this.tabs.read(cx).active().read(cx).repo.clone();
+            cx.observe(&repo, |this, _, cx| {
+                let typed = this.typed.clone();
+                this.search(&typed, cx);
+            })
+            .detach();
+        }
         this
     }
 
@@ -200,7 +215,67 @@ impl CommandPalette {
             .collect()
     }
 
+    fn worktrees(&self, cx: &App) -> Vec<Entry> {
+        let workspace = self.tabs.read(cx).active().read(cx);
+        let repo = workspace.repo.read(cx);
+        repo.worktrees()
+            .iter()
+            .filter(|worktree| {
+                !worktree.is_current && !worktree.is_bare && worktree.prunable.is_none()
+            })
+            .map(|worktree| Entry {
+                does: Does::Open(worktree.path.clone()),
+                label: repo_name(&worktree.path),
+                detail: checked_out(worktree).into(),
+                icon: Some(IconName::FolderTree),
+                keys: None,
+                refused: None,
+                marked: Vec::new(),
+                score: 0,
+            })
+            .collect()
+    }
+
+    fn moves(&self, cx: &App) -> Vec<Entry> {
+        let workspace = self.tabs.read(cx).active().read(cx);
+        let repo = workspace.repo.read(cx);
+        let Some(refs) = repo.refs() else {
+            return Vec::new();
+        };
+        let now = crate::when::now();
+        repo.head_moves()
+            .iter()
+            .map(|entry| {
+                let on = entry.branch.as_deref().unwrap_or("detached");
+                let goes = entry.go_back(refs);
+                Entry {
+                    label: did(entry).into(),
+                    detail: format!(
+                        "{} on {on}, {}",
+                        entry.to.short(7),
+                        crate::when::relative(entry.at, now)
+                    )
+                    .into(),
+                    icon: Some(match entry.action {
+                        HeadAction::Merge | HeadAction::Pull => IconName::GitMerge,
+                        HeadAction::Switch { .. } => IconName::GitBranch,
+                        HeadAction::Clone => IconName::CloudDownload,
+                        HeadAction::Reset | HeadAction::Revert => IconName::Undo2,
+                        HeadAction::Rebase => IconName::GitCompareArrows,
+                        _ => IconName::GitCommitHorizontal,
+                    }),
+                    keys: None,
+                    refused: goes.is_none().then_some("HEAD is there now"),
+                    marked: Vec::new(),
+                    score: 0,
+                    does: Does::GoBack(entry.clone()),
+                }
+            })
+            .collect()
+    }
+
     fn search(&mut self, typed: &str, cx: &mut Context<Self>) {
+        self.typed = typed.to_owned();
         let typed = typed.trim();
         let everything = self.scope == Scope::Everything;
         let mut groups = Vec::new();
@@ -214,6 +289,12 @@ impl CommandPalette {
         };
         if everything || self.scope == Scope::Branches {
             groups.push(("Switch to branch", self.branches(cx), few));
+        }
+        if self.scope == Scope::Moves {
+            groups.push(("Go back to where HEAD was", self.moves(cx), usize::MAX));
+        }
+        if everything {
+            groups.push(("Open worktree", self.worktrees(cx), few));
         }
         if everything || self.scope == Scope::Repositories {
             groups.push(("Open repository", self.repositories(cx), few));
@@ -247,11 +328,16 @@ impl CommandPalette {
             tabs.update(cx, |tabs, cx| match does {
                 Does::Run(command) => tabs.run(command.action(), window, cx),
                 Does::Switch(branch) => {
-                    tabs.active().read(cx).service.send(Intent::Switch(branch));
+                    let operations = tabs.active().read(cx).operations.clone();
+                    operations.switch(&branch, window, cx);
                 }
                 Does::SwitchToRemote(remote) => {
-                    let service = tabs.active().read(cx).service.clone();
-                    service.send(Intent::SwitchToRemote(remote));
+                    let operations = tabs.active().read(cx).operations.clone();
+                    operations.switch_to_remote(&remote, window, cx);
+                }
+                Does::GoBack(to) => {
+                    let operations = tabs.active().read(cx).operations.clone();
+                    operations.go_back(&to, window, cx);
                 }
                 Does::Open(path) => tabs.open(path, window, cx),
             });
@@ -289,9 +375,36 @@ fn pick(entries: Vec<Entry>, typed: &str, most: usize) -> Vec<Entry> {
             })
         })
         .collect();
-    found.sort_by_key(|entry| (entry.refused.is_some(), -entry.score));
+    // HEAD's moves stay in the order they were made.
+    let in_order = |entry: &Entry| matches!(entry.does, Does::GoBack(_));
+    if !found.first().is_some_and(in_order) {
+        found.sort_by_key(|entry| (entry.refused.is_some(), -entry.score));
+    }
     found.truncate(most);
     found
+}
+
+/// What moved HEAD, in a few words.
+pub fn did(entry: &HeadMove) -> String {
+    let detail = entry.detail.as_str();
+    let named = |what: &str| match detail {
+        "" => what.to_owned(),
+        detail => format!("{what} “{detail}”"),
+    };
+    match &entry.action {
+        HeadAction::Commit => named("Commit"),
+        HeadAction::Amend => named("Amend"),
+        HeadAction::Merge => format!("Merge {detail}"),
+        HeadAction::Rebase => "Rebase".to_owned(),
+        HeadAction::CherryPick => named("Cherry-pick"),
+        HeadAction::Revert => named("Revert"),
+        HeadAction::Reset => format!("Reset, {detail}"),
+        HeadAction::Pull => "Pull".to_owned(),
+        HeadAction::Switch { from, to } => format!("Switch from {} to {}", shown(from), shown(to)),
+        HeadAction::Clone => "Clone".to_owned(),
+        HeadAction::Other(what) if detail.is_empty() => what.clone(),
+        HeadAction::Other(what) => format!("{what}: {detail}"),
+    }
 }
 
 fn row(entry: Entry, cx: &App) -> AnyElement {
@@ -362,6 +475,7 @@ impl Render for CommandPalette {
                 Scope::Everything => "Type a command, a branch or a repository",
                 Scope::Branches => "Switch to branch",
                 Scope::Repositories => "Open a recent repository",
+                Scope::Moves => "Recent actions: choose one to go back to",
             })
             .max_h(px(420.))
             .empty(|_, _, cx| {

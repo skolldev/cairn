@@ -3,7 +3,9 @@
 
 use std::collections::HashSet;
 
-use cairn_repo::{Head, Oid, RefEntry, RefName, Refs, StashRef, Upstream};
+use cairn_repo::{Head, Oid, RefEntry, RefName, Refs, StashRef, Submodule, Upstream, Worktree};
+
+use crate::recent::repo_name;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -11,6 +13,10 @@ pub enum Section {
     Remotes,
     Tags,
     Stashes,
+    /// Shown while there is more than one.
+    Worktrees,
+    /// Shown while there are any.
+    Submodules,
 }
 
 impl Section {
@@ -20,7 +26,14 @@ impl Section {
             Section::Remotes => "Remotes",
             Section::Tags => "Tags",
             Section::Stashes => "Stashes",
+            Section::Worktrees => "Worktrees",
+            Section::Submodules => "Submodules",
         }
+    }
+
+    /// Whether it is left out with nothing in it: most repositories never have one.
+    fn is_rare(self) -> bool {
+        matches!(self, Section::Worktrees | Section::Submodules)
     }
 
     pub fn id(self) -> String {
@@ -64,17 +77,21 @@ pub enum Row {
         message: String,
         target: Oid,
     },
+    Worktree(Worktree),
+    Submodule(Submodule),
 }
 
 impl Row {
-    /// The full ref name for a ref, its prefix for a folder, `stash@{n}` for a stash, and
-    /// `section:<title>` for a section header.
+    /// The full ref name for a ref, its prefix for a folder, `stash@{n}` for a stash,
+    /// `section:<title>` for a section header, and `worktree:` or `submodule:` before a path.
     pub fn id(&self) -> String {
         match self {
             Row::Section { section, .. } => section.id(),
             Row::Folder { prefix, .. } => prefix.clone(),
             Row::Ref { name, .. } => name.as_str().to_owned(),
             Row::Stash { index, .. } => stash_name(*index),
+            Row::Worktree(worktree) => format!("worktree:{}", worktree.path.display()),
+            Row::Submodule(submodule) => format!("submodule:{}", submodule.path),
         }
     }
 
@@ -83,7 +100,8 @@ impl Row {
         match self {
             Row::Ref { commit, .. } => Some(commit),
             Row::Stash { target, .. } => Some(target),
-            Row::Section { .. } | Row::Folder { .. } => None,
+            Row::Worktree(worktree) => worktree.head.as_ref(),
+            Row::Section { .. } | Row::Folder { .. } | Row::Submodule(_) => None,
         }
     }
 
@@ -119,7 +137,7 @@ impl Row {
         match self {
             Row::Section { .. } => None,
             Row::Folder { depth, .. } | Row::Ref { depth, .. } => Some(*depth),
-            Row::Stash { .. } => Some(0),
+            Row::Stash { .. } | Row::Worktree(_) | Row::Submodule(_) => Some(0),
         }
     }
 
@@ -170,6 +188,14 @@ enum Node {
         target: Oid,
         haystack: String,
     },
+    Worktree {
+        worktree: Worktree,
+        haystack: String,
+    },
+    Submodule {
+        submodule: Submodule,
+        haystack: String,
+    },
 }
 
 impl Node {
@@ -184,14 +210,19 @@ impl Node {
 
 /// The refs as a tree, built once per Snapshot.
 pub struct Tree {
-    sections: [(Section, Vec<Node>, usize); 4],
+    sections: [(Section, Vec<Node>, usize); 6],
     current: Option<RefName>,
 }
 
 impl Tree {
     /// `remotes` are the configured ones: one without a remote-tracking branch, such as one
     /// that was only just added, has a group too.
-    pub fn new(refs: &Refs, configured: &[String]) -> Self {
+    pub fn new(
+        refs: &Refs,
+        configured: &[String],
+        worktrees: &[Worktree],
+        submodules: &[Submodule],
+    ) -> Self {
         let mut local = Vec::new();
         for entry in &refs.local {
             insert(&mut local, "refs/heads/", entry);
@@ -240,6 +271,25 @@ impl Tree {
                 haystack: format!("{} {}", stash_name(index), stash.message.to_lowercase()),
             })
             .collect();
+        let worktree_nodes = worktrees
+            .iter()
+            .map(|worktree| Node::Worktree {
+                haystack: format!(
+                    "{} {}",
+                    repo_name(&worktree.path),
+                    worktree.branch.as_ref().map_or("", RefName::short)
+                )
+                .to_lowercase(),
+                worktree: worktree.clone(),
+            })
+            .collect();
+        let submodule_nodes = submodules
+            .iter()
+            .map(|submodule| Node::Submodule {
+                haystack: submodule.path.to_str_lossy().to_lowercase(),
+                submodule: submodule.clone(),
+            })
+            .collect();
         let current = match &refs.head {
             Head::Branch { name, .. } => Some(name.clone()),
             Head::Detached { .. } => None,
@@ -250,6 +300,8 @@ impl Tree {
                 (Section::Remotes, remotes, remote_count),
                 (Section::Tags, tags, refs.tags.len()),
                 (Section::Stashes, stashes, refs.stashes.len()),
+                (Section::Worktrees, worktree_nodes, worktrees.len()),
+                (Section::Submodules, submodule_nodes, submodules.len()),
             ],
             current,
         }
@@ -267,6 +319,9 @@ impl Tree {
         let needle = filter.to_lowercase();
         let mut rows = Vec::new();
         for (section, nodes, count) in &self.sections {
+            if section.is_rare() && nodes.is_empty() {
+                continue;
+            }
             if needle.is_empty() {
                 let open = !closed.contains(&section.id());
                 rows.push(Row::Section {
@@ -359,7 +414,10 @@ impl Tree {
                     }
                     matches += inside;
                 }
-                Node::Ref { haystack, .. } | Node::Stash { haystack, .. } => {
+                Node::Ref { haystack, .. }
+                | Node::Stash { haystack, .. }
+                | Node::Worktree { haystack, .. }
+                | Node::Submodule { haystack, .. } => {
                     if haystack.contains(needle) {
                         rows.push(self.leaf(node, depth));
                         matches += 1;
@@ -398,6 +456,8 @@ impl Tree {
                 message: message.clone(),
                 target: target.clone(),
             },
+            Node::Worktree { worktree, .. } => Row::Worktree(worktree.clone()),
+            Node::Submodule { submodule, .. } => Row::Submodule(submodule.clone()),
             Node::Folder { .. } => unreachable!("a folder isn't a leaf"),
         }
     }
