@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cairn_repo::{Intent, JobKind, JobSnapshot, JobState, RepoService};
+use cairn_repo::{Intent, JobId, JobKind, JobSnapshot, JobState, RepoService};
 use gpui::{
     App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions,
     Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
@@ -26,8 +26,9 @@ pub struct CloneDialog {
     name: Entity<InputState>,
     /// The name is the user's own, so a change of the URL leaves it alone.
     named: bool,
-    /// What the clone asked for, once it was.
-    asked: Option<(String, PathBuf)>,
+    /// Where the clone asked for goes, once it was, and the newest Job before it. Not the URL: a
+    /// Job names it without the login in it.
+    asked: Option<(PathBuf, Option<JobId>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -142,13 +143,13 @@ impl CloneDialog {
     /// The clone this dialog asked for, once it has a Job: the newest like it, since the user can
     /// try again.
     fn job(&self, cx: &App) -> Option<Arc<JobSnapshot>> {
-        let (url, into) = self.asked.as_ref()?;
-        let kind = JobKind::Clone {
-            url: url.clone(),
-            into: into.clone(),
-        };
+        let (asked, after) = self.asked.as_ref()?;
         let jobs = self.jobs.read(cx);
-        jobs.seen().filter(|job| job.kind == kind).last().cloned()
+        jobs.seen()
+            .filter(|job| Some(job.id) > *after)
+            .filter(|job| matches!(&job.kind, JobKind::Clone { into, .. } if into == asked))
+            .last()
+            .cloned()
     }
 
     /// The URL and the new folder, if both are filled in.
@@ -172,11 +173,9 @@ impl CloneDialog {
             return;
         }
         if let Some((url, into)) = self.wanted(cx) {
-            self.service.send(Intent::Clone {
-                url: url.clone(),
-                into: into.clone(),
-            });
-            self.asked = Some((url, into));
+            let newest = self.jobs.read(cx).seen().last().map(|job| job.id);
+            self.asked = Some((into.clone(), newest));
+            self.service.send(Intent::Clone { url, into });
             cx.notify();
         }
     }
