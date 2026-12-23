@@ -60,7 +60,7 @@ fn the_files_of_an_untracked_directory_are_staged_seen_and_discarded_one_by_one(
     let f = fixture(&["new/a", "new/b", "new/deep/c"]);
     let mut app = open(cx, Some(&f.repo));
     app.wait_for("status:?:new/");
-    assert!(app.shown("count:Unstaged:1"));
+    app.wait_for("count:Unstaged:1");
     app.click("status:?:new/");
     app.wait_for("status:?:new/deep/c");
     assert!(app.shown("count:Unstaged:3"));

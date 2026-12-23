@@ -30,7 +30,7 @@ Full plan: `Git Client (GPUI + gix) Project Plan.md`.
 
 Cairn is a git client that replaces GitKraken in daily work. It keeps the parts worth copying: a branch and ref sidebar, a commit graph, a commit and WIP panel, a diff viewer, and fetch, pull and push.
 
-Success has one test: Cairn fully replaces GitKraken for two weeks of real work on GitHub and Azure DevOps repos, on both macOS and Windows, with conflicts as the only reason to open another tool. A feature count proves nothing.
+Success has one test: Cairn fully replaces GitKraken for two weeks of real work on GitHub and Azure DevOps repos, on both macOS and Windows, with no reason to open another tool. A feature count proves nothing.
 
 ## Positioning
 
@@ -43,7 +43,7 @@ When speed, absence of bloat and git fidelity conflict, speed wins. A feature th
 - Runs in long stretches beside a terminal. Changes made in the terminal must appear in the app, so the two are used together.
 - Repos range from small projects to very large histories. The fixtures are a small repo and the Linux kernel (about 1.5M commits).
 - Remotes are GitHub and Azure DevOps, reached through whatever git already has: Git Credential Manager, SSH keys, ssh-agent. App-managed tokens are a second layer.
-- Merge conflicts go to the user's configured `git mergetool`. Hooks, signing and credential helpers behave exactly as they do in the terminal.
+- Merge conflicts are resolved in Cairn (ADR 0015), or in the user's configured `git mergetool`. Hooks, signing and credential helpers behave exactly as they do in the terminal.
 - Windows-touched repos are normal, so autocrlf, `.gitattributes` and clean filters are everyday cases.
 - A client's Azure DevOps org may restrict PATs.
 
@@ -56,7 +56,8 @@ When speed, absence of bloat and git fidelity conflict, speed wins. A feature th
 - Commit and WIP panel: changed files, hunk- and line-level staging, commit message box.
 - Diff viewer: unified and side-by-side, with syntax highlighting.
 - Network: fetch, pull and push, with token auth for GitHub and Azure DevOps.
-- Common git operations, each a thin UI over one `git` command, except Pull, which is a fetch followed by a merge or rebase. Merge, rebase, cherry-pick and revert show an in-progress banner with Open mergetool, Mark resolved, Continue and Abort.
+- Common git operations, each a thin UI over one `git` command, except Pull, which is a fetch followed by a merge or rebase. Merge, rebase, cherry-pick and revert show an in-progress banner with Continue and Abort.
+- Conflict view: both sides beside each other and the result to edit below, taken by side, by line or by hand, and the rarer conflicts in plain words. The user's `git mergetool` stays a click away.
 
 **Performance budgets** live in one table in `Git Client (GPUI + gix) Project Plan.md`, under Performance budgets. Every interaction has one, it applies on both OSes, and a phase gate passes only when its Budgets are met. This file never restates the numbers.
 
@@ -68,7 +69,7 @@ When speed, absence of bloat and git fidelity conflict, speed wins. A feature th
 - Minimum git version is 2.37.
 - Windows parity is required. Every phase gate and budget applies to both OSes, and GPUI failing on Windows is a no-go for GPUI.
 
-**Not in the MVP:** PRs, issue trackers, provider avatars, a built-in conflict editor, an interactive rebase UI, drag-and-drop merge or rebase, and submodule or LFS management UI.
+**Not in the MVP:** PRs, issue trackers, provider avatars, an interactive rebase UI, drag-and-drop merge or rebase, and submodule or LFS management UI.
 
 **Never:** AI commit messages, AI anything, telemetry, accounts.
 

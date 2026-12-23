@@ -44,6 +44,9 @@ pub struct Palette {
     pub removed_line: Hsla,
     pub added_word: Hsla,
     pub removed_word: Hsla,
+    /// The two sides of a conflict.
+    pub ours: Hsla,
+    pub theirs: Hsla,
     /// The graph's branch lines, by `RowLanes::color` modulo their number.
     pub lanes: Vec<Hsla>,
     syntax: Syntax,
@@ -111,6 +114,8 @@ impl Palette {
             removed_line: hexa(0xf8514926),
             added_word: hexa(0x2ea04366),
             removed_word: hexa(0xf8514966),
+            ours: hex(0x39c5cf),
+            theirs: hex(0xbc8cff),
             lanes: [
                 0x58a6ff, 0x56d364, 0xe3b341, 0xf778ba, 0xbc8cff, 0x39c5cf, 0xf0883e, 0xff7b72,
                 0xa5d6ff, 0x9ece6a,
@@ -158,6 +163,8 @@ impl Palette {
             removed_line: hexa(0xffcecb66),
             added_word: hexa(0x4ac26b73),
             removed_word: hexa(0xff818273),
+            ours: hex(0x1b7c83),
+            theirs: hex(0x8250df),
             lanes: [
                 0x0969da, 0x1a7f37, 0x9a6700, 0xbf3989, 0x8250df, 0x1b7c83, 0xbc4c00, 0xcf222e,
                 0x218bff, 0x4d7c0f,
@@ -242,6 +249,11 @@ fn apply(dark: bool, cx: &mut App) {
         if let Some(family) = mono_font {
             theme.mono_font_family = family;
         }
+        // The code editor has colours of its own.
+        let editor = &mut std::sync::Arc::make_mut(&mut theme.highlight_theme).style;
+        editor.editor_background = Some(palette.background);
+        editor.editor_gutter_background = Some(palette.background);
+        editor.editor_active_line = Some(palette.row_hover);
         theme.radius = px(4.);
         theme.radius_lg = px(6.);
         theme.shadow = false;
