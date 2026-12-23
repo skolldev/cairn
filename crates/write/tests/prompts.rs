@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use cairn_write::{Invocation, JobClass, RunError, Stop};
-use common::{Repo, forward_slashes, git, is_cairns_askpass, ssh_askpass_in};
+use common::{Repo, forward_slashes, git, is_cairns_askpass, local_write, ok, ssh_askpass_in};
 
 /// Far longer than `ssh` takes to refuse a Prompt.
 const HANG: Duration = Duration::from_secs(30);
@@ -349,4 +349,32 @@ fn a_user_s_own_git_askpass_still_answers_git() {
     // Seen red: with the runner setting GIT_ASKPASS to empty whatever the user's environment
     // says.
     assert!(end.stderr.starts_with("asked\n"), "{end:?}");
+}
+
+// A Job would wait on an editor for as long as its window is open.
+#[test]
+fn no_editor_opens_whatever_the_config_names() {
+    let _one = one_at_a_time();
+    let repo = Repo::new();
+    let opened = repo.path.join("opened");
+    let editor = format!("echo opened >> '{}'; false", forward_slashes(&opened));
+    for key in ["core.editor", "sequence.editor"] {
+        ok(local_write(&repo.path, &["config", key, &editor], None));
+    }
+    // The control: with git's own choice of editor, this commit runs the configured one.
+    let control = "alias.control=!env -u GIT_EDITOR git commit --allow-empty";
+    local_write(&repo.path, &["-c", control, "control"], None);
+    assert!(opened.exists(), "the configured editor can run");
+    std::fs::remove_file(&opened).unwrap();
+
+    let out = local_write(&repo.path, &["commit", "--allow-empty"], None);
+    assert!(out.stderr_text().contains("empty commit message"));
+    for message in ["one", "squash! one"] {
+        let commit = ["commit", "-q", "--allow-empty", "-m", message];
+        ok(local_write(&repo.path, &commit, None));
+    }
+    // Both the todo list and the squashed message have an editor.
+    let rebase = ["rebase", "-i", "--root", "--autosquash"];
+    ok(local_write(&repo.path, &rebase, None));
+    assert!(!opened.exists(), "an editor opened");
 }

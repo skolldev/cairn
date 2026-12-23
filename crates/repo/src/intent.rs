@@ -14,8 +14,8 @@ pub enum Intent {
     /// Switch the open repository to this local branch: `git switch`, run as a Local
     /// write Job. It never creates a branch, not even from a remote-tracking one.
     Switch(String),
-    /// Stash and switch: stash the local changes, then make the switch `to` names, as
-    /// [`Intent::Switch`] or [`Intent::SwitchToRemote`] does, as two Local write Jobs. The
+    /// Stash and switch: stash the local changes, then make the switch `to` names, as the
+    /// Intent it stands for does, as two Local write Jobs. The
     /// switch starts only if the stash succeeded, and not once a Quit has begun. `untracked`
     /// stashes untracked files too. [`JobSnapshot::stash_and_switch`] says when a failed
     /// switch offers this.
@@ -91,6 +91,10 @@ pub enum SwitchTarget {
     Branch(String),
     /// A remote-tracking branch, by its full name, as [`Intent::SwitchToRemote`] names it.
     Remote(RefName),
+    /// A commit, as [`LocalWrite::SwitchDetached`] does.
+    Detached(Oid),
+    /// A new branch starting `at`, as [`LocalWrite::CreateBranch`] makes and switches to one.
+    New { name: String, at: Option<String> },
 }
 
 /// Which refs the graph starts from. HEAD always counts.
