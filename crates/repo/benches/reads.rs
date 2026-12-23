@@ -1,7 +1,7 @@
-//! The read paths: refs, full status and the graph with and without a commit-graph, on the small fixture
-//! and, where a machine has it, the Linux kernel. A CI signal, not a Budget
-//! (`CODING_STANDARDS.md`): the kernel never runs in CI, and a Budget comes from a local
-//! harness run before a phase gate.
+//! The read paths: refs, full status, a file's history and blame, and the graph with and without
+//! a commit-graph, on the small fixture and, where a machine has it, the Linux kernel. A CI
+//! signal, not a Budget (`CODING_STANDARDS.md`): the kernel never runs in CI, and a Budget comes
+//! from a local harness run before a phase gate.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use cairn_read::Repo;
-use cairn_repo::{GraphOptions, Intent, Snapshot};
+use cairn_repo::{BlameRequest, FileHistoryRequest, GraphOptions, Intent, RepoPath, Snapshot};
 use common::{
-    Harness, commit_graph_exists, fixture_root, git, open, remove_commit_graph, small_fixture_clone,
+    Harness, commit_graph_exists, fixture_root, git, open, remove_commit_graph,
+    small_fixture_clone, tip,
 };
 use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, Criterion, SamplingMode, criterion_group, criterion_main};
@@ -24,6 +25,7 @@ fn benches_for(
     group: &mut BenchmarkGroup<WallTime>,
     graph: Option<&Path>,
     no_graph: Option<&Path>,
+    file: &str,
 ) {
     if let Some(repo) = graph.or(no_graph) {
         group.bench_function("refs", |b| {
@@ -36,6 +38,34 @@ fn benches_for(
             b.iter(|| {
                 harness.service.drain();
                 open(&harness, repo)
+            })
+        });
+        let path = RepoPath::new(file);
+        // From a commit, so that nothing but the Intent asks for either.
+        let head = Some(tip(repo, "HEAD"));
+        group.bench_function("file_history", |b| {
+            b.iter(|| {
+                let request = FileHistoryRequest {
+                    path: path.clone(),
+                    from: head.clone(),
+                };
+                harness.service.send(Intent::ShowFileHistory(Some(request)));
+                harness.drain_until(|s| {
+                    matches!(s, Snapshot::FileHistory(s) if s.result.as_ref().unwrap().complete)
+                })
+            })
+        });
+        group.bench_function("blame", |b| {
+            b.iter(|| {
+                let request = BlameRequest {
+                    path: path.clone(),
+                    at: head.clone(),
+                    ignore_whitespace: false,
+                };
+                harness.service.send(Intent::ShowBlame(Some(request)));
+                harness.drain_until(
+                    |s| matches!(s, Snapshot::Blame(s) if s.result.as_ref().unwrap().complete),
+                )
             })
         });
     }
@@ -77,7 +107,12 @@ fn small(c: &mut Criterion) {
     group
         .sample_size(20)
         .measurement_time(Duration::from_secs(3));
-    benches_for(&mut group, Some(&graph), Some(&no_graph));
+    benches_for(
+        &mut group,
+        Some(&graph),
+        Some(&no_graph),
+        "crates/core/main.rs",
+    );
     group.finish();
 }
 
@@ -117,7 +152,12 @@ fn kernel(c: &mut Criterion) {
         .sample_size(10)
         .sampling_mode(SamplingMode::Flat)
         .measurement_time(Duration::from_secs(30));
-    benches_for(&mut group, graph.as_deref(), no_graph.as_deref());
+    benches_for(
+        &mut group,
+        graph.as_deref(),
+        no_graph.as_deref(),
+        "mm/slub.c",
+    );
     group.finish();
 }
 

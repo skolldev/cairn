@@ -305,15 +305,13 @@ fn the_configs_list_of_commits_to_ignore_and_the_whitespace_asked_about_are_left
     let harness = Harness::start();
     open(&harness, &repo);
     let mut request = request("file.c", None);
-    assert_eq!(
-        subjects(&show(&harness, &request)),
-        ["add", "format", "add"]
-    );
-
     request.ignore_whitespace = true;
     // Seen red: without `-w`.
     assert_eq!(subjects(&show(&harness, &request)), ["add"; 3]);
     request.ignore_whitespace = false;
+    let blame = show(&harness, &request);
+    assert_eq!(subjects(&blame), ["add", "format", "add"]);
+
     std::fs::write(
         repo.join(".git-blame-ignore-revs"),
         format!("{formatted}\n"),
@@ -323,8 +321,12 @@ fn the_configs_list_of_commits_to_ignore_and_the_whitespace_asked_about_are_left
         &repo,
         &["config", "blame.ignoreRevsFile", ".git-blame-ignore-revs"],
     );
-    // Seen red: asking again answered from the last blame, whose file and HEAD are the same.
-    assert_eq!(subjects(&show(&harness, &request)), ["add"; 3]);
+    send(&harness, &request);
+    // Not the first answer: the new config refreshes too. Seen red: asking again answered from
+    // the last blame, whose file and HEAD are the same.
+    whole(&mut Seen::default(), &harness, &request, |blame| {
+        subjects(blame) == ["add"; 3]
+    });
 }
 
 /// git converts a working tree file before it compares it, and so do the lines shown.
@@ -456,10 +458,9 @@ fn a_file_that_isnt_there_is_an_error_in_words() {
 
 /// The contents of a file at a tag of a commit only the slowed remote has wait there.
 #[test]
-fn a_newer_question_and_an_open_stop_the_blame_being_read() {
+fn a_newer_question_stops_the_blame_being_read() {
     let f = slow_remote();
     let tag = Oid::from_hex(tag_needing_the_remote(&f, "refs/held/blame"));
-    let (_other_dir, other) = small_fixture_clone();
     let harness = Harness::start();
     let _release = Release(&f.release);
     open(&harness, &f.repo);
@@ -469,12 +470,6 @@ fn a_newer_question_and_an_open_stop_the_blame_being_read() {
 
     // Seen red: `Running::Finish` for a new question, which waits for the release.
     show(&harness, &request("Cargo.toml", Some(tip(&f.repo, "HEAD"))));
-
-    send(&harness, &held);
-    wait_for_wrapper_runs(&f.log, 2);
-    open(&harness, &other);
-    // Seen red: the Slot left out of `Reads::opened`.
-    show(&harness, &request("Cargo.toml", None));
 }
 
 #[test]

@@ -69,17 +69,19 @@ impl FileCommit {
     }
 }
 
-/// The last whole history that started from HEAD, and the commit HEAD was. A refresh after which
-/// HEAD hasn't moved walks nothing.
+/// The last whole history that started from HEAD, and where: the commit HEAD was, and the file's
+/// path in it. A refresh that starts there again walks nothing.
 #[derive(Default)]
-pub(crate) struct Last(Mutex<Option<(Oid, FileHistory)>>);
+pub(crate) struct Last(Mutex<Option<(Start, FileHistory)>>);
+
+type Start = (Oid, RepoPath);
 
 impl Last {
     pub(crate) fn forget(&self) {
         *self.0.lock().unwrap() = None;
     }
 
-    fn of(&self, request: &FileHistoryRequest) -> Option<(Oid, FileHistory)> {
+    fn of(&self, request: &FileHistoryRequest) -> Option<(Start, FileHistory)> {
         let last = self.0.lock().unwrap().clone();
         last.filter(|(_, history)| history.request == *request)
     }
@@ -95,10 +97,14 @@ pub(crate) fn read(
     publish: &mut dyn FnMut(FileHistory),
 ) -> Result<FileHistory, String> {
     let stop = job.cli_stop();
+    let git = Reader::new(path, stop);
     let start = match &request.from {
-        Some(from) => from.clone(),
+        Some(from) => (from.clone(), request.path.clone()),
         None => match head(path, stop)? {
-            Some(head) => head,
+            Some(head) => {
+                let name = git.name_at_head(&head, &request.path)?;
+                (head, name)
+            }
             None => {
                 return Ok(FileHistory {
                     request: request.clone(),
@@ -114,11 +120,7 @@ pub(crate) fn read(
     {
         return Ok(history.clone());
     }
-    let git = Reader::new(path, stop);
-    let name = match request.from {
-        None => git.name_at_head(&start, &request.path)?,
-        Some(_) => request.path.clone(),
-    };
+
     let mut progress = |commits| {
         // A history already shown would shrink under the user, and grow back.
         if shown.is_none() {
@@ -143,7 +145,7 @@ pub(crate) fn read(
             counting: false,
             uncountable: false,
         }
-        .run(&events, start.clone(), name, &mut progress)
+        .run(&events, start.clone(), &mut progress)
         // The gits still running are for an answer nobody gets. The scope waits for them.
         .inspect_err(|_| stop.stop())
     })?;
@@ -219,8 +221,7 @@ impl<'scope, 'env> Walk<'scope, 'env> {
     fn run(
         mut self,
         events: &Receiver<Event>,
-        start: Oid,
-        name: RepoPath,
+        (start, name): Start,
         progress: &mut dyn FnMut(Vec<Arc<FileCommit>>),
     ) -> Result<Vec<Arc<FileCommit>>, String> {
         self.follow(start, name, None);

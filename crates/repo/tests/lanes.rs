@@ -1,5 +1,5 @@
 //! The Background lane: a long walk for the graph never takes Interactive capacity, and it stops
-//! as soon as nobody wants its answer.
+//! as soon as nobody wants its answer. So do a file's history and a blame.
 //!
 //! A walk is held the way git itself would be slow: its `git rev-list` needs a commit that
 //! only a slowed promisor remote has. See [`held_walk`].
@@ -11,8 +11,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use cairn_repo::{
-    DiffRequest, DiffSource, GraphOptions, Head, Intent, Oid, RefName, RefsSnapshot, RepoPath,
-    Snapshot,
+    BlameRequest, DiffRequest, DiffSource, FileHistoryRequest, GraphOptions, Head, Intent, Oid,
+    RefName, RefsSnapshot, RepoPath, Snapshot,
 };
 use common::{
     Harness, Release, Seen, SlowRemote, git, graph, open, slow_remote, tag_needing_the_remote,
@@ -41,6 +41,40 @@ fn show_held(harness: &Harness, tags: bool) -> GraphOptions {
     };
     harness.service.send(Intent::ShowGraph(options.clone()));
     options
+}
+
+/// Asks for the graph, a file's history and its blame, which all block in the slow remote.
+fn show_everything_held(harness: &Harness, f: &SlowRemote) {
+    show_held(harness, true);
+    let held = Oid::from_hex(git(&f.repo, &["rev-parse", HELD]).trim());
+    let path = RepoPath::new("README.md");
+    let history = FileHistoryRequest {
+        path: path.clone(),
+        from: Some(held.clone()),
+    };
+    harness.service.send(Intent::ShowFileHistory(Some(history)));
+    harness.service.send(Intent::ShowBlame(Some(BlameRequest {
+        path,
+        at: Some(held),
+        ignore_whitespace: false,
+    })));
+    wait_for_wrapper_runs(&f.log, 3);
+}
+
+/// Waits long enough for what was held to have answered once released, and says how much of it
+/// did for the repository at `repo`. Nothing marks an answer that never comes, so the time is
+/// fixed. The control is `a_newer_walk_stops_the_running_one_instead_of_waiting_for_it`, where the
+/// same release lets a walk publish well within it.
+fn answers_after_the_release(harness: &Harness, f: &SlowRemote) -> usize {
+    std::fs::write(&f.release, "").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let answers = harness.service.drain().into_iter().filter(|s| match s {
+        Snapshot::Graph(s) => s.workdir == f.repo,
+        Snapshot::FileHistory(s) => s.workdir == f.repo,
+        Snapshot::Blame(s) => s.workdir == f.repo,
+        _ => false,
+    });
+    answers.count()
 }
 
 /// Whether a graph of these refs has been published.
@@ -198,18 +232,19 @@ fn a_newer_walk_stops_the_running_one_instead_of_waiting_for_it() {
 }
 
 #[test]
-fn opening_another_repository_stops_the_walk() {
+fn opening_another_repository_stops_what_was_read_for_the_one_before() {
     let f = held_walk();
     let (_other_dir, other) = common::small_fixture_clone();
     let harness = Harness::start();
     let _release = Release(&f.release);
     open(&harness, &f.repo);
-    show_held(&harness, true);
-    wait_for_wrapper_runs(&f.log, 1);
+    show_everything_held(&harness, &f);
 
     // Answered in full, its graph included, which waits for the walk before it in the Slot.
-    // Seen red: without the `drop_jobs` in Open, this waits out its timeout.
+    // Seen red: without the `drop_jobs` in `Grapher::opened`, this waits out its timeout.
     open(&harness, &other);
+    // Seen red: without the `drop_jobs` in `Reads::opened`, the history and the blame.
+    assert_eq!(answers_after_the_release(&harness, &f), 0);
 }
 
 #[test]
@@ -218,37 +253,28 @@ fn a_quit_stops_the_walk_and_no_walk_starts_after_it() {
     let harness = Harness::start();
     let _release = Release(&f.release);
     open(&harness, &f.repo);
-    show_held(&harness, true);
-    wait_for_wrapper_runs(&f.log, 1);
+    show_everything_held(&harness, &f);
 
     harness.service.send(Intent::Quit);
-    let mut seen = Seen::default();
-    seen.until(&harness, |seen| {
-        seen.all.iter().any(|s| matches!(s, Snapshot::Quit))
-    });
+    let seen = harness.drain_until(|s| matches!(s, Snapshot::Quit));
     show_held(&harness, false);
-    std::fs::write(&f.release, "").unwrap();
 
-    // Nothing marks a walk that never comes, so this waits a fixed time. The control is
-    // `a_newer_walk_stops_the_running_one_instead_of_waiting_for_it`, where the same release
-    // lets a walk publish well within it. Seen red twice: no `drop_jobs` in `Grapher::close`,
-    // which publishes the first, and leaving the repository open there, which starts the second.
-    std::thread::sleep(Duration::from_secs(2));
-    seen.drain_now(&harness);
-    let graphs = seen.all.iter().filter(|s| matches!(s, Snapshot::Graph(_)));
-    assert_eq!(graphs.count(), 0);
-    assert_eq!(wrapper_runs(&f.log), 1);
+    // Seen red three times: no `drop_jobs` in `Grapher::close` or in `Reads::close`, which
+    // publishes what was held, and leaving the repository open in the first, which starts the
+    // second walk.
+    assert!(!seen.iter().any(|s| matches!(s, Snapshot::Graph(_))));
+    assert_eq!(answers_after_the_release(&harness, &f), 0);
+    assert_eq!(wrapper_runs(&f.log), 3);
 }
 
 /// Closing a window mustn't wait out a walk of a large repository.
 #[test]
-fn dropping_the_service_stops_the_walk_rather_than_waiting_for_it() {
+fn dropping_the_service_stops_what_it_reads_rather_than_waiting_for_it() {
     let f = held_walk();
     let harness = Harness::start();
     let _release = Release(&f.release);
     open(&harness, &f.repo);
-    show_held(&harness, true);
-    wait_for_wrapper_runs(&f.log, 1);
+    show_everything_held(&harness, &f);
 
     let (dropped, has_dropped) = mpsc::channel();
     std::thread::spawn(move || {
@@ -256,10 +282,11 @@ fn dropping_the_service_stops_the_walk_rather_than_waiting_for_it() {
         let _ = dropped.send(());
     });
 
-    // Seen red: without the `drop_jobs` in `RepoService`'s Drop, this times out.
+    // Seen red: without the `drop_jobs` in `RepoService`'s Drop, of the graph, of the history and
+    // of the blame, this times out.
     has_dropped
         .recv_timeout(Duration::from_secs(30))
-        .expect("dropping the service returned with the walk's git still blocked");
+        .expect("dropping the service returned with git still blocked");
 }
 
 /// The operating system's own view of the lanes: what a profiler or `spindump` would show.

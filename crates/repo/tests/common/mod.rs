@@ -244,6 +244,8 @@ pub fn import(repo: &Path, changes: &[&str]) -> Vec<Oid> {
     let export = format!("--export-marks={}", slash(&marks));
     let git = Git::shared().expect("a usable git is installed");
     let import = Invocation::new(JobClass::LocalWrite, repo)
+        // Or git for Windows refuses a name with a `:` in it.
+        .args(["-c", "core.protectNTFS=false"])
         .args(["fast-import", "--quiet", &export])
         .stdin(stream);
     let out = git.run(&import).expect("git runs");

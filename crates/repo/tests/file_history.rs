@@ -345,7 +345,7 @@ fn a_deleted_file_a_binary_one_and_one_whose_mode_changed_have_their_history() {
         history("image.bin"),
         ["change: M image.bin - -", "add: A image.bin - -"]
     );
-    // Seen red: without `--literal-pathspecs`, `code.txt` is here too.
+
     assert_eq!(
         history("c[o]de.txt"),
         [
@@ -365,21 +365,29 @@ fn a_file_that_no_commit_has_has_no_history_until_a_rename_of_it_is_staged() {
     // On an unborn branch.
     let untracked = request("untracked.txt", None);
     assert_eq!(told(&show(&harness, &untracked)), Vec::<String>::new());
+    common::assert_filesystem_events_available(&repo);
 
     std::fs::write(repo.join("tracked.txt"), lines(0..9)).unwrap();
     git(&repo, &["add", "tracked.txt"]);
     at_next_minute(&repo, &["commit", "--quiet", "-m", "add"]);
     git(&repo, &["add", "untracked.txt"]);
-    git(&repo, &["mv", "tracked.txt", "renamed.txt"]);
     assert_eq!(told(&show(&harness, &untracked)), Vec::<String>::new());
-    // Seen red: HEAD asked for the new name, which it doesn't have.
-    let renamed = show(&harness, &request("renamed.txt", None));
-    assert_eq!(told(&renamed), ["add: A tracked.txt 9 0"]);
+    let renamed = request("renamed.txt", None);
+    assert_eq!(told(&show(&harness, &renamed)), Vec::<String>::new());
+
+    git(&repo, &["mv", "tracked.txt", "renamed.txt"]);
+
+    // Seen red twice: HEAD asked for the new name, which it doesn't have, and the last history
+    // kept because HEAD hasn't moved.
+    let history = whole(&mut Seen::default(), &harness, &renamed, |history| {
+        !history.commits.is_empty()
+    });
+    assert_eq!(told(&history), ["add: A tracked.txt 9 0"]);
 }
 
 /// Names no file here can have: an old commit can be from another system.
 #[test]
-fn a_file_is_followed_to_a_name_that_isnt_unicode() {
+fn a_file_is_followed_to_names_that_arent_unicode_or_that_git_reads_as_magic() {
     let (_dir, repo) = new_repo();
     let commits = import(
         &repo,
@@ -387,6 +395,7 @@ fn a_file_is_followed_to_a_name_that_isnt_unicode() {
             "M 100644 inline \"caf\\351.txt\"\ndata 9\none\ntwo\n\n",
             "M 100644 inline \"caf\\351.txt\"\ndata 15\none\ntwo\nthree\n\n",
             "R \"caf\\351.txt\" \"new \\303\\251.txt\"\n",
+            "M 100644 inline odd.txt\ndata 4\none\n\nM 100644 inline :odd.txt\ndata 4\ntwo\n\n",
         ],
     );
     let harness = Harness::start();
@@ -403,6 +412,10 @@ fn a_file_is_followed_to_a_name_that_isnt_unicode() {
         removed: 0,
     };
     assert_eq!(old.lines, Some(LineCount::Counted(counted)));
+
+    // Seen red: without `--literal-pathspecs`, which finds a magic nobody knows in it.
+    let magic = show(&harness, &request(":odd.txt", None));
+    assert_eq!(told(&magic), ["change 3: A :odd.txt 1 0"]);
 }
 
 #[test]
@@ -440,10 +453,9 @@ fn a_history_from_head_grows_with_it_and_one_from_a_commit_doesnt() {
 
 /// `git log` from a tag of a commit only the slowed remote has waits there.
 #[test]
-fn a_newer_question_and_an_open_stop_the_history_being_read() {
+fn a_newer_question_stops_the_history_being_read() {
     let f = slow_remote();
     let tag = Oid::from_hex(tag_needing_the_remote(&f, "refs/held/history"));
-    let (_other_dir, other) = small_fixture_clone();
     let harness = Harness::start();
     let _release = Release(&f.release);
     open(&harness, &f.repo);
@@ -454,12 +466,6 @@ fn a_newer_question_and_an_open_stop_the_history_being_read() {
     // Seen red: `Running::Finish` for a new question, which waits for the release.
     let history = show(&harness, &request("README.md", Some(tip(&f.repo, "HEAD"))));
     assert!(!history.commits.is_empty());
-
-    send(&harness, &held);
-    wait_for_wrapper_runs(&f.log, 2);
-    open(&harness, &other);
-    // Seen red: the Slot left out of `Reads::opened`.
-    show(&harness, &request("README.md", None));
 }
 
 #[test]
