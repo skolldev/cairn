@@ -176,8 +176,8 @@ impl RebaseView {
             .on_action(cx.listener(|view, _: &Commit, window, cx| {
                 view.leave_message(window, cx);
             }))
-            .on_action(cx.listener(|view, _: &UndoChange, _, cx| view.undo(cx)))
-            .on_action(cx.listener(|view, _: &RedoChange, _, cx| view.redo(cx)))
+            .on_action(cx.listener(|view, _: &UndoChange, window, cx| view.undo(window, cx)))
+            .on_action(cx.listener(|view, _: &RedoChange, window, cx| view.redo(window, cx)))
             .on_action(cx.listener(|view, _: &StartRebase, _, cx| view.start(cx)))
             .on_action(cx.listener(|view, _: &CancelRebase, window, cx| view.cancel(window, cx)))
     }

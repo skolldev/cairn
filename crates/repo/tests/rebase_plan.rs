@@ -180,6 +180,8 @@ fn a_message_arrives_as_it_was_written_whatever_is_in_it_and_wherever_the_reposi
         ("rebase.instructionFormat", "%an"),
         ("rebase.missingCommitsCheck", "error"),
         ("rebase.autoSquash", "true"),
+        ("rebase.rebaseMerges", "true"),
+        ("rebase.updateRefs", "true"),
     ] {
         let outer = tempfile::tempdir().unwrap();
         let main = outer.path().join("it's the $main one");
@@ -743,6 +745,47 @@ fn merges_are_made_again_around_what_changes() {
     session.succeeds(rebase(sandbox, range.base.as_ref(), &steps));
     assert_eq!(sandbox.id("HEAD^^"), m.second);
     assert_eq!(sandbox.subjects().iter().filter(|s| *s == "S1").count(), 1);
+}
+
+#[test]
+fn a_second_first_commit_stays_one() {
+    let (sandbox, [one, ..]) = five();
+    sandbox.git(&["switch", "--quiet", "--orphan", "apart"]);
+    sandbox.commit("apart.txt", "apart\n", "apart");
+    sandbox.git(&["switch", "--quiet", "main"]);
+    let join = [
+        "merge",
+        "--quiet",
+        "--allow-unrelated-histories",
+        "-m",
+        "join",
+        "apart",
+    ];
+    sandbox.git(&join);
+    let mut session = Session::open(&sandbox.repo);
+    let range = ask(&mut session, RebaseFrom::Commit(one.clone())).unwrap();
+    let steps: Vec<_> = (range.commits.iter())
+        .map(|c| {
+            let id = &c.summary.id;
+            (
+                id,
+                if c.is_merge() {
+                    Pick
+                } else {
+                    reword(&c.message.to_uppercase())
+                },
+            )
+        })
+        .collect();
+    assert_eq!(steps.len(), 7);
+    session.succeeds(rebase(&sandbox, None, &steps));
+    let shape = shape(&sandbox);
+    assert!(
+        shape.contains(&"join < FIVE + APART".to_owned()),
+        "{shape:?}"
+    );
+    assert!(shape.contains(&"APART < ".to_owned()), "{shape:?}");
+    assert!(shape.contains(&"ONE < ".to_owned()), "{shape:?}");
 }
 
 #[test]

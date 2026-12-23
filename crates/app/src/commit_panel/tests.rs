@@ -572,8 +572,6 @@ fn each_step_of_a_rebase_brings_its_own_message(cx: &mut TestAppContext) {
     hermetic();
     let dir = tempfile::tempdir().unwrap();
     let repo = repo_with_commit(dir.path(), "steps");
-    git(&repo, &["config", "user.name", "Cairn Test"]);
-    git(&repo, &["config", "user.email", "test@cairn.invalid"]);
     let commit = |text: &str, message: &str| {
         std::fs::write(repo.join("file.txt"), text).unwrap();
         git(&repo, &["commit", "--quiet", "-am", message]);
@@ -593,11 +591,9 @@ fn each_step_of_a_rebase_brings_its_own_message(cx: &mut TestAppContext) {
         app.draw();
         app.message() == "first of topic"
     });
-    std::fs::write(repo.join("file.txt"), "both\n").unwrap();
-    git(&repo, &["add", "file.txt"]);
-    app.send(Intent::Write(LocalWrite::Continue { message: None }));
-    // Seen red: before the box followed git from one message to the next, the first one stayed,
-    // and would have been committed for the second.
+    // git writes the next step's message over the last one's, and nobody may see it in between.
+    std::fs::write(repo.join(".git/MERGE_MSG"), "second of topic\n").unwrap();
+    // Seen red: the first message stayed, and would have been committed for the second step.
     app.until("the second message has taken its place", |app| {
         app.draw();
         app.message() == "second of topic"

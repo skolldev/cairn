@@ -415,9 +415,8 @@ impl RebaseView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, event: &MouseDownEvent, window, cx| {
-                    window.focus(&view.focus, cx);
-                    let Some(open) = &mut view.open else { return };
-                    open.writing = None;
+                    view.leave_message(window, cx);
+                    let Some(open) = &view.open else { return };
                     let Some(row) = open.plan.row_of(key) else {
                         return;
                     };

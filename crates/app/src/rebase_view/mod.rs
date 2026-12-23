@@ -312,6 +312,7 @@ impl RebaseView {
     }
 
     fn set_action(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_message(window, cx);
         self.change(cx, |open| {
             let rows = open.selected();
             open.change(|plan| plan.set_action(&rows, action));
@@ -339,7 +340,8 @@ impl RebaseView {
         self.reveal_cursor();
     }
 
-    fn undo(&mut self, cx: &mut Context<Self>) {
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_message(window, cx);
         self.change(cx, |open| {
             if let Some(rows) = open.past.pop() {
                 open.future.push(open.plan.rows());
@@ -348,7 +350,8 @@ impl RebaseView {
         });
     }
 
-    fn redo(&mut self, cx: &mut Context<Self>) {
+    fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_message(window, cx);
         self.change(cx, |open| {
             if let Some(rows) = open.future.pop() {
                 open.past.push(open.plan.rows());
@@ -425,7 +428,8 @@ impl RebaseView {
         self.change(cx, |open| {
             let row = open.cursor_row();
             let row = open.plan.target(row).unwrap_or(row);
-            if open.plan.action(row) == Action::Drop || open.plan.problem(row).is_some() {
+            let action = open.plan.action(row);
+            if action == Action::Drop || action.melds() {
                 return;
             }
             if !open.plan.has_message(row) {
@@ -473,9 +477,11 @@ impl RebaseView {
         cx.notify();
     }
 
+    /// Closes the message being written, if there is one, and goes back to the list.
     fn leave_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(open) = &mut self.open {
-            open.writing = None;
+        if let Some(open) = &mut self.open
+            && open.writing.take().is_some()
+        {
             // Nothing was changed after all.
             if open.past.last() == Some(&open.plan.rows()) {
                 open.past.pop();
@@ -644,7 +650,7 @@ impl RebaseView {
                     .icon(IconName::Undo2)
                     .disabled(busy || open.past.is_empty())
                     .tooltip_with_action("Undo", &keys::UndoChange, Some(keys::LIST))
-                    .on_click(cx.listener(|view, _, _, cx| view.undo(cx))),
+                    .on_click(cx.listener(|view, _, window, cx| view.undo(window, cx))),
             )
             .child(
                 Button::new("rebase-redo")
@@ -654,7 +660,7 @@ impl RebaseView {
                     .icon(IconName::Redo2)
                     .disabled(busy || open.future.is_empty())
                     .tooltip_with_action("Redo", &keys::RedoChange, Some(keys::LIST))
-                    .on_click(cx.listener(|view, _, _, cx| view.redo(cx))),
+                    .on_click(cx.listener(|view, _, window, cx| view.redo(window, cx))),
             )
             .into_any_element()
     }

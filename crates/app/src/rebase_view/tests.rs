@@ -200,6 +200,14 @@ fn a_plan_is_made_with_the_keyboard_and_becomes_what_it_showed(cx: &mut TestAppC
     // `two` into `one`, with both messages, `three` away, and `four` above `five`.
     app.press("up s up d up alt-up");
     app.makes(&[("new", "four"), ("new", "five"), ("new", "one")]);
+    // Undo closes a message that is being written, with what was typed.
+    app.press("enter");
+    app.write_text("x");
+    app.makes(&[("new", "fourx"), ("new", "five"), ("new", "one")]);
+    app.click("rebase:undo");
+    assert!(!app.shown("rebase:message-field"));
+    app.makes(&[("new", "four"), ("new", "five"), ("new", "one")]);
+    app.press("p");
     assert!(app.shown(&action(&f, "HEAD~3", "Squash")));
     assert!(app.shown(&action(&f, "HEAD~2", "Drop")));
 

@@ -95,6 +95,7 @@ pub(super) fn fixup_staged(write: &mut Write, into: &Oid, head: &Oid) -> Result<
         });
     }
     let base = rebase::parent(&|args| write.ask(args.iter().copied()), into)?;
+    let update_refs = rebase::moves_branches(&|args| write.ask(args.iter().copied()))?;
     let mut range = Range::after(&|args| write.ask(args.iter().copied()), base.clone())?;
     match range.commits.iter().find(|c| c.summary.id == *into) {
         Some(commit) if commit.is_merge() => {
@@ -121,13 +122,13 @@ pub(super) fn fixup_staged(write: &mut Write, into: &Oid, head: &Oid) -> Result<
     let plan = RebasePlan {
         base,
         steps: steps.collect(),
-        expected_head: fixup,
+        expected_head: fixup.clone(),
         // What isn't staged stays with the user.
         autostash: true,
-        update_refs: false,
+        update_refs,
     };
     let done = rebase(write, &git_dir, &range, &plan, Some(head));
-    if done.is_err() && !git_dir.join("rebase-merge").exists() {
+    if done.is_err() && !in_a_rebase(&git_dir) && head_of(write)? == fixup {
         // git refused, so the changes go back to where they were.
         write.git(["reset", "--quiet", "--soft", head.as_str()])?;
     }
