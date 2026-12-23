@@ -221,6 +221,15 @@ impl DiffView {
             _ => false,
         };
         self.open = file;
+        // Opened again from its list, with as little around the changes as a file opens with.
+        if let Some(open) = self
+            .open
+            .as_ref()
+            .filter(|open| open.context < self.context)
+        {
+            self.context = open.context;
+            self.revealed.clear();
+        }
         if self.open.is_none() {
             self.shown = None;
             self.reset();

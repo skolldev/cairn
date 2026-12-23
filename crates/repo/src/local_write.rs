@@ -254,16 +254,29 @@ pub enum PushRequest {
         /// Its name on the remote.
         to: String,
         set_upstream: bool,
-        /// `--force-with-lease`. The caller confirms this first.
+        /// Replace the remote's branch, but only commits that this branch once had, such as those
+        /// a rebase or an amend rewrote. Anything else there, even if a background fetch has
+        /// brought it here, makes the push fail as [`StaleLease`](crate::PushRejection::StaleLease).
+        /// The caller confirms this first.
         force_with_lease: bool,
         /// Push the annotated tags that point into it too: `--follow-tags`.
         tags: bool,
+    },
+    /// Replace the remote's branch `to` with this one, whatever is lost, as long as it is still at
+    /// `expected`: the commit the user was shown and confirmed. For after a
+    /// [`StaleLease`](crate::PushRejection::StaleLease).
+    Overwrite {
+        branch: String,
+        remote: String,
+        to: String,
+        expected: Oid,
     },
     Tag {
         remote: String,
         tag: String,
     },
-    /// Delete this branch on the remote. The caller confirms this first.
+    /// Delete this branch on the remote, unless it has moved since the last fetch. The caller
+    /// confirms this first.
     DeleteBranch {
         remote: String,
         branch: String,

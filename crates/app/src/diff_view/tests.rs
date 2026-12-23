@@ -182,12 +182,8 @@ fn s_stages_the_hunk_and_goes_on_to_the_next_until_nothing_is_left(cx: &mut Test
     });
     // None after it, so back to the one that is left.
     app.press("s");
-    app.until_diff("nothing is left", |view| {
-        view.shown
-            .as_ref()
-            .is_some_and(|shown| shown.diff.is_none())
-    });
-    assert!(app.shown("diff-state:Nothing left to stage"));
+    // The panel closes a file with nothing left to stage, once it has read that.
+    app.until_diff("nothing is left", |view| view.open.is_none());
     assert_eq!(git(&repo, &["diff"]), "");
 }
 
@@ -353,6 +349,28 @@ fn an_answer_to_another_question_is_ignored(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_with_no_difference_left_says_so_in_place_of_the_old_lines(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    app.workspace.update(app.cx, |workspace, cx| {
+        workspace.diff.update(cx, |view, cx| {
+            let request = view.open.clone().unwrap();
+            view.answered(
+                &Ok(DiffAnswer {
+                    request,
+                    diff: None,
+                }),
+                cx,
+            );
+        });
+    });
+    app.draw();
+    assert!(app.shown("diff-state:Nothing left to stage"));
+}
+
+#[gpui::test]
 fn colours_that_arrive_later_leave_the_chosen_lines_alone(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let repo = changed(dir.path());
@@ -511,11 +529,8 @@ fn showing_what_is_hidden_between_hunks_leaves_the_other_gaps_closed(cx: &mut Te
     let row = app.gutter(1);
     app.click_at(row, Modifiers::default());
     app.press("enter");
-    app.until_diff("everything is staged", |view| {
-        view.shown
-            .as_ref()
-            .is_some_and(|shown| shown.diff.is_none())
-    });
+    app.until_diff("everything is staged", |view| view.open.is_none());
+    assert_eq!(git(&repo, &["diff"]), "");
 }
 
 #[gpui::test]

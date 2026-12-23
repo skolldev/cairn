@@ -343,6 +343,29 @@ impl Render for Workspace {
                 this.selection
                     .update(cx, |selection, cx| selection.close_file(cx));
             }))
+            .on_action(cx.listener(|this, _: &actions::Commit, _, cx| {
+                // The message it would commit has to be in view.
+                if *this.selection.read(cx).selected() == Selected::WorkingTree {
+                    this.commit_panel.update(cx, |panel, cx| panel.commit(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &actions::StageAll, _, cx| {
+                this.commit_panel
+                    .update(cx, |panel, cx| panel.stage_all(cx));
+            }))
+            .on_action(cx.listener(|this, _: &actions::UnstageAll, _, cx| {
+                this.commit_panel
+                    .update(cx, |panel, cx| panel.unstage_all(cx));
+            }))
+            .on_action(
+                cx.listener(|this, _: &actions::FocusCommitMessage, window, cx| {
+                    this.selection.update(cx, |selection, cx| {
+                        selection.select(Selected::WorkingTree, cx)
+                    });
+                    this.commit_panel
+                        .update(cx, |panel, cx| panel.focus_message(window, cx));
+                }),
+            )
             .size_full()
             .relative()
             .flex()
