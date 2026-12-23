@@ -17,6 +17,7 @@ use cairn_write::{Git, Invocation, JobClass, Output, StartGate};
 
 pub(crate) use kept::kept;
 
+use crate::tokens::without_credentials;
 use crate::{LocalWrite, PatchTarget, Refresh, Touched};
 
 /// What a Local write Job runs git with: where, the gate a Force quit closes, and where git's
@@ -95,6 +96,16 @@ impl Write<'_> {
 }
 
 impl LocalWrite {
+    /// The write as Snapshots name it, which are kept, shown and printed.
+    pub(crate) fn without_credentials(&self) -> Self {
+        let mut write = self.clone();
+        if let LocalWrite::AddRemote { url, .. } | LocalWrite::SetRemoteUrl { url, .. } = &mut write
+        {
+            *url = without_credentials(url);
+        }
+        write
+    }
+
     /// Which Slots it can change.
     pub(crate) fn refresh(&self) -> Refresh {
         match self {

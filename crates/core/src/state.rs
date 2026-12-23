@@ -49,7 +49,7 @@ impl InProgress {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Remote {
     pub name: String,
-    /// `remote.<name>.url`, with any password in it removed.
+    /// `remote.<name>.url` without any password in it, and over https with `***` for the username.
     pub url: String,
 }
 

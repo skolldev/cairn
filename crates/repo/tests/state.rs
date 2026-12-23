@@ -251,6 +251,7 @@ const REMOTES: &str = r#"
 	url = https://example.invalid/a:b@c
 "#;
 
+/// Over https no username shows, since `https://<token>@github.com` is a usual way to use one.
 fn assert_the_remotes(state: &RepoState) {
     let remotes: Vec<_> = state
         .remotes
@@ -260,12 +261,12 @@ fn assert_the_remotes(state: &RepoState) {
     assert_eq!(
         remotes,
         [
-            ("Alps", "https://ada@example.invalid/alps.git"),
+            ("Alps", "https://***@example.invalid/alps.git"),
             ("a/b.c", "ssh://git@example.invalid:2222/a@b.git"),
             ("at", "https://example.invalid/a:b@c"),
             ("scp", "git@example.invalid:ada/x.git"),
-            ("token", "https://@example.invalid"),
-            ("zoo", "https://ada@example.invalid/zoo.git"),
+            ("token", "https://***@example.invalid"),
+            ("zoo", "https://***@example.invalid/zoo.git"),
         ]
     );
 }
@@ -277,7 +278,7 @@ fn append_config(repo: &Path, text: &str) {
 }
 
 #[test]
-fn remotes_show_sorted_without_passwords_and_follow_the_terminal() {
+fn remotes_show_sorted_without_logins_and_follow_the_terminal() {
     let sandbox = Sandbox::new();
     assert_filesystem_events_available(&sandbox.repo);
     let mut session = Session::open(&sandbox.repo);

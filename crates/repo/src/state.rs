@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use cairn_write::Output;
 
 use crate::scheduler::JobContext;
+use crate::tokens::without_credentials;
 use crate::{InProgress, Oid, Remote, RepoState, fallback};
 
 /// Asks git something, taking any exit status for an answer.
@@ -325,16 +326,14 @@ fn remote(name: String, url: &str) -> Remote {
     }
 }
 
-/// `https://user:secret@host/path` without `:secret`. The `user@host:path` form of an SSH URL
-/// holds none.
+/// The URL without its password. Over https the username goes too, because it can be a token, and
+/// `***` says there was one. The `user@host:path` form of an SSH URL holds nothing secret.
 fn without_password(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let user = rest[..host_end].rfind('@').map(|at| &rest[..at]);
-    match user.and_then(|user| user.split_once(':').map(|(name, _)| (name, user.len()))) {
-        Some((name, end)) => format!("{scheme}://{name}{}", &rest[end..]),
-        None => url.to_owned(),
+    let shown = without_credentials(url);
+    match shown.split_once("://") {
+        Some((scheme, rest)) if shown != url && scheme.to_ascii_lowercase().starts_with("http") => {
+            format!("{scheme}://***@{rest}")
+        }
+        _ => shown,
     }
 }

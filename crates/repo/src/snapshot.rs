@@ -112,7 +112,8 @@ pub enum JobKind {
     Init {
         path: PathBuf,
     },
-    /// Any other change to the local repository.
+    /// Any other change to the local repository. A remote's URL is without any username or
+    /// password.
     Write(LocalWrite),
 }
 

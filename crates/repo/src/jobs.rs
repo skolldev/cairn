@@ -144,7 +144,7 @@ impl Writes {
     ) {
         let refresh = write.refresh();
         self.queue(
-            JobKind::Write(write.clone()),
+            JobKind::Write(write.without_credentials()),
             span,
             follows,
             move |workdir, gate, output| {

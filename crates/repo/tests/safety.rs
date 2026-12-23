@@ -4,9 +4,12 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use cairn_repo::{Intent, JobState, LocalWrite, Oid, RepoPath, ResetMode, Snapshot, SwitchTarget};
+use cairn_repo::{
+    CommitRequest, Head, Intent, JobKind, JobState, LocalWrite, Oid, RefName, RepoPath, ResetMode,
+    Seen, Snapshot, SwitchTarget,
+};
 use cairn_write::{Git, Invocation, JobClass};
-use common::writing::{Sandbox, put};
+use common::writing::Sandbox;
 use common::{Harness, git};
 
 /// `tracked` is a directory now, with a file git has never seen in it, and a change to `edited`
@@ -177,4 +180,39 @@ fn a_repository_that_could_not_be_watched_is_watched_once_it_is_there() {
     std::fs::write(repo.join("new"), "").unwrap();
     // Seen red: without the second try at watching, nothing said so.
     harness.drain_until(|s| untracked(s) == Some(Ok(vec![RepoPath::new("new")])));
+}
+
+/// Snapshots are kept for the git log, printed when a test or a trace shows one, and hold what the
+/// window draws.
+#[test]
+fn no_snapshot_holds_the_login_of_a_remotes_url() {
+    let mut s = Sandbox::new(&[("a", "1\n")]);
+    for (write, name) in [
+        (
+            LocalWrite::AddRemote {
+                name: "one".to_owned(),
+                url: "https://ghp_secret@example.invalid/r".to_owned(),
+            },
+            "one",
+        ),
+        (
+            LocalWrite::SetRemoteUrl {
+                name: "one".to_owned(),
+                url: "https://me:ghp_secret@example.invalid/r".to_owned(),
+            },
+            "one",
+        ),
+    ] {
+        s.done(write);
+        let url = s.git(&["config", &format!("remote.{name}.url")]);
+        assert!(url.contains("ghp_secret"), "git has it whole: {url}");
+        let shown = s.harness.drain_until(
+            |s| matches!(s, Snapshot::State(s) if !s.result.as_ref().unwrap().remotes.is_empty()),
+        );
+        s.seen.extend(shown);
+    }
+    let seen = format!("{:?}", s.seen);
+    assert!(seen.contains("example.invalid"), "the remote was shown");
+    // Seen red: the Job named the URL as it was given, and the state its username.
+    assert!(!seen.contains("ghp_secret"), "{seen}");
 }
