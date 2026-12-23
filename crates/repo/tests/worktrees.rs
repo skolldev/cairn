@@ -125,13 +125,11 @@ fn a_locked_worktree_stays_and_one_that_is_gone_is_pruned() {
         path: kept.clone(),
         reason: "on a stick, \"mostly\"".to_owned(),
     });
-    let state = session.state_where("the lock", |s| {
-        s.worktrees.len() == 3 && named(s, "kept").locked.is_some()
+    // The reason too: git makes the file before it writes to it.
+    session.state_where("the lock", |s| {
+        s.worktrees.len() == 3
+            && named(s, "kept").locked.as_deref() == Some("on a stick, \"mostly\"")
     });
-    assert_eq!(
-        named(&state, "kept").locked.as_deref(),
-        Some("on a stick, \"mostly\"")
-    );
     let error = session.fails(remove(&kept, false));
     assert!(error.contains("locked"), "{error}");
 
