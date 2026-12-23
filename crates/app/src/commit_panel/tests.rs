@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use cairn_repo::DiffSource;
-use gpui::{Modifiers, TestAppContext};
+use cairn_repo::{DiffSource, JobState};
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 
-use crate::testing::{App, git, hermetic, open, repo_with_commit};
+use crate::testing::{App, Release, block_until, git, hermetic, open, repo_with_commit};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -405,6 +405,86 @@ fn each_repository_keeps_its_draft(cx: &mut TestAppContext) {
 
     app.open_repo(&one.repo);
     app.until("the draft is back", |app| app.message() == "About a");
+}
+
+/// Blocks the next commit in a hook until the returned file exists.
+fn slow_commit(f: &Fixture) -> Release {
+    let release = Release(f._dir.path().join("release"));
+    let block = block_until(&release.0, f._dir.path());
+    hook(&f.repo, "pre-commit", &block);
+    release
+}
+
+#[gpui::test]
+fn what_is_typed_while_git_commits_is_kept(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt"]);
+    git(&f.repo, &["add", "a.txt"]);
+    let release = slow_commit(&f);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Staged:1");
+    app.until_shown("count:Unstaged:0");
+
+    app.type_message("First");
+    app.keys(COMMIT);
+    app.until_shown("commit:button:Committing…");
+    app.cx.simulate_input(" and more");
+    // A second press while git works is not a second commit.
+    app.keys(COMMIT);
+    release.release();
+    app.until_shown("count:Staged:0");
+    // Seen red: clearing the field whatever it holds loses the words.
+    assert_eq!(app.message(), "First and more");
+    assert_eq!(head_message(&f.repo), "First");
+    assert_eq!(app.jobs_seen().len(), 1);
+}
+
+#[gpui::test]
+fn a_commit_that_ends_after_its_repository_was_left_clears_that_draft(cx: &mut TestAppContext) {
+    let one = changed(&["a.txt"]);
+    let two = changed(&["b.txt"]);
+    git(&one.repo, &["add", "a.txt"]);
+    let release = slow_commit(&one);
+    let mut app = open(cx, Some(&one.repo));
+    app.until_shown("count:Staged:1");
+    app.until_shown("count:Unstaged:0");
+    app.type_message("About a");
+    app.keys(COMMIT);
+    app.until_shown("commit:button:Committing…");
+
+    app.open_repo(&two.repo);
+    app.until_shown("status:M:b.txt");
+    app.type_message("About b");
+    release.release();
+    app.until("the commit is done", |app| {
+        matches!(app.jobs_seen().as_slice(), [(_, JobState::Done(Ok(())))])
+    });
+    assert_eq!(app.message(), "About b");
+
+    app.open_repo(&one.repo);
+    app.until_shown("status:clean");
+    app.until("its draft is empty", |app| app.message().is_empty());
+}
+
+#[gpui::test]
+fn files_dragged_to_the_other_list_are_staged(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt", "b.txt", "c.txt"]);
+    let mut app = open(cx, Some(&f.repo));
+    app.until_shown("count:Unstaged:3");
+
+    app.click("status:M:a.txt");
+    app.click_with("status:M:b.txt", Modifiers::shift());
+    let from = app.bounds("status:M:a.txt").unwrap().center();
+    let to = app.bounds("staged").unwrap().center();
+    app.cx
+        .simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    for at in [from + point(px(10.), px(10.)), to] {
+        app.cx
+            .simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+        app.draw();
+    }
+    app.cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    app.until_staged(&f.repo, &["a.txt", "b.txt"]);
 }
 
 #[gpui::test]
