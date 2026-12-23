@@ -50,8 +50,8 @@ pub use cairn_read::repository_around;
 pub use head_moves::{HeadAction, HeadMove};
 pub use intent::{DiffRequest, DiffSource, GraphOptions, Intent, SearchQuery, SwitchTarget};
 pub use local_write::{
-    CommitRequest, LocalWrite, MergeMode, PatchTarget, PullMode, PushRequest, ResetMode, Side,
-    StashRef,
+    CommitRequest, IgnoreFile, IgnoreRule, LocalWrite, MergeMode, PatchTarget, PullMode,
+    PushRequest, ResetMode, Side, StashRef,
 };
 pub use network::PushRejection;
 pub use service::RepoService;

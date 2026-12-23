@@ -156,6 +156,11 @@ pub enum LocalWrite {
     },
     /// Remove the remote and its remote-tracking branches.
     RemoveRemote(String),
+    /// Have git ignore these from now on. A tracked file stays tracked, which the output says.
+    Ignore {
+        rules: Vec<IgnoreRule>,
+        into: IgnoreFile,
+    },
     /// Take back what an earlier Job, or a command in the terminal, did. Fails, changing nothing,
     /// where the repository has moved on since.
     /// [`JobSnapshot::undo`](crate::JobSnapshot::undo) and [`HeadMove`](crate::HeadMove) make it.
@@ -191,6 +196,27 @@ impl LocalWrite {
             other => other.clone(),
         }
     }
+}
+
+/// What [`LocalWrite::Ignore`] ignores.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IgnoreRule {
+    /// This file alone, or everything in this directory when it ends in `/`.
+    Path(RepoPath),
+    /// A line of a `.gitignore` as it is, such as `*.log`.
+    Pattern(String),
+}
+
+/// Where an [`IgnoreRule`] goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IgnoreFile {
+    /// The `.gitignore` at the top of the worktree, for everyone who clones the repository.
+    Root,
+    /// The closest `.gitignore` above each path, or the top one where there is none, and for a
+    /// pattern.
+    Nearest,
+    /// `.git/info/exclude`, for this clone alone.
+    Exclude,
 }
 
 /// What [`LocalWrite::ApplyPart`] does with the part.

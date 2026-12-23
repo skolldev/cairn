@@ -3,6 +3,7 @@
 pub(crate) mod branches;
 mod commit;
 mod discard;
+mod ignore;
 mod index;
 mod integrate;
 mod kept;
@@ -139,6 +140,7 @@ impl LocalWrite {
             | LocalWrite::RemoveRemote(_) => Refresh::Refs,
             LocalWrite::AddRemote { .. } | LocalWrite::SetRemoteUrl { .. } => Refresh::State,
             LocalWrite::MarkResolved(_)
+            | LocalWrite::Ignore { .. }
             | LocalWrite::TakeSide { .. }
             | LocalWrite::OpenMergetool(_) => Refresh::Status,
             // Some change any file, and so can a commit's hooks.
@@ -197,6 +199,7 @@ impl LocalWrite {
             LocalWrite::RenameRemote { from, to } => remotes::rename(write, from, to),
             LocalWrite::SetRemoteUrl { name, url } => remotes::set_url(write, name, url),
             LocalWrite::RemoveRemote(name) => remotes::remove(write, name),
+            LocalWrite::Ignore { rules, into } => ignore::ignore(write, rules, *into),
             LocalWrite::Undo(step) => undo::undo(write, step),
             LocalWrite::WriteCommitGraph => write
                 .git(["commit-graph", "write", "--reachable", "--changed-paths"])
