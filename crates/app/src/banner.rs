@@ -1,6 +1,9 @@
 //! The strip over the panels while git is stopped in the middle of something: what it is, how
 //! far it got, and the ways on.
 
+#[cfg(test)]
+mod tests;
+
 use cairn_repo::{InProgress, JobKind, LocalWrite};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
