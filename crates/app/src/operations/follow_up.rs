@@ -61,6 +61,10 @@ impl Operations {
                 .position(|(kind, _)| *kind == job.kind);
             waiting.map(|at| follow_ups.waiting.remove(at).1)
         };
+        // Another repository can be open by now, and none of this is about that one.
+        if self.repo.read(cx).workdir() != Some(job.workdir.as_path()) {
+            return;
+        }
         match ended {
             Some(Ok(())) => {
                 if let Some(then) = then {

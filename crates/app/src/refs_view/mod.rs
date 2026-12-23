@@ -202,7 +202,20 @@ impl RefsView {
             Some(Ok(refs)) => Some(Tree::new(refs, &self.remotes)),
             _ => None,
         };
+        let at = self.cursor.as_deref().and_then(|id| self.row_of(id));
         self.update_rows(cx);
+        self.selected
+            .retain(|id| self.rows.iter().any(|row| row.id() == *id));
+        // When its row is gone, as after a deletion, the cursor takes the one now in its place.
+        if let (Some(at), Some(id)) = (at, &self.cursor)
+            && self.row_of(id).is_none()
+            && !self.rows.is_empty()
+        {
+            let next = self.rows[at.min(self.rows.len() - 1)].id();
+            self.selected = HashSet::from([next.clone()]);
+            self.anchor = Some(next.clone());
+            self.cursor = Some(next);
+        }
     }
 
     /// The config was read: a remote can have come or gone without a ref changing.
