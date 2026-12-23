@@ -8,7 +8,7 @@
 //! conflict, a `git rebase --continue` in a terminal, or out with it when the step is skipped.
 //! With `exec git commit --amend`, skipping would give it to the commit before.
 //!
-//! See ADR 0015.
+//! See ADR 0016.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
