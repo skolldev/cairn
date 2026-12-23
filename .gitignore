@@ -1,4 +1,5 @@
 /target/
+/dist/
 /scripts/gpui-guard-fixture/target/
 /budget-results/
 /retros/

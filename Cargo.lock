@@ -721,6 +721,7 @@ dependencies = [
  "cairn-read",
  "cairn-repo",
  "cairn-write",
+ "embed-resource",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
@@ -729,6 +730,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -772,6 +774,9 @@ name = "cairn-graph"
 version = "0.0.0"
 dependencies = [
  "cairn-core",
+ "cairn-read",
+ "criterion",
+ "tempfile",
 ]
 
 [[package]]
@@ -779,7 +784,9 @@ name = "cairn-read"
 version = "0.0.0"
 dependencies = [
  "cairn-core",
+ "cairn-write",
  "gix",
+ "tempfile",
 ]
 
 [[package]]
