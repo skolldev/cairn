@@ -4,6 +4,11 @@ name: CI
 on:
   push:
   workflow_dispatch:
+  # GitHub deletes a cache nobody has used for 7 days, and then every push builds GPUI from scratch.
+  # This uses main's often enough to keep them. (After 60 days without a commit, GitHub turns
+  # schedules off.)
+  schedule:
+    - cron: "17 3 */3 * *"
 
 # Rust caches are saved only from main, and branches restore main's. One set is ~6 GB of the
 # repo's 10 GB, so a branch saving its own pushed main's out, and every save took up to 2 minutes.
@@ -15,10 +20,11 @@ env:
 
 jobs:
   # Only cairn-app may depend on GPUI. The dependency graph is resolved for every target,
-  # so one OS is enough. The self-test shows the check fails on deliberate violations.
+  # so one OS is enough: Linux, because macOS runners are scarce. The self-test shows the check
+  # fails on deliberate violations.
   gpui-free:
     name: GPUI-free crates
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - name: Install toolchain from rust-toolchain.toml
@@ -64,6 +70,8 @@ jobs:
         run: ./scripts/test-check-gix-pathspec-top.sh
       - name: Every gix pathspec is anchored at the worktree root
         run: ./scripts/check-gix-pathspec-top.sh
+      - name: check-benches-affected.sh self-test
+        run: ./scripts/test-check-benches-affected.sh
       - name: git-matrix.sh self-test
         run: ./scripts/test-git-matrix.sh
       - name: seen-red.py self-test
@@ -88,12 +96,18 @@ jobs:
   # because numbers from different runners can't be compared. It's a signal that a change got
   # slower, and never evidence for a Budget (CODING_STANDARDS.md). The kernel fixture isn't
   # here, so those benches skip and say so.
+  #
+  # macOS benches run only on main, or when started by hand on a branch, because macOS runners are
+  # scarce and a branch's tests need them more. So "bench regressions (macos-latest)" can't be a
+  # required check: a branch never reports it.
   benches:
     name: bench regressions (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: >-
+          ${{ fromJSON((github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+          && '["macos-latest", "windows-latest"]' || '["windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     env:
       BENCHES: -p cairn-write -p cairn-repo --bench runner --bench reads --locked
@@ -103,39 +117,66 @@ jobs:
           fetch-depth: 0
       - name: Install toolchain from rust-toolchain.toml
         run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Cache the small fixture
-        uses: actions/cache@v4
-        with:
-          path: ~/cairn-fixtures/ripgrep
-          key: fixture-ripgrep-${{ runner.os }}-${{ hashFiles('scripts/fixtures.sh') }}
-      - name: Small fixture
-        shell: bash
-        run: ./scripts/fixtures.sh small
-      - name: Self-tests (deliberate regressions and reused builds must fail)
-        shell: bash
-        run: |
-          ./scripts/test-check-bench-regressions.sh
-          ./scripts/test-check-bench-binaries.sh
       # main compares with what it was before this push, and a branch with where it left
-      # main, or its own parent if it hasn't left. The base builds into its own target
-      # directory: in a shared one, Cargo took the base's build of the workspace crates for the
-      # head's, by mtime, and the head was never benched. It starts from a copy of the cached
-      # dependencies, with the workspace crates removed for the same reason. Its results go to
-      # the head's criterion directory, where the comparison reads both.
-      - name: Bench the base
+      # main, or its own parent if it hasn't left. A push that can't have changed the benches skips
+      # the rest, the cache included: saving one without a build in it would leave main's empty.
+      - name: Pick the base, and whether the benches could have changed
+        id: scope
         shell: bash
         env:
           BEFORE: ${{ github.event.before }}
         run: |
+          # A scheduled run only builds, to keep the cache, and compares with nothing.
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$GITHUB_REF_NAME" = main ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             base="$BEFORE"
           else
             base="$(git merge-base origin/main HEAD)"
             [ "$base" != "$(git rev-parse HEAD)" ] || base="$(git rev-parse HEAD~1)"
           fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          run=true
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            ./scripts/check-benches-affected.sh "$base" cairn-write cairn-repo || {
+              status=$?
+              [ "$status" -eq 3 ] || exit "$status"
+              run=false
+            }
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ steps.scope.outputs.run == 'true' }}
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Cache the small fixture
+        if: ${{ steps.scope.outputs.run == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/cairn-fixtures/ripgrep
+          key: fixture-ripgrep-${{ runner.os }}-${{ hashFiles('scripts/fixtures.sh') }}
+      - name: Small fixture
+        if: ${{ steps.scope.outputs.run == 'true' }}
+        shell: bash
+        run: ./scripts/fixtures.sh small
+      - name: Self-tests (deliberate regressions and reused builds must fail)
+        if: ${{ steps.scope.outputs.run == 'true' }}
+        shell: bash
+        run: |
+          ./scripts/test-check-bench-regressions.sh
+          ./scripts/test-check-bench-binaries.sh
+      # The base builds into its own target directory: in a shared one, Cargo took the base's build
+      # of the workspace crates for the head's, by mtime, and the head was never benched. It starts
+      # from a copy of the cached dependencies, with the workspace crates removed for the same
+      # reason. Its results go to the head's criterion directory, where the comparison reads both.
+      - name: Bench the base
+        if: ${{ steps.scope.outputs.run == 'true' && steps.scope.outputs.base != '' }}
+        shell: bash
+        env:
+          base: ${{ steps.scope.outputs.base }}
+        run: |
           git worktree add --quiet --detach ../cairn-base "$base"
           if [ -f ../cairn-base/crates/repo/benches/reads.rs ]; then
             mkdir -p target
@@ -155,6 +196,7 @@ jobs:
             echo "$base has no benches yet, so there is nothing to compare with"
           fi
       - name: Bench this commit
+        if: ${{ steps.scope.outputs.run == 'true' }}
         shell: bash
         run: |
           ./scripts/clean-workspace-crates.sh
