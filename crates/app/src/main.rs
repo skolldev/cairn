@@ -363,7 +363,7 @@ fn main() {
         fetch::bind_keys(cx);
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(size(px(900.), px(700.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(900.), px(700.)), cx)),
             titlebar: Some(TitlebarOptions {
                 title: Some("Cairn".into()),
                 ..Default::default()
@@ -371,7 +371,7 @@ fn main() {
             focus: true,
             ..Default::default()
         };
-        cx.open_window(options, move |window, cx| {
+        let opening = cx.open_window(options, move |window, cx| {
             #[cfg(feature = "measure")]
             measure::mark(cairn_budget::probe::Mark::Window);
             let workspace = cx.new(|cx| {
@@ -390,8 +390,12 @@ fn main() {
             #[cfg(target_os = "macos")]
             terminate::route_to_close_flow(workspace.read(cx).quit.clone(), window, cx);
             workspace
+        });
+        // Without its window Cairn would run on unseen, so a failure to open it is fatal.
+        cx.spawn(async move |_| {
+            opening.await.expect("open the Cairn window");
         })
-        .expect("open the Cairn window");
+        .detach();
         cx.on_window_closed(|cx, _| exit(cx)).detach();
         cx.activate(true);
     });
