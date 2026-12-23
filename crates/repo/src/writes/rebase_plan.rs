@@ -241,6 +241,11 @@ fn rebase(
             tips.offer_undo(write);
             Ok(())
         }
+        // It is done, but for the changes git had put away.
+        Err(error) if error.contains(super::STILL_STASHED) => {
+            tips.offer_undo(write);
+            Err(error)
+        }
         // A stopped rebase has HEAD somewhere in the middle.
         Err(_) if !in_a_rebase(git_dir) && head_of(write)? != plan.expected_head => {
             Err(MOVED.to_owned())
@@ -741,6 +746,15 @@ pub(super) fn undo(write: &mut Write, undo: &RebaseUndo) -> Result<(), String> {
         if String::from_utf8_lossy(&now.stdout).trim() != branch.from.as_str() {
             return Err(moved(&branch.name));
         }
+    }
+    // Its files would stay as they are, and look like changes that take the commits back.
+    let free = rebase::branches(&|args| write.ask(args.iter().copied()))?;
+    let is_free = |name| free.values().flatten().any(|branch| branch == name);
+    if let Some(branch) = undo.others.iter().find(|branch| !is_free(&branch.name)) {
+        return Err(format!(
+            "{} is checked out in another worktree by now. Nothing was changed.",
+            branch.name.short()
+        ));
     }
     if same_files(write, &undo.head.from, &undo.head.to)? {
         write.git(["reset", "--quiet", "--soft", undo.head.to.as_str()])?;

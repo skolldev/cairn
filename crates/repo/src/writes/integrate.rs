@@ -55,8 +55,12 @@ pub(crate) fn is_dirty(error: &str) -> bool {
 }
 
 pub(super) fn rebase(write: &mut Write, onto: &str) -> Result<(), String> {
+    rebase_with(write, &["--", onto])
+}
+
+fn rebase_with(write: &mut Write, args: &[&str]) -> Result<(), String> {
     let tips = Tips::now(write);
-    write.git(["rebase", "--", onto])?;
+    write.git(["rebase"].iter().chain(args))?;
     if let Some(tips) = tips {
         tips.offer_undo(write);
     }
@@ -145,7 +149,7 @@ pub(super) fn upstream(write: &mut Write, mode: PullMode) -> Result<(), String> 
         PullMode::Rebase if is_unborn(write)? => write.git(["merge", "--ff-only", "@{upstream}"]),
         // `--fork-point` leaves out commits the upstream itself has dropped since, as after a
         // force push, rather than bringing them back.
-        PullMode::Rebase => write.git(["rebase", "--fork-point", "@{upstream}"]),
+        PullMode::Rebase => return rebase_with(write, &["--fork-point", "@{upstream}"]),
     }
     .map(drop)
 }

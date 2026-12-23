@@ -6,8 +6,8 @@ mod common;
 use std::path::Path;
 
 use cairn_repo::{
-    CommitRequest, InProgress, Intent, JobState, LocalWrite, Oid, RebaseAction, RebaseFrom,
-    RebasePlan, RebaseRange, RebaseStep, Snapshot,
+    CommitRequest, InProgress, Intent, JobState, LocalWrite, Oid, PullMode, RebaseAction,
+    RebaseFrom, RebasePlan, RebaseRange, RebaseStep, Snapshot,
 };
 use cairn_write::Git;
 use common::sandbox::{Sandbox, Session, identify, paths};
@@ -1059,4 +1059,122 @@ fn a_plain_rebase_can_be_undone_too() {
     assert_eq!(sandbox.id("HEAD^"), sandbox.id("main"));
     session.succeeds(undo);
     assert_eq!(sandbox.id("HEAD"), before);
+}
+
+/// Ctrl+Z takes what a Job offers first, whatever kind of undo that is.
+#[test]
+fn the_first_undo_offered_brings_back_all_that_a_rebase_moved() {
+    let undo = |session: &mut Session, write: LocalWrite| {
+        let job = session.write(write);
+        assert_eq!(job.state, JobState::Done(Ok(())), "{job:?}");
+        let Some(Intent::Write(undo)) = job.undo().map(|undo| undo.intent) else {
+            panic!("no way back: {job:?}");
+        };
+        session.succeeds(undo);
+    };
+
+    let sandbox = Sandbox::diverged();
+    sandbox.git(&["switch", "--quiet", "topic"]);
+    sandbox.commit("more.txt", "more\n", "more");
+    sandbox.git(&["branch", "below", "HEAD^"]);
+    sandbox.git(&["config", "rebase.updateRefs", "true"]);
+    let before = ["topic", "below"].map(|name| sandbox.id(name));
+    let mut session = Session::open(&sandbox.repo);
+    session.fails(LocalWrite::Rebase {
+        onto: "main".to_owned(),
+    });
+    resolve(&sandbox, &mut session, "both\n");
+    undo(&mut session, go_on());
+    // Seen red: HEAD's branch went back alone.
+    assert_eq!(["topic", "below"].map(|name| sandbox.id(name)), before);
+
+    // Stopped by a conflict, so another Job than the first ends it.
+    let (sandbox, [_, a, _, c]) = overlapping();
+    sandbox.write("file.txt", "c and more\n");
+    sandbox.git(&["add", "file.txt"]);
+    let mut session = Session::open(&sandbox.repo);
+    session.fails(LocalWrite::FixupStaged {
+        into: a,
+        head: c.clone(),
+    });
+    // The next commit doesn't fit what this is resolved to, and the last one does.
+    resolve(&sandbox, &mut session, "a and more\n");
+    session.fails(go_on());
+    resolve(&sandbox, &mut session, "b\n");
+    undo(&mut session, go_on());
+    // Seen red: HEAD was at the fixup commit Cairn had made, with nothing staged.
+    assert_eq!(sandbox.id("HEAD"), c);
+    assert_eq!(sandbox.git(&["status", "--porcelain"]), "M  file.txt");
+}
+
+#[test]
+fn an_undo_moves_no_branch_that_another_worktree_is_on() {
+    let (sandbox, [one, two, three, ..]) = five();
+    sandbox.git(&["branch", "other", two.as_str()]);
+    sandbox.git(&["reset", "--quiet", "--hard", three.as_str()]);
+    let mut session = Session::open(&sandbox.repo);
+    let mut plan = plan(
+        &sandbox,
+        Some(&one),
+        &[(&two, reword("zwei")), (&three, Pick)],
+    );
+    plan.update_refs = true;
+    if ask(&mut session, RebaseFrom::Commit(two))
+        .unwrap()
+        .update_refs
+        .is_none()
+    {
+        return;
+    }
+    let undo = undo_of(&mut session, LocalWrite::RebasePlan(plan));
+    let beside = sandbox.dir.path().join("beside");
+    let beside = beside.to_str().unwrap();
+    sandbox.git(&["worktree", "add", "--quiet", beside, "other"]);
+    let ids = || ["HEAD", "other"].map(|name| sandbox.id(name));
+    let before = ids();
+    // Seen red: `other` moved, and its worktree showed the difference as changes to commit.
+    let error = session.fails(undo);
+    assert!(error.contains("other is checked out"), "{error}");
+    assert_eq!(ids(), before);
+}
+
+#[test]
+fn changes_that_no_longer_fit_after_a_rebase_are_said_to_be_in_the_stash() {
+    let (sandbox, [one, two, three, ..]) = five();
+    sandbox.git(&["reset", "--quiet", "--hard", three.as_str()]);
+    sandbox.write("two.txt", "mine, and not committed\n");
+    let mut session = Session::open(&sandbox.repo);
+    let mut plan = plan(&sandbox, Some(&one), &[(&two, Drop), (&three, Pick)]);
+    plan.autostash = true;
+    let error = session.fails(LocalWrite::RebasePlan(plan));
+    assert_eq!(sandbox.subjects(), ["three", "one"]);
+    // Seen red: "HEAD has moved since these commits were shown. Nothing was changed."
+    assert!(error.contains("safe in the stash"), "{error}");
+    let stashed = sandbox.git(&["show", "stash@{0}:two.txt"]);
+    assert_eq!(stashed, "mine, and not committed");
+}
+
+#[test]
+fn the_undo_of_a_pull_brings_back_the_branches_its_rebase_moved() {
+    let sandbox = Sandbox::diverged();
+    sandbox.git(&["switch", "--quiet", "topic"]);
+    sandbox.git(&["reset", "--quiet", "--hard", "HEAD^"]);
+    for name in ["lower", "upper"] {
+        sandbox.commit(&format!("{name}.txt"), "new\n", name);
+    }
+    sandbox.git(&["branch", "below", "HEAD^"]);
+    sandbox.git(&["branch", "--quiet", "--set-upstream-to=main"]);
+    sandbox.git(&["config", "rebase.updateRefs", "true"]);
+    let ids = || ["topic", "below"].map(|name| sandbox.id(name));
+    let before = ids();
+    let mut session = Session::open(&sandbox.repo);
+    let job = session.write(LocalWrite::IntegrateUpstream(PullMode::Rebase));
+    assert_eq!(job.state, JobState::Done(Ok(())), "{job:?}");
+    assert_ne!(ids()[0], before[0]);
+    let Some(Intent::Write(undo)) = job.undo().map(|undo| undo.intent) else {
+        panic!("no way back: {job:?}");
+    };
+    session.succeeds(undo);
+    // Seen red: `below` stayed at its copy.
+    assert_eq!(ids(), before);
 }

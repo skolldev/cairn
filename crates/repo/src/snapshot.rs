@@ -323,13 +323,20 @@ impl JobSnapshot {
                 intent: self.restore_discarded()?,
             })
         };
-        let rebased = || {
-            Some(Undo {
-                what: "Undo the rebase".to_owned(),
-                intent: self.undo_rebase()?,
-            })
-        };
-        self.undo.clone().or_else(discarded).or_else(rebased)
+        let rebased = self.undo_rebase().map(|intent| Undo {
+            what: "Undo the rebase".to_owned(),
+            intent,
+        });
+        // More than HEAD moved, or what is one commit now was staged before.
+        let whole = rebased.clone().filter(|undo| match &undo.intent {
+            Intent::Write(LocalWrite::UndoRebase(back)) => {
+                !back.others.is_empty() || back.staged_on.is_some()
+            }
+            _ => false,
+        });
+        (whole.or_else(|| self.undo.clone()))
+            .or_else(discarded)
+            .or(rebased)
     }
 
     /// Undoes what this Job discarded or wrote over, if it has ended and kept a copy.
@@ -384,11 +391,12 @@ impl JobSnapshot {
     /// stopped is finished by the Job that went on with it.
     pub fn undo_rebase(&self) -> Option<Intent> {
         let finishes = matches!(
-            self.kind,
-            JobKind::Write(
+            self.write(),
+            Some(
                 LocalWrite::RebasePlan(_)
                     | LocalWrite::FixupStaged { .. }
                     | LocalWrite::Rebase { .. }
+                    | LocalWrite::IntegrateUpstream(_)
                     | LocalWrite::Continue { .. }
                     | LocalWrite::Skip
             )
