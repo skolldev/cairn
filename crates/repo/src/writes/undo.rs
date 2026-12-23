@@ -206,8 +206,20 @@ impl Before {
     }
 }
 
-/// Where HEAD is now.
+/// Where HEAD is now. gix answers in well under a millisecond, and this runs before and after
+/// every commit: a git process each time took a commit over its Budget.
 pub(super) fn position(write: &Write) -> Result<Position, String> {
+    match cairn_read::Repo::open(write.workdir) {
+        Ok(repo) if !repo.reduced_trust() => match repo.head() {
+            Ok(head) => return Ok(Position::of(head)),
+            Err(error) => tracing::debug!(%error, "gix couldn't read HEAD; asking git"),
+        },
+        _ => {}
+    }
+    position_from_git(write)
+}
+
+fn position_from_git(write: &Write) -> Result<Position, String> {
     // The options count for what comes after them.
     let out = write.ask(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])?;
     let text = String::from_utf8_lossy(&out.stdout);

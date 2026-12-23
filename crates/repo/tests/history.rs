@@ -5,7 +5,7 @@ mod common;
 use std::path::Path;
 
 use cairn_repo::{
-    ChangeKind, CommitDetails, GraphOptions, Intent, LineStats, Oid, RefName, SearchQuery,
+    ChangeKind, CommitDetails, GraphOptions, History, Intent, LineStats, Oid, RefName, SearchQuery,
     SearchResults, Snapshot,
 };
 use common::{Harness, Seen, git, graph, ids, open, small_fixture_clone, write_commit_graph};
@@ -329,4 +329,158 @@ fn a_search_finds_what_a_message_an_author_and_an_id_hold_in_the_graphs_order() 
         2,
         "the author the tests commit as"
     );
+}
+
+/// Every row as it is drawn: the commit, its column and its lines.
+fn picture(history: &History) -> Vec<String> {
+    let rows = history.layout.rows(0..history.layout.len());
+    let ids = (0..).map(|row| history.layout.id(row));
+    ids.zip(rows)
+        .map(|(id, row)| format!("{id} {row:?}"))
+        .collect()
+}
+
+/// After a change only the new commits are read. Whatever the change, the graph has to be the one
+/// that opening the repository now would show.
+#[test]
+fn a_graph_brought_up_to_date_is_the_one_a_fresh_open_shows() {
+    use common::trace;
+    trace::install();
+    let (_dir, repo) = small_fixture_clone();
+    let start = git(&repo, &["symbolic-ref", "--short", "HEAD"])
+        .trim()
+        .to_owned();
+    let start = start.as_str();
+    // A tag of a tree names no commit, and is there throughout.
+    git(&repo, &["tag", "a-tree", "HEAD^{tree}"]);
+    let harness = Harness::start();
+    let mut seen = Seen::default();
+    harness.service.send(Intent::Open(repo.clone()));
+    graph(&mut seen, &harness, |_| true);
+
+    let empty = |message: &str| {
+        git(
+            &repo,
+            &["commit", "--quiet", "--allow-empty", "-m", message],
+        );
+    };
+    let run = |args: &[&str]| {
+        git(&repo, args);
+    };
+    let old = "2001-01-01T00:00:00";
+    type Change<'a> = (&'a str, Box<dyn Fn() + 'a>);
+    let changes: Vec<Change> = vec![
+        ("a commit", Box::new(|| empty("one"))),
+        ("two at once", Box::new(|| (empty("two"), empty("three")).0)),
+        (
+            "an amend",
+            Box::new(|| run(&["commit", "--quiet", "--amend", "--allow-empty", "-m", "3"])),
+        ),
+        (
+            "a branch elsewhere",
+            Box::new(|| {
+                run(&["switch", "--quiet", "-c", "side", "HEAD~5"]);
+                empty("side");
+            }),
+        ),
+        (
+            "a merge",
+            Box::new(|| run(&["merge", "--quiet", "--no-edit", start])),
+        ),
+        (
+            "a deleted branch whose commits go",
+            Box::new(|| {
+                run(&["switch", "--quiet", start]);
+                run(&["branch", "--quiet", "-D", "side"]);
+            }),
+        ),
+        (
+            "a reset",
+            Box::new(|| run(&["reset", "--quiet", "--hard", "HEAD~2"])),
+        ),
+        (
+            "a tag on a commit nothing else has",
+            Box::new(|| {
+                run(&["switch", "--quiet", "--detach"]);
+                empty("tagged");
+                run(&["tag", "-a", "-m", "annotated", "kept"]);
+                run(&["switch", "--quiet", start]);
+            }),
+        ),
+        (
+            "a stash with untracked files",
+            Box::new(|| {
+                std::fs::write(repo.join("README.md"), "stashed\n").unwrap();
+                std::fs::write(repo.join("untracked"), "stashed\n").unwrap();
+                run(&["stash", "--quiet", "-u"]);
+            }),
+        ),
+        (
+            "a dropped stash",
+            Box::new(|| run(&["stash", "drop", "--quiet"])),
+        ),
+        (
+            "a commit from long ago",
+            Box::new(|| {
+                let tree = git(&repo, &["rev-parse", "HEAD^{tree}"]);
+                let scratch = tempfile::tempdir().unwrap();
+                let parent = head(&repo);
+                let made = common::write_commit(
+                    &repo,
+                    scratch.path(),
+                    tree.trim(),
+                    &[&parent],
+                    978_307_200,
+                    old,
+                );
+                run(&["update-ref", "refs/heads/old", &made]);
+            }),
+        ),
+        (
+            "another root",
+            Box::new(|| {
+                run(&["switch", "--quiet", "--orphan", "root"]);
+                empty("root");
+            }),
+        ),
+        (
+            "a renamed branch",
+            Box::new(|| run(&["branch", "-m", "root", "renamed"])),
+        ),
+    ];
+    let mut reused = 0;
+    for (what, change) in changes {
+        change();
+        // The marker: a ref of its own that nothing else moves.
+        let mark = format!("refs/heads/mark-{}", what.replace(' ', "-"));
+        git(&repo, &["update-ref", &mark, "HEAD"]);
+        seen.until(&harness, |seen| {
+            seen.all.iter().rev().any(|s| {
+                matches!(s, Snapshot::Refs(refs) if refs.result.as_ref()
+                    .is_ok_and(|refs| refs.local.iter().any(|b| b.name.as_str() == mark)))
+            })
+        });
+        let fresh = Harness::start();
+        fresh.service.send(Intent::Open(repo.clone()));
+        let fresh = picture(&graph(&mut Seen::default(), &fresh, |_| true));
+        // Seen red: without the check that nothing went, after the dropped stash, and with commits as old
+        // as the first row put above it, after the branch elsewhere.
+        let same = |seen: &Seen| {
+            seen.all.iter().rev().any(|s| {
+                matches!(s, Snapshot::Graph(graph) if graph.result.as_ref()
+                    .is_ok_and(|history| history.complete && picture(history) == fresh))
+            })
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !same(&seen) {
+            assert!(std::time::Instant::now() < deadline, "after {what}");
+            seen.drain_now(&harness);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        seen.all.clear();
+        // The next commit is a second newer, so that it is added to the graph that is there.
+        std::thread::sleep(std::time::Duration::from_millis(1_000));
+        reused += 1;
+    }
+    assert_eq!(reused, 13);
 }

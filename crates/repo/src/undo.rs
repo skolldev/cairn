@@ -1,5 +1,6 @@
 //! Taking back what a Job did, as data for the UI. How each step runs: `writes::undo`.
 
+use crate::Head;
 #[cfg(doc)]
 use crate::JobSnapshot;
 use crate::{ConflictSeen, InProgress, Intent, LocalWrite, Oid, RepoPath, Side, SwitchTarget};
@@ -39,6 +40,21 @@ pub struct Position {
     pub branch: Option<String>,
     /// `None` before the branch's first commit.
     pub at: Option<Oid>,
+}
+
+impl Position {
+    pub(crate) fn of(head: Head) -> Self {
+        match head {
+            Head::Branch { name, target } => Self {
+                branch: name.is_local_branch().then(|| name.short().to_owned()),
+                at: target,
+            },
+            Head::Detached { target } => Self {
+                branch: None,
+                at: Some(target),
+            },
+        }
+    }
 }
 
 /// What [`LocalWrite::Undo`] takes back. [`JobSnapshot::undo`] and

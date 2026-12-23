@@ -35,7 +35,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-pub use cairn_core::{CommitSummary, Oid, RefName, Refs, RepoPath};
+pub use cairn_core::{CommitSummary, Head, Oid, RefName, Refs, RepoPath};
 
 /// A gix error, as text. The Repo service can retry through git.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +114,11 @@ impl Repo {
     /// The submodules `.gitmodules` in the worktree names, or the index's when it isn't there.
     pub fn submodules(&self) -> Result<Vec<ModuleConfig>, ReadError> {
         submodules::read(&self.0.to_thread_local())
+    }
+
+    /// Where HEAD points, without reading any other ref.
+    pub fn head(&self) -> Result<Head, ReadError> {
+        refs::head(&self.0.to_thread_local())
     }
 
     /// Every ref Cairn shows: local and remote branches, tags, stashes and HEAD.

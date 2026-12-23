@@ -1,5 +1,9 @@
-//! The graph Slot: the history walk and its lanes, laid out again whenever a ref moves.
+//! The graph Slot: the history walk and its lanes, laid out again whenever a ref moves. Commits
+//! on top of a history already read are added to it without another walk ([`walked`]).
 
+mod walked;
+
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -10,6 +14,8 @@ use cairn_read::WalkOptions;
 use cairn_write::Stop;
 
 use crate::scheduler::{JobContext, Lane, Running, Slot};
+use walked::{Recorder, Walked};
+
 use crate::{GraphOptions, Head, History, Oid, Outbox, RefName, Refs, SlotSnapshot, fallback};
 
 /// How many rows a repository's first graph shows before its walk has reached everything: a
@@ -33,7 +39,7 @@ struct State {
     /// From the newest Refs read of the open repository.
     tips: Option<Tips>,
     /// The newest graph of the open repository with every row in it.
-    whole: Option<Layout>,
+    whole: Option<Arc<Walked>>,
     /// The last walk failed, so none will follow until something moves.
     failed: bool,
 }
@@ -42,6 +48,7 @@ struct State {
 #[derive(Clone, PartialEq, Eq)]
 struct Tips {
     head: Option<Oid>,
+    /// Each with the commit a tag names, where it names one.
     refs: Vec<(RefName, Oid)>,
     stashes: Vec<Oid>,
 }
@@ -57,10 +64,26 @@ impl Tips {
             refs: named
                 .into_iter()
                 .flatten()
-                .map(|entry| (entry.name.clone(), entry.target.clone()))
+                .map(|entry| {
+                    let target = entry.peeled.as_ref().unwrap_or(&entry.target);
+                    (entry.name.clone(), target.clone())
+                })
                 .collect(),
             stashes: refs.stashes.iter().map(|s| s.target.clone()).collect(),
         }
+    }
+
+    /// Those a graph with these options starts from.
+    fn commits(&self, options: &GraphOptions) -> HashSet<Oid> {
+        let shown = |name: &RefName| match name {
+            name if name.is_local_branch() => true,
+            name if name.is_remote_branch() => options.remotes,
+            _ => options.tags,
+        };
+        let refs = self.refs.iter().filter(|(name, _)| shown(name));
+        let stashes = self.stashes.iter().filter(|_| options.stashes);
+        let named = refs.map(|(_, target)| target).chain(stashes);
+        named.chain(&self.head).cloned().collect()
     }
 }
 
@@ -137,7 +160,7 @@ impl Grapher {
                     break;
                 }
                 if let Some(whole) = &state.whole {
-                    return Ok(Some(whole.clone()));
+                    return Ok(Some(whole.layout.clone()));
                 }
                 if state.failed {
                     return Err("the history couldn't be read".to_owned());
@@ -163,7 +186,7 @@ impl Grapher {
         let asked = asked.clone();
         let _entered = asked.clone().entered();
         self.slot.submit(running, cause, move |job| {
-            grapher.walk(path, options, tips.head, job, asked);
+            grapher.walk(path, options, tips, job, asked);
         });
     }
 
@@ -172,11 +195,12 @@ impl Grapher {
         &self,
         path: PathBuf,
         options: GraphOptions,
-        head: Option<Oid>,
+        tips: Tips,
         job: &JobContext,
         asked: tracing::Span,
     ) {
-        let first = self.state.lock().unwrap().whole.is_none();
+        let shown = self.state.lock().unwrap().whole.clone();
+        let first = shown.is_none();
         let commit_graph = cairn_read::Repo::open(&path)
             .and_then(|repo| repo.has_commit_graph())
             .unwrap_or(false);
@@ -206,14 +230,22 @@ impl Grapher {
                 publish(Ok((layout, false)));
             }
         };
-        let walked =
-            with_gix(&path, &options, head.as_ref(), job, first, &mut progress).or_else(|error| {
+        let extended = shown.and_then(|shown| {
+            let repo = cairn_read::Repo::open(&path).ok()?;
+            shown.extended(&repo, &tips, &options, job.gix_interrupt())
+        });
+        tracing::debug!(extended = extended.is_some(), "history");
+        let walked = match extended {
+            Some(extended) => Ok(extended),
+            None => with_gix(&path, &options, &tips, job, first, &mut progress).or_else(|error| {
                 if !job.is_current() {
                     return Err(error);
                 }
                 tracing::warn!(%error, "gix couldn't walk the history; asking git");
-                with_git(&path, &options, head.as_ref(), job.cli_stop())
-            });
+                with_git(&path, &options, &tips, job.cli_stop())
+            }),
+        };
+        let walked = walked.map(Arc::new);
         if !job.is_current() {
             return;
         }
@@ -224,25 +256,26 @@ impl Grapher {
                 state.whole = walked.as_ref().ok().cloned();
             }
         }
-        publish(walked.map(|layout| (layout, true)));
+        publish(walked.map(|walked| (walked.layout.clone(), true)));
     }
 }
 
 fn with_gix(
     path: &Path,
-    options: &GraphOptions,
-    head: Option<&Oid>,
+    shown: &GraphOptions,
+    tips: &Tips,
     job: &JobContext,
     first: bool,
     progress: &mut dyn FnMut(Layout),
-) -> Result<Layout, String> {
+) -> Result<Walked, String> {
+    let head = tips.head.as_ref();
     let message = |e: cairn_read::ReadError| e.message().to_owned();
     let repo = cairn_read::Repo::open(path).map_err(message)?;
     let options = WalkOptions {
-        include_remotes: options.remotes,
-        include_tags: options.tags,
-        include_stashes: options.stashes,
-        only: (!options.only.is_empty()).then(|| options.only.clone()),
+        include_remotes: shown.remotes,
+        include_tags: shown.tags,
+        include_stashes: shown.stashes,
+        only: (!shown.only.is_empty()).then(|| shown.only.clone()),
     };
     if first {
         let mut builder = start(head);
@@ -253,31 +286,32 @@ fn with_gix(
         .map_err(message)?;
         progress(builder.finish());
     }
-    let mut builder = start(head);
+    let mut history = Recorder::new(head);
     let mut published = Instant::now();
     repo.walk_commits(&options, job.gix_interrupt(), |id, parents| {
-        builder.push(id, parents);
+        history.push(id, parents);
         // The clock costs more than a row, so it is read now and then.
-        if builder.len().is_multiple_of(4096) && published.elapsed() >= PUBLISH {
-            progress(builder.snapshot());
+        if history.len().is_multiple_of(4096) && published.elapsed() >= PUBLISH {
+            progress(history.snapshot());
             published = Instant::now();
         }
         ControlFlow::Continue(())
     })
     .map_err(message)?;
-    Ok(builder.finish())
+    Ok(history.finish(tips.commits(shown)))
 }
 
 /// The same through `git rev-list`, for a repository gix can't read, such as one with grafts.
 fn with_git(
     path: &Path,
     options: &GraphOptions,
-    head: Option<&Oid>,
+    tips: &Tips,
     stop: &Stop,
-) -> Result<Layout, String> {
-    let mut builder = start(head);
+) -> Result<Walked, String> {
+    let head = tips.head.as_ref();
+    let mut history = Recorder::new(head);
     if head.is_none() && options.only.is_empty() && !options.remotes && !options.tags {
-        return Ok(builder.finish());
+        return Ok(history.finish(tips.commits(options)));
     }
     let mut from: Vec<&str> = Vec::new();
     if head.is_some() {
@@ -298,9 +332,9 @@ fn with_git(
         ids.clear();
         ids.extend(line.split(|&b| b == b' ').map(unhex));
         let parents: Vec<&[u8]> = ids[1..].iter().map(Vec::as_slice).collect();
-        builder.push(&ids[0], &parents);
+        history.push(&ids[0], &parents);
     }
-    Ok(builder.finish())
+    Ok(history.finish(tips.commits(options)))
 }
 
 /// A layout with its first row, the working tree as a child of HEAD (ADR 0012).
