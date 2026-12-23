@@ -274,6 +274,32 @@ fn lines_of_a_file_that_changed_meanwhile_are_not_staged_and_the_new_diff_shows(
 }
 
 #[gpui::test]
+fn a_hunk_git_could_not_stage_can_be_staged_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let row = app.gutter(1);
+    app.click_at(row, Modifiers::default());
+    // As if another git were at work.
+    let lock = repo.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    app.press("s");
+    app.until("git refused", |app| {
+        let jobs = app.jobs_seen();
+        jobs.iter()
+            .any(|(_, state)| matches!(state, JobState::Done(Err(_))))
+    });
+    std::fs::remove_file(&lock).unwrap();
+    // Seen red with a failed Job not heard of: the diff waited for it for ever.
+    app.press("s");
+    app.until_diff("the hunk is staged", |view| {
+        view.document()
+            .is_some_and(|document| document.parts.len() == 1)
+    });
+}
+
+#[gpui::test]
 fn a_line_of_an_untracked_file_is_staged_and_the_rest_is_left_unstaged(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let repo = repo_with_commit(dir.path(), "new");
