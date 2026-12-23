@@ -10,6 +10,7 @@ mod paths;
 mod remotes;
 mod stash;
 mod tags;
+pub(crate) mod undo;
 
 use std::path::Path;
 
@@ -17,7 +18,7 @@ use cairn_write::{Git, Invocation, JobClass, Output, StartGate};
 
 pub(crate) use kept::kept;
 
-use crate::{LocalWrite, PatchTarget, Refresh, Touched};
+use crate::{LocalWrite, PatchTarget, Refresh, Touched, UndoStep};
 
 /// What a Local write Job runs git with: where, the gate a Force quit closes, and where git's
 /// output goes as it is written.
@@ -120,7 +121,13 @@ impl LocalWrite {
                 to: PatchTarget::Discard,
                 ..
             } => Refresh::Status,
-            LocalWrite::StashDrop(_) => Refresh::Refs,
+            LocalWrite::StashDrop(_)
+            | LocalWrite::Undo(
+                UndoStep::RestoreBranch { .. }
+                | UndoStep::RemoveBranch { .. }
+                | UndoStep::RestoreTag { .. }
+                | UndoStep::RestoreStash { .. },
+            ) => Refresh::Refs,
             LocalWrite::CreateBranch { switch: false, .. }
             | LocalWrite::RenameBranch { .. }
             | LocalWrite::DeleteBranch { .. }
@@ -190,6 +197,7 @@ impl LocalWrite {
             LocalWrite::RenameRemote { from, to } => remotes::rename(write, from, to),
             LocalWrite::SetRemoteUrl { name, url } => remotes::set_url(write, name, url),
             LocalWrite::RemoveRemote(name) => remotes::remove(write, name),
+            LocalWrite::Undo(step) => undo::undo(write, step),
             LocalWrite::WriteCommitGraph => write
                 .git(["commit-graph", "write", "--reachable", "--changed-paths"])
                 .map(drop),

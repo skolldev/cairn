@@ -10,7 +10,7 @@ use crate::scheduler::{JobContext, Running, Slot};
 use crate::{
     CommitDetails, DiffRequest, DiffSource, FileChange, GraphOptions, Oid, Outbox, Refresh,
     RepoPath, SearchQuery, SlotSnapshot, Touched, ahead_behind, commits, diff, fallback, graph,
-    narrow, state,
+    head_moves, narrow, state,
 };
 
 /// The Read Job Slots and the outbox, shared with Local write Jobs so they can refresh.
@@ -20,6 +20,7 @@ pub(crate) struct Reads {
     pub(crate) unstaged_slot: Slot,
     pub(crate) untracked_slot: Slot,
     pub(crate) untracked_in_slot: Slot,
+    pub(crate) head_moves_slot: Slot,
     pub(crate) state_slot: Slot,
     pub(crate) commits_slot: Slot,
     pub(crate) commit_slot: Slot,
@@ -48,6 +49,7 @@ pub(crate) struct Shown {
     commit: Option<Oid>,
     diff: Option<DiffRequest>,
     untracked_in: Vec<RepoPath>,
+    head_moves: usize,
     search: Option<SearchQuery>,
 }
 
@@ -60,6 +62,7 @@ impl Reads {
         *self.shown.lock().unwrap() = Shown::default();
         for slot in [
             &self.untracked_in_slot,
+            &self.head_moves_slot,
             &self.commits_slot,
             &self.commit_slot,
             &self.diff_slot,
@@ -80,6 +83,7 @@ impl Reads {
             &self.unstaged_slot,
             &self.untracked_slot,
             &self.untracked_in_slot,
+            &self.head_moves_slot,
             &self.state_slot,
             &self.commits_slot,
             &self.commit_slot,
@@ -138,6 +142,10 @@ impl Reads {
     }
 
     pub(crate) fn refresh_refs(&self, path: &Path, asked: Asked) {
+        let head_moves = self.shown.lock().unwrap().head_moves;
+        if head_moves > 0 {
+            self.submit_head_moves(path, head_moves, asked);
+        }
         let mode = self.read_mode.lock().unwrap().clone();
         let counter = self.counter.clone();
         let grapher = self.grapher.clone();
@@ -256,6 +264,7 @@ impl Reads {
                 pending.unstaged.failed,
                 pending.untracked.failed,
                 pending.untracked_in.failed,
+                pending.head_moves.failed,
                 pending.state.failed,
                 pending.graph.failed,
                 pending.commits.failed,
@@ -269,6 +278,7 @@ impl Reads {
             unstaged,
             untracked,
             untracked_in,
+            head_moves,
             state,
             graph,
             commits,
@@ -307,6 +317,10 @@ impl Reads {
         let shown = self.shown.lock().unwrap();
         if untracked_in {
             self.submit_untracked_in(path, shown.untracked_in.clone(), asked);
+        }
+        // A read of the refs has asked for these again already.
+        if head_moves && !refs {
+            self.submit_head_moves(path, shown.head_moves, asked);
         }
         if commits {
             self.submit_commits(path, shown.commits.clone(), asked);
@@ -376,6 +390,17 @@ impl Reads {
         });
     }
 
+    pub(crate) fn show_head_moves(&self, most: usize, span: &tracing::Span) {
+        self.ask(span, |path, shown, asked| {
+            shown.head_moves = most;
+            if most == 0 {
+                self.head_moves_slot.drop_jobs();
+            } else {
+                self.submit_head_moves(path, most, asked);
+            }
+        });
+    }
+
     pub(crate) fn search(&self, query: Option<SearchQuery>, span: &tracing::Span) {
         self.ask(span, |path, shown, asked| {
             shown.search = query.clone();
@@ -409,6 +434,16 @@ impl Reads {
             asked,
             move |path, job| read_untracked_in(path, job, &mode, &directories),
             |p| &mut p.untracked_in,
+        );
+    }
+
+    fn submit_head_moves(&self, path: &Path, most: usize, asked: Asked) {
+        self.submit(
+            &self.head_moves_slot,
+            path,
+            asked,
+            move |path, job| head_moves::read(path, job, most),
+            |p| &mut p.head_moves,
         );
     }
 

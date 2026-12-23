@@ -86,6 +86,9 @@ pub enum Intent {
     /// place of those named before. [`Snapshot::UntrackedIn`] answers now, and again when they
     /// change. An empty list ends that.
     ShowUntrackedIn(Vec<RepoPath>),
+    /// List what moved HEAD lately, the newest this many, from its reflog.
+    /// [`Snapshot::HeadMoves`] answers now, and again whenever the refs move. 0 ends that.
+    ShowHeadMoves(usize),
     /// Search every commit the graph shows, in the graph's order. [`Snapshot::Search`] answers
     /// with the hits so far, until it is done. `None` ends the search.
     Search(Option<SearchQuery>),

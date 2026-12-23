@@ -12,8 +12,8 @@ use crate::network::{self, PushRejection};
 use crate::writes::branches;
 use crate::{
     AuthFailure, CommitDetails, CommitSummary, DiffRequest, FileChange, FileDiff, GraphOptions,
-    LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery,
-    TokensSnapshot, switch, writes,
+    HeadMove, LocalWrite, Oid, PatchTarget, PushRequest, RefName, Refs, RepoPath, RepoState,
+    SearchQuery, TokensSnapshot, Undo, UndoStep, switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -61,6 +61,8 @@ pub enum Snapshot {
     Search(Arc<SearchSnapshot>),
     /// The accounts Cairn has a token for: the answer to [`Intent::ShowTokens`].
     Tokens(Arc<TokensSnapshot>),
+    /// What moved HEAD lately, newest first: the answer to [`Intent::ShowHeadMoves`].
+    HeadMoves(Arc<HeadMovesSnapshot>),
     /// Where one Job stands: queued, running with its output so far, or done.
     Job(Arc<JobSnapshot>),
     /// A Quit or a Force quit has finished: exit the process. Published once, and after the
@@ -170,6 +172,7 @@ pub struct JobSnapshot {
     pub follows: Option<JobId>,
     /// Nobody asked for it now: a fetch that [`Intent::AutoFetch`] started, which needn't be shown.
     pub automatic: bool,
+    pub(crate) undo: Option<Undo>,
 }
 
 impl JobSnapshot {
@@ -192,6 +195,7 @@ impl JobSnapshot {
                 name: name.clone(),
                 at: at.clone(),
             },
+            JobKind::Write(LocalWrite::Undo(UndoStep::SwitchBack { to, .. })) => to.clone(),
             _ => return None,
         };
         let refusal = switch::refusal(error)?;
@@ -228,6 +232,22 @@ impl JobSnapshot {
             return Vec::new();
         }
         network::remote_links(&self.output)
+    }
+
+    /// Takes back what this Job did, if it succeeded and that can be done without losing anything:
+    /// a commit, an amend, a merge, a rebase, a reset, a switch, a deleted branch or tag, a dropped
+    /// stash, a discard. An undo that moved HEAD offers to go forward again.
+    ///
+    /// An offer stands until something else happens, so it is the newest Job's to make. Taken
+    /// later, its Job fails if the repository has moved on, and changes nothing.
+    pub fn undo(&self) -> Option<Undo> {
+        let discarded = || {
+            Some(Undo {
+                what: "Bring back what was discarded".to_owned(),
+                intent: self.restore_discarded()?,
+            })
+        };
+        self.undo.clone().or_else(discarded)
     }
 
     /// Undoes what this Job discarded, if it has ended and kept a copy.
@@ -291,6 +311,7 @@ pub type CommitsSnapshot = SlotSnapshot<Vec<CommitSummary>>;
 pub type CommitSnapshot = SlotSnapshot<CommitDetails>;
 pub type DiffSnapshot = SlotSnapshot<DiffAnswer>;
 pub type StateSnapshot = SlotSnapshot<RepoState>;
+pub type HeadMovesSnapshot = SlotSnapshot<Vec<HeadMove>>;
 pub type SearchSnapshot = SlotSnapshot<SearchResults>;
 
 /// The untracked files in one directory, which the Untracked list shows as a single `dir/`.

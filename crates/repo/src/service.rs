@@ -82,6 +82,7 @@ impl RepoService {
             unstaged_slot: Slot::new("unstaged", &interactive),
             untracked_slot: Slot::new("untracked", &interactive),
             untracked_in_slot: Slot::new("untracked_in", &interactive),
+            head_moves_slot: Slot::new("head_moves", &interactive),
             state_slot: Slot::new("state", &interactive),
             commits_slot: Slot::new("commits", &interactive),
             commit_slot: Slot::new("commit", &interactive),
@@ -342,6 +343,10 @@ impl RepoService {
                 let span = tracing::info_span!("intent", kind = "show_untracked_in");
                 self.reads.show_untracked_in(directories, &span);
             }
+            Intent::ShowHeadMoves(most) => {
+                let span = tracing::info_span!("intent", kind = "show_head_moves");
+                self.reads.show_head_moves(most, &span);
+            }
             Intent::Search(query) => {
                 let span = tracing::info_span!("intent", kind = "search");
                 self.reads.search(query, &span);
@@ -452,6 +457,7 @@ impl RepoService {
             pending.unstaged.take().map(Snapshot::Unstaged),
             pending.untracked.take().map(Snapshot::Untracked),
             pending.untracked_in.take().map(Snapshot::UntrackedIn),
+            pending.head_moves.take().map(Snapshot::HeadMoves),
             pending.counts.take().map(Snapshot::Counts),
             pending.state.take().map(Snapshot::State),
             pending.graph.take().map(Snapshot::Graph),

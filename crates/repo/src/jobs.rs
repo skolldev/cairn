@@ -12,9 +12,10 @@ use crate::network::{self, Ended, Transfer};
 use crate::scheduler::QueueHandle;
 use crate::tokens::Accounts;
 use crate::writes::Write;
+use crate::writes::undo::Undoable;
 use crate::{
     JobId, JobKind, JobSnapshot, JobState, LocalWrite, Outbox, PullMode, Reads, RefName, Refresh,
-    switch,
+    Undo, switch,
 };
 
 /// What every new Job needs, shared with Jobs that start a Job of their own.
@@ -105,13 +106,15 @@ impl Writes {
         let kind = JobKind::Switch {
             branch: branch.clone(),
         };
-        self.queue(
+        self.queue_undoable(
             kind,
             span,
             follows,
+            Some(Undoable::Switch {
+                makes_branch: false,
+            }),
             move |workdir, gate, output| switch::switch(workdir, &branch, gate, output),
             Refresh::RefsAndStatus,
-            None,
         );
     }
 
@@ -126,13 +129,15 @@ impl Writes {
         let kind = JobKind::SwitchToRemote {
             remote: remote.clone(),
         };
-        self.queue(
+        self.queue_undoable(
             kind,
             span,
             follows,
+            Some(Undoable::Switch {
+                makes_branch: false,
+            }),
             move |workdir, gate, output| switch::switch_to_remote(workdir, &remote, gate, output),
             Refresh::RefsAndStatus,
-            None,
         );
     }
 
@@ -144,10 +149,12 @@ impl Writes {
         follows: Option<JobId>,
     ) {
         let refresh = write.refresh();
-        self.queue(
+        let undoable = Undoable::of(&write);
+        self.queue_undoable(
             JobKind::Write(write.shown()),
             span,
             follows,
+            undoable,
             move |workdir, gate, output| {
                 write.run(&mut Write {
                     workdir,
@@ -156,7 +163,6 @@ impl Writes {
                 })
             },
             refresh,
-            None,
         );
     }
 
@@ -171,10 +177,12 @@ impl Writes {
     ) {
         let write = LocalWrite::IntegrateUpstream(mode);
         let refresh = write.refresh();
-        self.queue(
+        let undoable = Undoable::of(&write);
+        self.queue_undoable(
             JobKind::Write(write.clone()),
             span,
             Some(fetch),
+            undoable,
             move |workdir, gate, output| {
                 let mut run = Write {
                     workdir,
@@ -192,7 +200,6 @@ impl Writes {
                 write.run(&mut run)
             },
             refresh,
-            None,
         );
     }
 
@@ -213,6 +220,7 @@ impl Writes {
                     },
                     &path,
                 )
+                .map(|()| None)
             },
             Refresh::RefsAndStatus,
             None,
@@ -233,8 +241,39 @@ impl Writes {
         refresh: Refresh,
         next: Option<Next>,
     ) {
+        let run = move |workdir: &Path, gate: &StartGate, output: &mut dyn FnMut(&[u8])| {
+            run(workdir, gate, output).map(|()| None)
+        };
         if let Some((job, workdir)) = self.jobs.new_job(kind, span, follows) {
             self.push(job, workdir, run, refresh, next);
+        }
+    }
+
+    /// [`queue`](Self::queue) for a Job that may be taken back once it has succeeded.
+    fn queue_undoable(
+        &self,
+        kind: JobKind,
+        span: tracing::Span,
+        follows: Option<JobId>,
+        undoable: Option<Undoable>,
+        run: impl FnOnce(&Path, &StartGate, &mut dyn FnMut(&[u8])) -> Result<(), String>
+        + Send
+        + 'static,
+        refresh: Refresh,
+    ) {
+        let run = move |workdir: &Path, gate: &StartGate, output: &mut dyn FnMut(&[u8])| {
+            let mut silent = |_: &[u8]| {};
+            let asks = Write {
+                workdir,
+                gate,
+                output: &mut silent,
+            };
+            let before = undoable.and_then(|undoable| undoable.before(&asks));
+            run(workdir, gate, output)?;
+            Ok(before.and_then(|before| before.after(&asks)))
+        };
+        if let Some((job, workdir)) = self.jobs.new_job(kind, span, follows) {
+            self.push(job, workdir, run, refresh, None);
         }
     }
 
@@ -243,7 +282,7 @@ impl Writes {
         &self,
         job: JobPublisher,
         workdir: PathBuf,
-        run: impl FnOnce(&Path, &StartGate, &mut dyn FnMut(&[u8])) -> Result<(), String>
+        run: impl FnOnce(&Path, &StartGate, &mut dyn FnMut(&[u8])) -> Result<Option<Undo>, String>
         + Send
         + 'static,
         refresh: Refresh,
@@ -255,8 +294,10 @@ impl Writes {
             let _entered =
                 tracing::info_span!(parent: &job.span, "local_write_job", id = job.id.0).entered();
             job.publish(JobState::Running, "");
-            let (state, output) =
-                job.run(|output| JobState::Done(run(&workdir, &writes.gate, output)));
+            let mut undo = None;
+            let (state, output) = job.run(|output| {
+                JobState::Done(run(&workdir, &writes.gate, output).map(|offer| undo = offer))
+            });
             writes
                 .jobs
                 .reads
@@ -265,7 +306,7 @@ impl Writes {
                 let id = job.id;
                 writes.jobs.start_next(&workdir, || next(&writes, id));
             }
-            job.publish(state, &output);
+            job.publish_undoable(state, &output, undo);
         });
     }
 }
@@ -455,6 +496,11 @@ impl JobPublisher {
     /// Publishes where the Job stands, without any credentials that git, a hook or a remote wrote
     /// into its output or its error.
     pub(crate) fn publish(&self, state: JobState, output: &str) {
+        self.publish_undoable(state, output, None);
+    }
+
+    /// [`publish`](Self::publish) for a Job that ended, with what takes it back.
+    fn publish_undoable(&self, state: JobState, output: &str, undo: Option<Undo>) {
         let (state, output) = match state {
             JobState::Done(Err(error)) => {
                 (JobState::Done(Err(hide(&error).into_owned())), hide(output))
@@ -472,6 +518,7 @@ impl JobPublisher {
             span: self.span.clone(),
             follows: self.follows,
             automatic: self.automatic,
+            undo,
         }));
     }
 

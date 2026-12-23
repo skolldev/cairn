@@ -272,7 +272,7 @@ impl Bridge {
                         cx.notify();
                     });
                 }
-                Snapshot::UntrackedIn(_) => {}
+                Snapshot::UntrackedIn(_) | Snapshot::HeadMoves(_) => {}
                 Snapshot::Search(search) => {
                     if not_older(&mut self.search_shown, search.generation) {
                         self.views

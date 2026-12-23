@@ -12,6 +12,7 @@ mod credentials;
 mod diff;
 mod fallback;
 mod graph;
+mod head_moves;
 mod intent;
 mod jobs;
 mod local_write;
@@ -29,6 +30,7 @@ mod state;
 mod status;
 mod switch;
 mod tokens;
+mod undo;
 mod watch;
 mod writes;
 
@@ -45,6 +47,7 @@ pub use cairn_diff::{
 };
 pub use cairn_read::repository_around;
 
+pub use head_moves::{HeadAction, HeadMove};
 pub use intent::{DiffRequest, DiffSource, GraphOptions, Intent, SearchQuery, SwitchTarget};
 pub use local_write::{
     CommitRequest, LocalWrite, MergeMode, PatchTarget, PullMode, PushRequest, ResetMode, Side,
@@ -54,11 +57,12 @@ pub use network::PushRejection;
 pub use service::RepoService;
 pub use snapshot::{
     ChangesSnapshot, CommitSnapshot, CommitsSnapshot, Count, Counts, CountsSnapshot, DiffAnswer,
-    DiffSnapshot, Generation, GraphSnapshot, History, JobId, JobKind, JobSnapshot, JobState,
-    RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot,
-    UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
+    DiffSnapshot, Generation, GraphSnapshot, HeadMovesSnapshot, History, JobId, JobKind,
+    JobSnapshot, JobState, RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot,
+    StateSnapshot, UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
 };
 pub use tokens::{Tokens, TokensSnapshot};
+pub use undo::{MoveBack, Operation, Position, Undo, UndoStep};
 
 pub(crate) use outbox::Outbox;
 pub(crate) use reads::Reads;

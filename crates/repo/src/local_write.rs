@@ -6,7 +6,7 @@ use std::sync::Arc;
 use cairn_diff::Selection;
 
 use crate::credentials::without_credentials;
-use crate::{ChangeKind, DiffRequest, FileChange, FileDiff, Oid, RefName, RepoPath};
+use crate::{ChangeKind, DiffRequest, FileChange, FileDiff, Oid, RefName, RepoPath, UndoStep};
 
 /// One change to the local repository. Paths are never empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,6 +156,10 @@ pub enum LocalWrite {
     },
     /// Remove the remote and its remote-tracking branches.
     RemoveRemote(String),
+    /// Take back what an earlier Job, or a command in the terminal, did. Fails, changing nothing,
+    /// where the repository has moved on since.
+    /// [`JobSnapshot::undo`](crate::JobSnapshot::undo) and [`HeadMove`](crate::HeadMove) make it.
+    Undo(UndoStep),
     /// `git commit-graph write --reachable`, which makes a large history open fast.
     WriteCommitGraph,
 }
