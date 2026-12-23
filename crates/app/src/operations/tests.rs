@@ -594,10 +594,10 @@ fn a_discard_asks_first_and_can_be_undone(cx: &mut TestAppContext) {
     app.click("dialog:submit");
     app.until("the way back is offered", |app| {
         app.draw();
-        app.shown("offer:Undo discard")
+        app.shown("undo:undo")
     });
     assert_eq!(text(), "one\n");
-    app.click("offer:Undo discard");
+    app.click("undo:undo");
     app.until("the change is back", |_| text() == "changed\n");
 }
 

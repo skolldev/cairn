@@ -266,6 +266,22 @@ impl Operations {
             });
     }
 
+    /// Asks before `then` throws away part of a file's changes.
+    pub fn discard_part(
+        &self,
+        what: &str,
+        file: &str,
+        loss: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+        then: impl Fn(&mut App) + 'static,
+    ) {
+        let (button, loss) = (format!("Discard {what}"), loss.into());
+        Form::new(format!("Discard {what} in {file}"))
+            .check(move |_, _| Verdict::ready(button.clone()).danger().lose(loss.clone()))
+            .open(&self.repo, window, cx, move |_, _, cx| then(cx));
+    }
+
     /// Asks first, then throws away these files' unstaged changes. The Job keeps a copy, which
     /// is offered back.
     pub fn discard(&self, paths: Vec<RepoPath>, window: &mut Window, cx: &mut App) {

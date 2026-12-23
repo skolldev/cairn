@@ -311,7 +311,7 @@ impl Operations {
     }
 
     /// git wouldn't delete it: it has commits nothing it was compared with has.
-    pub(super) fn force_delete_branch(&self, name: &str, window: &mut Window, cx: &mut App) {
+    pub fn force_delete_branch(&self, name: &str, window: &mut Window, cx: &mut App) {
         let repo = self.repo.read(cx);
         let Some(entry) = repo.local(name) else {
             return;

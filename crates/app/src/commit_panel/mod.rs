@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cairn_repo::{
-    ChangeKind, ChangesSnapshot, CommitSnapshot, DiffRequest, DiffSource, InProgress, JobKind,
-    JobSnapshot, JobState, LocalWrite, RepoPath, Side, UntrackedSnapshot,
+    ChangeKind, ChangesSnapshot, CommitSnapshot, DiffBody, DiffRequest, DiffSource, InProgress,
+    JobKind, JobSnapshot, JobState, LocalWrite, PatchTarget, RepoPath, Side, UntrackedSnapshot,
 };
 use gpui::{
     AnyElement, App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
@@ -55,6 +55,9 @@ pub struct CommitPanel {
     /// The files a Job is moving between the lists, and whether it has ended: the next read
     /// after that says where they went.
     moving: HashMap<RepoPath, bool>,
+    /// An untracked file some lines of which are being staged. It can be in neither list for a
+    /// moment: gone from the untracked ones, and not yet read among the Unstaged.
+    part_staged: Option<RepoPath>,
     /// The list the open file was last in.
     open_in: Option<List>,
     _subscriptions: Vec<Subscription>,
@@ -127,6 +130,7 @@ impl CommitPanel {
             staged_list,
             workdir: None,
             moving: HashMap::new(),
+            part_staged: None,
             open_in: None,
             _subscriptions: subscriptions,
         }
@@ -153,9 +157,39 @@ impl CommitPanel {
             .update(cx, |commit_box, cx| commit_box.commit_read(commit, cx));
     }
 
+    fn note_part_staged(&mut self, write: &LocalWrite, state: &JobState, cx: &App) {
+        let LocalWrite::ApplyPart {
+            request,
+            saw,
+            part,
+            to: PatchTarget::Stage,
+        } = write
+        else {
+            return;
+        };
+        let whole = match (part, &saw.body) {
+            (cairn_diff::Selection::Hunks(hunks), DiffBody::Text(text)) => {
+                hunks.len() == text.hunks.len()
+            }
+            (cairn_diff::Selection::Lines(_), _) => false,
+            _ => true,
+        };
+        if request.source == DiffSource::Untracked && !whole {
+            let failed = matches!(state, JobState::Done(Err(_)) | JobState::Stopped);
+            // The lists can be ahead of the Job's last word.
+            let item = self.unstaged_list.read(cx).item(&request.path);
+            let arrived =
+                item.is_some_and(|item| source(List::Unstaged, item) == DiffSource::Unstaged);
+            self.part_staged = (!failed && !arrived).then(|| request.path.clone());
+        }
+    }
+
     pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) {
         self.commit_box
             .update(cx, |commit_box, cx| commit_box.record_job(job, cx));
+        if let JobKind::Write(write) = &job.kind {
+            self.note_part_staged(write, &job.state, cx);
+        }
         if let (JobKind::Write(write), JobState::Done(result)) = (&job.kind, &job.state)
             && self.workdir.as_ref() == Some(&job.workdir)
         {
@@ -351,6 +385,9 @@ impl CommitPanel {
                     .read(cx)
                     .item(&file.path)
                     .map(|item| source(list, item));
+                if source == Some(DiffSource::Unstaged) {
+                    self.part_staged = None;
+                }
                 if let Some(source) = source
                     && source != file.source
                 {
@@ -361,6 +398,7 @@ impl CommitPanel {
                 }
                 self.mark_open(cx);
             }
+            None if self.part_staged.as_ref() == Some(&file.path) => {}
             None if self.answered(&file.source) => self.open_current(cx),
             None => {}
         }

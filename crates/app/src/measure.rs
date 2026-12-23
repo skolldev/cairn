@@ -9,7 +9,6 @@ use std::sync::OnceLock;
 use cairn_budget::clock;
 use cairn_budget::launch::FirstPublishes;
 use cairn_budget::probe::{ANIMATE, ENV, Frame, Line, Mark};
-use cairn_repo::Intent;
 use gpui::{
     App, Context, Div, Entity, FocusHandle, KeyDownEvent, ParentElement, Styled, Window, canvas,
     prelude::*,
@@ -193,7 +192,7 @@ impl Workspace {
                 });
                 self.refs.update(cx, |refs, cx| refs.switch_to(branch, cx));
             }
-            Command::Quit => self.service.send(Intent::Quit),
+            Command::Quit => self.quit.update(cx, |quit, cx| quit.send_quit(cx)),
         }
     }
 

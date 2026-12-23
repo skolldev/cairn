@@ -35,6 +35,7 @@ use crate::actions;
 use crate::operations::Operations;
 use crate::repo_model::RepoModel;
 use crate::selection::{Reveal, Selected, Selection};
+use crate::settings::Settings;
 use crate::theme::ActivePalette;
 use badges::Badges;
 use column::LanesColumn;
@@ -157,7 +158,7 @@ impl GraphView {
             commits_error: None,
             selected: Selected::default(),
             awaited: None,
-            lanes: LanesColumn::default(),
+            lanes: LanesColumn::limited_to(Settings::get(cx).lanes_width),
             settled_at: 0.,
             settling: None,
             pointer: None,

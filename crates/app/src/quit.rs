@@ -1,20 +1,30 @@
 //! Quitting from the window: `app` asks before stopping a push and before a Force quit,
 //! and shows what a Quit is waiting for.
 //!
-//! The Repo service does the quitting. [`QuitFlow`] decides from Job Snapshots what a close
-//! request means. [`QuitView`] puts the questions to the user.
+//! Each tab has a Repo service of its own, and each does its own quitting: the window exits once
+//! all of them have. [`QuitFlow`] decides from Job Snapshots what a close request means.
+//! [`QuitView`] puts the questions to the user. Closing one tab is a Quit of its service alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use cairn_repo::{Intent, JobId, JobKind, JobSnapshot, JobState, RepoService};
 use gpui::{
-    App, Context, IntoElement, ParentElement, PromptButton, PromptLevel, Render, SharedString,
-    Styled, Window, div, prelude::*, rgb,
+    App, Context, EventEmitter, IntoElement, ParentElement, PromptButton, PromptLevel, Render,
+    SharedString, Styled, Window, div, prelude::*, px,
 };
+use gpui_component::Sizable;
+use gpui_component::button::Button;
+use gpui_component::spinner::Spinner;
 
-/// What a request to close the window leads to.
+use crate::theme::ActivePalette;
+
+/// One tab of the window, for as long as the window is open. Never given out twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TabId(pub u64);
+
+/// What a request to close the window, or one tab, leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CloseStep {
     /// Nothing to ask: send the Quit Intent.
@@ -25,46 +35,59 @@ enum CloseStep {
     ConfirmForceQuit,
 }
 
-/// The Jobs that haven't ended, from their Snapshots, and whether a Quit has been sent.
+/// The Jobs that haven't ended, from their Snapshots, and who has been sent a Quit.
 #[derive(Default)]
 struct QuitFlow {
-    jobs: BTreeMap<JobId, Arc<JobSnapshot>>,
+    /// A Job's id is only its own service's, so it needs the tab beside it.
+    jobs: BTreeMap<(TabId, JobId), Arc<JobSnapshot>>,
     quit_sent: bool,
+    /// Tabs being closed while the window stays.
+    closing: BTreeSet<TabId>,
 }
 
 impl QuitFlow {
-    fn record(&mut self, job: Arc<JobSnapshot>) {
+    fn record(&mut self, tab: TabId, job: Arc<JobSnapshot>) {
         match job.state {
             JobState::Queued | JobState::Running => {
-                self.jobs.insert(job.id, job);
+                self.jobs.insert((tab, job.id), job);
             }
             JobState::Done(_) | JobState::Stopped => {
-                self.jobs.remove(&job.id);
+                self.jobs.remove(&(tab, job.id));
             }
         }
+    }
+
+    /// A push the user hasn't yet agreed to stop. In a tab that is closing, they have.
+    fn pushing(&self, in_tab: impl Fn(TabId) -> bool) -> bool {
+        self.jobs.iter().any(|((tab, _), job)| {
+            in_tab(*tab) && !self.closing.contains(tab) && matches!(job.kind, JobKind::Push(_))
+        })
     }
 
     fn on_close(&self) -> CloseStep {
         if self.quit_sent {
             CloseStep::ConfirmForceQuit
-        } else if self
-            .jobs
-            .values()
-            .any(|job| matches!(job.kind, JobKind::Push(_)))
-        {
+        } else if self.pushing(|_| true) {
             CloseStep::ConfirmStopPush
         } else {
             CloseStep::Quit
         }
     }
 
-    /// The oldest Local write Job a sent Quit is waiting for: the one running, since they
-    /// run in order.
+    /// The oldest Local write Job of the tabs a sent Quit is waiting for: the one running,
+    /// since a tab's run in order.
     fn waiting_on(&self) -> Option<&Arc<JobSnapshot>> {
         if !self.quit_sent {
             return None;
         }
         self.jobs.values().find(|job| job.kind.is_local_write())
+    }
+
+    fn write_in(&self, tab: TabId) -> Option<&Arc<JobSnapshot>> {
+        self.jobs
+            .iter()
+            .find(|((of, _), job)| *of == tab && job.kind.is_local_write())
+            .map(|(_, job)| job)
     }
 }
 
@@ -85,6 +108,14 @@ const STOP_PUSH: Question = Question {
     decline: "Keep pushing",
 };
 
+const STOP_PUSH_IN_TAB: Question = Question {
+    level: PromptLevel::Warning,
+    message: "A push is running in this tab",
+    detail: "Closing the tab stops it, and your commits may not reach the remote.",
+    accept: "Stop push and close",
+    decline: "Keep pushing",
+};
+
 const FORCE_QUIT: Question = Question {
     level: PromptLevel::Critical,
     message: "Force quit while git is running?",
@@ -94,37 +125,70 @@ const FORCE_QUIT: Question = Question {
     decline: "Keep waiting",
 };
 
+/// This tab is closing: its Repo service has been sent a Quit, and [`TabQuit`] follows.
+pub struct TabClosing(pub TabId);
+
+/// This tab's Repo service has quit, so nothing it holds is needed any more. Only for a tab
+/// closed while the window stays.
+pub struct TabQuit(pub TabId);
+
 /// Answers the window's close request, and shows a banner while a Quit waits on git. A hung
 /// hook has no stop button (ADR 0002): its output is here, and Force quit is the way out.
 pub struct QuitView {
-    service: Arc<RepoService>,
-    /// What ends the app once the Repo service has quit.
+    /// Every tab's service that hasn't quit. The window can't exit before all of them have.
+    services: BTreeMap<TabId, Arc<RepoService>>,
+    /// What ends the app once they have.
     exit: Rc<dyn Fn(&mut App)>,
     flow: QuitFlow,
     /// A question is on screen. A second close request mustn't stack another.
     asking: bool,
 }
 
+impl EventEmitter<TabClosing> for QuitView {}
+impl EventEmitter<TabQuit> for QuitView {}
+
 impl QuitView {
-    pub fn new(service: Arc<RepoService>, exit: Rc<dyn Fn(&mut App)>) -> Self {
+    pub fn new(exit: Rc<dyn Fn(&mut App)>) -> Self {
         Self {
-            service,
+            services: BTreeMap::new(),
             exit,
             flow: QuitFlow::default(),
             asking: false,
         }
     }
 
-    pub fn record_job(&mut self, job: Arc<JobSnapshot>, cx: &mut Context<Self>) {
-        self.flow.record(job);
-        if self.flow.quit_sent {
+    /// A tab has started its service. From here on, no exit without that service's own Quit.
+    pub fn add(&mut self, tab: TabId, service: Arc<RepoService>) {
+        debug_assert!(!self.flow.quit_sent, "a tab opened during a Quit");
+        self.services.insert(tab, service);
+    }
+
+    /// Whether a Quit of the window has been sent. No tab may start a service any more.
+    pub fn quitting(&self) -> bool {
+        self.flow.quit_sent
+    }
+
+    pub fn record_job(&mut self, tab: TabId, job: Arc<JobSnapshot>, cx: &mut Context<Self>) {
+        self.flow.record(tab, job);
+        if self.flow.quit_sent || self.flow.closing.contains(&tab) {
             cx.notify();
         }
     }
 
-    /// The Repo service has quit: nothing is left to wait for.
-    pub fn exit(&mut self, cx: &mut Context<Self>) {
-        (self.exit)(cx);
+    /// This tab's Repo service has quit. After the last one nothing is left to wait for.
+    pub fn service_quit(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        // A Force quit publishes a second Quit for a service that had already been sent one.
+        if self.services.remove(&tab).is_none() {
+            return;
+        }
+        self.flow.closing.remove(&tab);
+        self.flow.jobs.retain(|(of, _), _| *of != tab);
+        if !self.flow.quit_sent {
+            cx.emit(TabQuit(tab));
+        } else if self.services.is_empty() {
+            (self.exit)(cx);
+        }
+        cx.notify();
     }
 
     pub fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -137,16 +201,55 @@ impl QuitView {
         }
     }
 
-    fn send_quit(&mut self, cx: &mut Context<Self>) {
+    /// Quits every tab's service, asking nothing.
+    pub fn send_quit(&mut self, cx: &mut Context<Self>) {
         self.flow.quit_sent = true;
-        self.service.send(Intent::Quit);
+        for service in self.services.values() {
+            service.send(Intent::Quit);
+        }
+        if self.services.is_empty() {
+            (self.exit)(cx);
+        }
         cx.notify();
+    }
+
+    /// Quits one tab's service, asking first if that stops a push.
+    pub fn close_tab(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.flow.quit_sent || self.flow.closing.contains(&tab) {
+            return;
+        }
+        let send = move |this: &mut Self, cx: &mut Context<Self>| {
+            // The window may have begun to quit while the question was up.
+            if let Some(service) = this.services.get(&tab)
+                && !this.flow.quit_sent
+            {
+                this.flow.closing.insert(tab);
+                service.send(Intent::Quit);
+                cx.emit(TabClosing(tab));
+                cx.notify();
+            }
+        };
+        if self.flow.pushing(|of| of == tab) {
+            self.ask(STOP_PUSH_IN_TAB, send, window, cx);
+        } else {
+            send(self, cx);
+        }
+    }
+
+    /// The Local write Job that keeps a closing tab open.
+    pub fn closing_waits_on(&self, tab: TabId) -> Option<&Arc<JobSnapshot>> {
+        let closing = self.flow.closing.contains(&tab);
+        self.flow.write_in(tab).filter(|_| closing)
     }
 
     fn confirm_force_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask(
             FORCE_QUIT,
-            |this, _| this.service.send(Intent::ForceQuit),
+            |this, _| {
+                for service in this.services.values() {
+                    service.send(Intent::ForceQuit);
+                }
+            },
             window,
             cx,
         );
@@ -188,41 +291,46 @@ impl QuitView {
     }
 }
 
+/// The strip that says what a Quit, or a closing tab, is waiting for.
+pub fn waiting_strip(message: &'static str, job: &JobSnapshot, cx: &App) -> gpui::Div {
+    let palette = cx.palette();
+    let output: Option<SharedString> = job.progress.clone().map(Into::into);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .h(px(32.))
+        .px_3()
+        .bg(palette.panel)
+        .border_b_1()
+        .border_color(palette.border)
+        .child(Spinner::new().small().color(palette.accent))
+        .child(div().flex_none().child(message))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(palette.muted)
+                .children(output),
+        )
+}
+
 impl Render for QuitView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(job) = self.flow.waiting_on() else {
             return div();
         };
-        let output: Option<SharedString> = job.progress.clone().map(Into::into);
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(rgb(0x2a2f37))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child("Waiting for git to finish before quitting…")
-                    .children(output.map(|line| div().text_color(rgb(0x7d8590)).child(line))),
-            )
-            .child(
-                div()
-                    .id("force-quit")
-                    .debug_selector(|| "force-quit".to_owned())
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .bg(rgb(0x2a2f37))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.confirm_force_quit(window, cx);
-                    }))
-                    .child("Force quit…"),
-            )
+        waiting_strip("Waiting for git to finish before quitting…", job, cx).child(
+            Button::new("force-quit")
+                .debug_selector(|| "force-quit".to_owned())
+                .small()
+                .label("Force quit…")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.confirm_force_quit(window, cx);
+                })),
+        )
     }
 }
 
