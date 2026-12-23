@@ -13,6 +13,7 @@ use cairn_repo::{Generation, RepoService, Snapshot};
 use gpui::{Context, Entity, Task, Window};
 
 use crate::commit_panel::CommitPanel;
+use crate::conflict_view::ConflictView;
 use crate::details_panel::DetailsPanel;
 use crate::diff_view::DiffView;
 use crate::graph_view::GraphView;
@@ -43,6 +44,7 @@ pub struct Views {
     pub graph: Entity<GraphView>,
     pub details: Entity<DetailsPanel>,
     pub diff: Entity<DiffView>,
+    pub conflict: Entity<ConflictView>,
 }
 
 pub struct Bridge {
@@ -61,6 +63,7 @@ pub struct Bridge {
     /// These publish a generation more than once too.
     graph_shown: Option<Generation>,
     diff_shown: Option<Generation>,
+    conflict_shown: Option<Generation>,
     search_shown: Option<Generation>,
     /// A drain already ran this frame. The next-frame callback drains whatever came since.
     armed: bool,
@@ -100,6 +103,7 @@ impl Bridge {
             commit_shown: None,
             graph_shown: None,
             diff_shown: None,
+            conflict_shown: None,
             search_shown: None,
             armed: false,
             frameless_drain: None,
@@ -195,6 +199,9 @@ impl Bridge {
                         .diff
                         .update(cx, |view, cx| view.record_job(&job, cx));
                     self.views
+                        .conflict
+                        .update(cx, |view, cx| view.record_job(&job, cx));
+                    self.views
                         .jobs
                         .update(cx, |view, cx| view.record_job(job.clone(), cx));
                     self.views.operations.job_changed(&job, window, cx);
@@ -271,6 +278,13 @@ impl Bridge {
                         *shown = Some(tokens);
                         cx.notify();
                     });
+                }
+                Snapshot::Conflict(conflict) => {
+                    if not_older(&mut self.conflict_shown, conflict.generation) {
+                        self.views
+                            .conflict
+                            .update(cx, |view, cx| view.set_conflict(conflict, window, cx));
+                    }
                 }
                 Snapshot::Search(search) => {
                     if not_older(&mut self.search_shown, search.generation) {

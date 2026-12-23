@@ -436,6 +436,11 @@ fn write_title(write: &LocalWrite) -> String {
     let command = match write {
         LocalWrite::Stage(_) | LocalWrite::StageAll | LocalWrite::MarkResolved(_) => "add",
         LocalWrite::Unstage(_) | LocalWrite::UnstageAll | LocalWrite::Discard(_) => "restore",
+        LocalWrite::ResolveConflict(request) if request.stage => {
+            return format!("Resolve {}", request.path);
+        }
+        LocalWrite::ResolveConflict(request) => return format!("Save {}", request.path),
+        LocalWrite::ReopenConflict(request) => return format!("Reopen {}", request.path),
         LocalWrite::RestoreDiscarded(_) => return "Undo discard".to_owned(),
         LocalWrite::ApplyPart { .. } => "apply",
         LocalWrite::Commit(_) => "commit",

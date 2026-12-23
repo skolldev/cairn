@@ -6,7 +6,7 @@ use std::cell::OnceCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use cairn_diff::{DiffLine, LineKind, TextDiff};
+use cairn_diff::{DiffLine, LineKind, Span, TextDiff};
 use gpui::{
     AnyElement, App, AvailableSpace, Background, Bounds, Context, CursorStyle, Element, ElementId,
     Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
@@ -32,10 +32,14 @@ pub struct Drawn {
 
 impl Drawn {
     pub fn new(line: &DiffLine, text: &TextDiff, wrap: Option<usize>, palette: &Palette) -> Self {
-        let display = Display::new(&line.content);
+        Self::of(&line.content, text.spans(line), wrap, palette)
+    }
+
+    /// Any line of source code with its colours.
+    pub fn of(content: &[u8], spans: &[Span], wrap: Option<usize>, palette: &Palette) -> Self {
+        let display = Display::new(content);
         let pieces = super::text::pieces(&display.text, wrap);
-        let colors = text
-            .spans(line)
+        let colors = spans
             .iter()
             .map(|span| (display.range(&span.range), palette.token(span.token)))
             .filter(|(range, _)| !range.is_empty())
@@ -48,7 +52,13 @@ impl Drawn {
         }
     }
 
-    fn shaped(&self, piece: usize, metrics: &Metrics, plain: Hsla, window: &Window) -> &ShapedLine {
+    pub fn shaped(
+        &self,
+        piece: usize,
+        metrics: &Metrics,
+        plain: Hsla,
+        window: &Window,
+    ) -> &ShapedLine {
         self.shaped[piece].get_or_init(|| {
             let range = self.pieces[piece].range.clone();
             let mut runs: Vec<TextRun> = Vec::new();
@@ -97,7 +107,7 @@ impl Drawn {
     }
 
     /// Where the text at `offset` is: its row, and how far right of the line's start.
-    fn position(
+    pub fn position(
         &self,
         piece: usize,
         offset: usize,

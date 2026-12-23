@@ -133,6 +133,8 @@ pub struct Merge {
     /// The conflicts among the chunks.
     conflicts: Vec<Conflict>,
     marker_size: usize,
+    /// Lines the versions have that look like markers.
+    own_markers: HashSet<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,7 +177,9 @@ impl Merge {
 
         let to_ours = hunks(&exact_base, &exact_ours);
         let to_theirs = hunks(&exact_base, &exact_theirs);
+        let own_markers = own_markers([&base, &ours, &theirs], marker_size);
         let mut merge = Self {
+            own_markers: own_markers.into_iter().map(<[u8]>::to_vec).collect(),
             chunks: Vec::new(),
             conflicts: Vec::new(),
             marker_size,
@@ -447,10 +451,9 @@ impl Merge {
     /// The lines of `text` that look like git's markers and that neither side has: those a file
     /// with this content would still be in conflict by. Counted from 0.
     pub fn markers(&self, text: &Lines) -> Vec<usize> {
-        let own = own_markers([&self.base, &self.ours, &self.theirs], self.marker_size);
         let found: Vec<(usize, Marker)> = (0..text.len())
             .filter_map(|line| Some((line, marker(text.line(line), self.marker_size)?)))
-            .filter(|(line, _)| !own.contains(unterminated(text.line(*line))))
+            .filter(|(line, _)| !self.own_markers.contains(unterminated(text.line(*line))))
             .collect();
         // A row of `=` is also how a heading is underlined.
         let conflict = |marker: &Marker| matches!(marker, Marker::Start | Marker::End);

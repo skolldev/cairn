@@ -15,6 +15,7 @@ mod bridge;
 mod clone_dialog;
 mod command_palette;
 mod commit_panel;
+mod conflict_view;
 #[cfg(windows)]
 mod console;
 mod details_panel;
@@ -72,6 +73,7 @@ fn init_with(file: Option<PathBuf>, cx: &mut App) {
     theme::follow_settings(cx);
     actions::bind_keys(cx);
     diff_view::keys::bind(cx);
+    conflict_view::keys::bind(cx);
     refs_view::bind_keys(cx);
 }
 

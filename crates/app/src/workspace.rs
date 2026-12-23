@@ -19,6 +19,7 @@ use crate::actions::{self, Needs};
 use crate::banner;
 use crate::bridge::{self, Bridge};
 use crate::commit_panel::CommitPanel;
+use crate::conflict_view::ConflictView;
 use crate::details_panel::DetailsPanel;
 use crate::diff_view::DiffView;
 use crate::graph_view::GraphView;
@@ -74,6 +75,7 @@ pub struct Workspace {
     pub commit_panel: Entity<CommitPanel>,
     pub details: Entity<DetailsPanel>,
     pub diff: Entity<DiffView>,
+    pub conflict: Entity<ConflictView>,
     pub quit: Entity<QuitView>,
     pub jobs: Entity<JobsView>,
     /// The accounts with a token, once the Accounts page has asked.
@@ -131,6 +133,8 @@ impl Workspace {
             cx.new(|cx| CommitPanel::new(operations.clone(), selection.clone(), window, cx));
         let details = cx.new(|cx| DetailsPanel::new(operations.clone(), selection.clone(), cx));
         let diff = cx.new(|cx| DiffView::new(operations.clone(), selection.clone(), window, cx));
+        let conflict =
+            cx.new(|cx| ConflictView::new(operations.clone(), selection.clone(), window, cx));
         let jobs = cx.new(|cx| JobsView::new(repo.clone(), cx));
         let tokens = cx.new(|_| None);
         let failure = cx.new(|cx| FailurePanel::new(jobs.clone(), cx));
@@ -188,6 +192,7 @@ impl Workspace {
                 workspace.settle_focus(window, cx);
                 cx.notify();
             }),
+            cx.observe(&conflict, |_, _, cx| cx.notify()),
             cx.observe_in(&graph, window, |workspace, _, window, cx| {
                 workspace.settle_focus(window, cx);
             }),
@@ -217,6 +222,7 @@ impl Workspace {
                     graph: graph.clone(),
                     details: details.clone(),
                     diff: diff.clone(),
+                    conflict: conflict.clone(),
                 },
                 window,
                 cx,
@@ -246,6 +252,7 @@ impl Workspace {
             commit_panel,
             details,
             diff,
+            conflict,
             quit,
             jobs,
             tokens,
@@ -521,7 +528,9 @@ impl Workspace {
         let settings = Settings::get(cx);
         let (sidebar, details) = (settings.sidebar_width, settings.details_width);
         let selection = self.selection.read(cx);
-        let middle: AnyElement = if selection.file().is_some() {
+        let middle: AnyElement = if self.conflict.read(cx).is_open() {
+            self.conflict.clone().into_any_element()
+        } else if selection.file().is_some() {
             self.diff.clone().into_any_element()
         } else {
             self.graph.clone().into_any_element()

@@ -4,16 +4,16 @@
 //! what the user does to them: the current line, what is selected, and what is asked of the
 //! Repo service.
 
-mod body;
+pub mod body;
 mod document;
-mod geometry;
+pub mod geometry;
 mod header;
 pub mod keys;
 mod staging;
-mod states;
+pub mod states;
 #[cfg(test)]
 mod tests;
-mod text;
+pub mod text;
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
