@@ -67,4 +67,24 @@ pub struct RepoState {
     /// `user.name` and `user.email`, when each is set.
     pub user_name: Option<String>,
     pub user_email: Option<String>,
+    /// Someone is named to commit as, by these, by `author.*` and `committer.*`, or by the
+    /// environment. Without, git refuses to commit, or makes a name and an address up from the
+    /// computer's.
+    pub has_identity: bool,
+    /// `commit.gpgSign`: git signs every commit, and fails where it can't.
+    pub signs_commits: bool,
+    pub commit_template: Option<CommitTemplate>,
+    /// What starts a comment line in a message git prepares: `core.commentChar`, or `#`. It is
+    /// text like any other in a message Cairn commits.
+    pub comment_prefix: String,
+}
+
+/// The file `commit.template` names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitTemplate {
+    /// What a new message starts as: the file without its comment lines, which git would take out.
+    /// Often empty, where the file only says what to write.
+    pub message: String,
+    /// The file as it is, comment lines too.
+    pub whole: String,
 }

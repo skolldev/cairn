@@ -97,6 +97,16 @@ impl Repo {
         config::value(&self.0.to_thread_local(), key)
     }
 
+    /// Whether this key is set to true.
+    pub fn config_is_true(&self, key: &str) -> bool {
+        config::is_true(&self.0.to_thread_local(), key)
+    }
+
+    /// The path at this key, such as `commit.template`, with a `~` in it resolved.
+    pub fn config_path(&self, key: &str) -> Option<PathBuf> {
+        config::path(&self.0.to_thread_local(), key)
+    }
+
     /// Each remote with a URL, by name, and the first URL it has, which git fetches from.
     pub fn remotes(&self) -> Vec<(String, String)> {
         config::remotes(&self.0.to_thread_local())

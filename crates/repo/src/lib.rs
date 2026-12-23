@@ -39,8 +39,9 @@ pub use cairn_auth::{
     TokenStatus,
 };
 pub use cairn_core::{
-    ChangeKind, CommitDetails, CommitFile, CommitSummary, FileChange, Head, InProgress, LineStats,
-    Oid, RefEntry, RefName, Refs, Remote, RepoPath, RepoState, Signature, Stash, Upstream,
+    ChangeKind, CommitDetails, CommitFile, CommitSummary, CommitTemplate, FileChange, Head,
+    InProgress, LineStats, Oid, RefEntry, RefName, Refs, Remote, RepoPath, RepoState, Signature,
+    Stash, Upstream,
 };
 pub use cairn_diff::{
     DiffBody, DiffLine, FileDiff, Highlights, Hunk, LineKind, Span, TextDiff, Token,

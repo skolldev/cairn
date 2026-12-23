@@ -156,6 +156,12 @@ pub enum LocalWrite {
     },
     /// Remove the remote and its remote-tracking branches.
     RemoveRemote(String),
+    /// Set `user.name` and `user.email`, in this repository or for all of the user's.
+    SetIdentity {
+        name: String,
+        email: String,
+        global: bool,
+    },
     /// Have git ignore these from now on. A tracked file stays tracked, which the output says.
     Ignore {
         rules: Vec<IgnoreRule>,

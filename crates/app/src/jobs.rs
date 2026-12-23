@@ -438,6 +438,7 @@ fn write_title(write: &LocalWrite) -> String {
         LocalWrite::Unstage(_) | LocalWrite::UnstageAll | LocalWrite::Discard(_) => "restore",
         LocalWrite::RestoreDiscarded(_) => return "Undo discard".to_owned(),
         LocalWrite::Ignore { .. } => return "Ignore".to_owned(),
+        LocalWrite::SetIdentity { .. } => "config",
         LocalWrite::Undo(step) => return step.what(),
         LocalWrite::ApplyPart { .. } => "apply",
         LocalWrite::Commit(_) => "commit",

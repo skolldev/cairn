@@ -138,7 +138,9 @@ impl LocalWrite {
             // These take the remote's branches along.
             | LocalWrite::RenameRemote { .. }
             | LocalWrite::RemoveRemote(_) => Refresh::Refs,
-            LocalWrite::AddRemote { .. } | LocalWrite::SetRemoteUrl { .. } => Refresh::State,
+            LocalWrite::AddRemote { .. }
+            | LocalWrite::SetRemoteUrl { .. }
+            | LocalWrite::SetIdentity { .. } => Refresh::State,
             LocalWrite::MarkResolved(_)
             | LocalWrite::Ignore { .. }
             | LocalWrite::TakeSide { .. }
@@ -200,6 +202,11 @@ impl LocalWrite {
             LocalWrite::SetRemoteUrl { name, url } => remotes::set_url(write, name, url),
             LocalWrite::RemoveRemote(name) => remotes::remove(write, name),
             LocalWrite::Ignore { rules, into } => ignore::ignore(write, rules, *into),
+            LocalWrite::SetIdentity {
+                name,
+                email,
+                global,
+            } => commit::set_identity(write, name, email, *global),
             LocalWrite::Undo(step) => undo::undo(write, step),
             LocalWrite::WriteCommitGraph => write
                 .git(["commit-graph", "write", "--reachable", "--changed-paths"])
