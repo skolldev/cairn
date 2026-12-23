@@ -309,7 +309,7 @@ fn set_executable(at: &Path, executable: bool) -> std::io::Result<()> {
         false => old & !0o111,
     };
     if new != old {
-        std::fs::set_permissions(at, PermissionsExt::from_mode(new))?;
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(new))?;
     }
     Ok(())
 }
