@@ -253,6 +253,12 @@ fn classify_path(
         // A local branch may be the one HEAD names, as after `git reset --soft`.
         ("refs", Some(kind)) if kind == "heads" => Some(Refresh::RefsAndIndex(Touched::default())),
         ("refs", Some(_)) => Some(Refresh::Refs),
+        // `extensions.refStorage=reftable` keeps every ref and reflog here, HEAD, the stash and
+        // CHERRY_PICK_HEAD among them: a linked worktree's in its own dir, and the shared ones in
+        // the common dir. Each change to any of them writes the list of tables again.
+        ("reftable", Some(list)) if list == "tables.list" => {
+            Some(Refresh::RefsAndIndex(Touched::default()))
+        }
         // objects/, the other logs, hooks/ and the rest change nothing shown.
         _ => None,
     }
