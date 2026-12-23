@@ -5,8 +5,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use cairn_repo::{
-    CommitRequest, Head, Intent, JobKind, JobState, LocalWrite, Oid, RefName, RepoPath, ResetMode,
-    Seen, Snapshot, SwitchTarget,
+    CommitRequest, DiffRequest, DiffSource, Head, Intent, JobKind, JobState, LocalWrite, Oid,
+    RefName, RepoPath, ResetMode, Seen, Snapshot, SwitchTarget,
 };
 use cairn_write::{Git, Invocation, JobClass};
 use common::writing::Sandbox;
@@ -333,4 +333,97 @@ fn a_discard_never_reaches_through_a_junction() {
     assert!(!s.exists("link") && !s.exists("folder"));
     let left = std::fs::read_to_string(&precious).unwrap();
     assert_eq!(left, "of another project\n");
+}
+
+/// Someone else's repository can name programs in its own config. `git status` in a terminal runs
+/// some of them, and looking at the repository in Cairn must run no others.
+#[test]
+fn looking_at_a_repository_runs_no_program_that_git_status_would_not() {
+    let s = Sandbox::new(&[("a.txt", "1\n")]);
+    s.git(&["commit", "--quiet", "--allow-empty", "-m", "two"]);
+    let marks = s.dir.path().join("marks");
+    std::fs::create_dir(&marks).unwrap();
+    let mark = |name: &str| format!("touch '{}/{name}'", common::slash(&marks));
+    s.put(
+        ".git/info/attributes",
+        "* diff=evil filter=evil merge=evil\n",
+    );
+    for key in [
+        "alias.diff-files",
+        "alias.status",
+        "core.askPass",
+        "core.editor",
+        "core.fsmonitor",
+        "core.pager",
+        "core.sshCommand",
+        "credential.helper",
+        "diff.evil.command",
+        "diff.evil.textconv",
+        "diff.external",
+        "filter.evil.clean",
+        "filter.evil.smudge",
+        "gpg.program",
+        "merge.evil.driver",
+        "pager.diff",
+        "remote.origin.uploadpack",
+    ] {
+        let program = format!("sh -c \"{}; cat\" --", mark(key));
+        s.git(&["config", key, &program]);
+    }
+    s.git(&["config", "log.showSignature", "true"]);
+    s.git(&["config", "remote.origin.url", "ssh://nowhere.invalid/x"]);
+    for hook in [
+        "post-index-change",
+        "post-checkout",
+        "reference-transaction",
+    ] {
+        s.hook(hook, &mark(hook));
+    }
+    s.put("a.txt", "2\n");
+    s.put("new.txt", "n\n");
+    let ran = || -> Vec<String> {
+        let marks = std::fs::read_dir(&marks).unwrap();
+        let mut names: Vec<String> = marks
+            .map(|mark| {
+                let mark = mark.unwrap();
+                std::fs::remove_file(mark.path()).unwrap();
+                mark.file_name().into_string().unwrap()
+            })
+            .collect();
+        names.sort();
+        names
+    };
+    let commit = Oid::from_hex(s.git(&["rev-parse", "HEAD~"]).trim());
+    ran();
+    common::git_read(&s.repo, &["status"]);
+    let status = ran();
+    // Control: a program named in the config does run, and leaves its mark.
+    assert!(status.iter().any(|name| name == "filter.evil.clean"));
+
+    let harness = Harness::start();
+    common::open(&harness, &s.repo);
+    harness.service.send(Intent::ShowCommit(commit.clone()));
+    harness.drain_until(|s| matches!(s, Snapshot::Commit(_)));
+    for (source, path) in [
+        (DiffSource::Unstaged, "a.txt"),
+        (DiffSource::Untracked, "new.txt"),
+        (DiffSource::Commit(commit), "a.txt"),
+    ] {
+        let asked = DiffRequest {
+            source,
+            path: RepoPath::new(path),
+            from: None,
+            context: 3,
+            ignore_whitespace: false,
+        };
+        harness.service.send(Intent::ShowDiff(Some(asked.clone())));
+        harness.drain_until(|s| match s {
+            Snapshot::Diff(diff) => diff.result.as_ref().unwrap().request == asked,
+            _ => false,
+        });
+    }
+    // Seen red: without `--no-ext-diff`, `diff.evil.command` ran, and without `--no-textconv`,
+    // `diff.evil.textconv`.
+    let cairn = ran();
+    assert!(cairn.iter().all(|name| status.contains(name)), "{cairn:?}");
 }
