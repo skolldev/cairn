@@ -1,5 +1,6 @@
 //! The bar above the diff, the heading of each hunk, and what floats beside chosen lines.
 
+use crate::icons::IconName;
 use cairn_repo::{DiffRequest, DiffSource, FileDiff};
 use gpui::{
     Action, AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels,
@@ -8,7 +9,6 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::PopupMenu;
 use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _};
-use gpui_kit_assets::IconName;
 
 use super::document::{Gap, STEP};
 use super::geometry::HEADING;

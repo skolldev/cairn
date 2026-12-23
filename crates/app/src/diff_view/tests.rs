@@ -56,7 +56,7 @@ impl App<'_> {
         self.draw();
     }
 
-    fn press(&mut self, keys: &str) {
+    fn press_keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.draw();
     }
@@ -175,13 +175,13 @@ fn s_stages_the_hunk_and_goes_on_to_the_next_until_nothing_is_left(cx: &mut Test
     // Seen red with what was applied ignored in `show`: the current line stayed in the first.
     let third = app.row("line 850");
     assert_eq!(app.view(|view| view.cursor), Some(third));
-    app.press("s");
+    app.press_keys("s");
     app.until_diff("the third hunk is staged", |view| {
         view.document()
             .is_some_and(|document| document.parts.len() == 1)
     });
     // None after it, so back to the one that is left.
-    app.press("s");
+    app.press_keys("s");
     // The panel closes a file with nothing left to stage, once it has read that.
     app.until_diff("nothing is left", |view| view.open.is_none());
     assert_eq!(git(&repo, &["diff"]), "");
@@ -200,7 +200,7 @@ fn lines_come_back_out_of_the_index(cx: &mut TestAppContext) {
     app.click_at(added, Modifiers::shift());
     // Seen red with Shift ignored.
     assert_eq!(app.picked(), 2, "Shift reaches from the first press");
-    app.press("u");
+    app.press_keys("u");
     app.until_diff("the lines are unstaged", |view| {
         view.document()
             .is_some_and(|document| document.parts.len() == 1)
@@ -218,13 +218,13 @@ fn discarding_asks_first_and_then_changes_the_file(cx: &mut TestAppContext) {
     app.open_diff(DiffSource::Unstaged, "file.txt");
     let row = app.gutter(1);
     app.click_at(row, Modifiers::default());
-    app.press("backspace");
+    app.press_keys("backspace");
     // The control for what follows: a yes to the question does it.
     assert!(app.view(|view| view.applying.is_none()));
     let read = || std::fs::read_to_string(repo.join("file.txt")).unwrap();
     assert!(read().contains("five\nsix\n"));
     app.draw();
-    app.click("discard-confirm");
+    app.click("dialog:submit");
     app.until_diff("the hunk is gone", |view| {
         view.document()
             .is_some_and(|document| document.parts.len() == 1)
@@ -246,7 +246,7 @@ fn lines_of_a_file_that_changed_meanwhile_are_not_staged_and_the_new_diff_shows(
     let content = std::fs::read_to_string(repo.join("file.txt")).unwrap();
     // The window hasn't heard of this when the key is pressed.
     std::fs::write(repo.join("file.txt"), content.replace("six", "sechs")).unwrap();
-    app.press("s");
+    app.press_keys("s");
     app.until("git was not asked", |app| {
         let jobs = app.jobs_seen();
         jobs.iter().any(|(_, state)| {
@@ -261,7 +261,7 @@ fn lines_of_a_file_that_changed_meanwhile_are_not_staged_and_the_new_diff_shows(
     });
     assert_eq!(git(&repo, &["diff", "--cached"]), "");
     // And from this one it works.
-    app.press("s");
+    app.press_keys("s");
     app.until_diff("the hunk is staged", |view| {
         view.document()
             .is_some_and(|document| document.parts.len() == 1)
@@ -280,7 +280,7 @@ fn a_hunk_git_could_not_stage_can_be_staged_again(cx: &mut TestAppContext) {
     // As if another git were at work.
     let lock = repo.join(".git/index.lock");
     std::fs::write(&lock, "").unwrap();
-    app.press("s");
+    app.press_keys("s");
     app.until("git refused", |app| {
         let jobs = app.jobs_seen();
         jobs.iter()
@@ -288,7 +288,7 @@ fn a_hunk_git_could_not_stage_can_be_staged_again(cx: &mut TestAppContext) {
     });
     std::fs::remove_file(&lock).unwrap();
     // Seen red with a failed Job not heard of: the diff waited for it for ever.
-    app.press("s");
+    app.press_keys("s");
     app.until_diff("the hunk is staged", |view| {
         view.document()
             .is_some_and(|document| document.parts.len() == 1)
@@ -306,14 +306,14 @@ fn a_line_of_an_untracked_file_is_staged_and_the_rest_is_left_unstaged(cx: &mut 
     let row = app.row("two");
     let at = app.gutter(row);
     app.click_at(at, Modifiers::default());
-    app.press("enter");
+    app.press_keys("enter");
     // Seen red with the request left as it was: an untracked file is all new, always.
     app.until_diff("the rest is left", |view| {
         view.document().is_some_and(|document| document.added == 2)
     });
     assert_eq!(app.changes(), ["+one", "+three"]);
     assert_eq!(git(&repo, &["show", ":a new file.txt"]), "two\r\n");
-    app.press("enter");
+    app.press_keys("enter");
     app.until_diff("another line or two are staged", |view| {
         view.document().is_none_or(|document| document.added < 2)
     });
@@ -405,24 +405,24 @@ fn a_hidden_change_of_whitespace_cannot_be_staged_by_line(cx: &mut TestAppContex
     app.open_diff(DiffSource::Unstaged, "file.txt");
     let row = app.gutter(1);
     app.click_at(row, Modifiers::default());
-    app.press("w");
+    app.press_keys("w");
     app.until_diff("whitespace is ignored", |view| {
         view.shown
             .as_ref()
             .is_some_and(|shown| shown.request.ignore_whitespace)
     });
-    app.press("s");
+    app.press_keys("s");
     // Seen red with `staging` not asking whether whitespace is ignored.
     assert!(app.view(|view| view.applying.is_none()));
     assert!(app.jobs_seen().is_empty());
     // And back: the same key stages again.
-    app.press("w");
+    app.press_keys("w");
     app.until_diff("whitespace shows", |view| {
         view.shown
             .as_ref()
             .is_some_and(|shown| !shown.request.ignore_whitespace)
     });
-    app.press("s");
+    app.press_keys("s");
     app.until("the hunk is staged", |app| {
         app.jobs_seen()
             .iter()
@@ -478,27 +478,27 @@ fn the_keyboard_goes_from_change_to_change_and_scrolls_with_it(cx: &mut TestAppC
             top >= 0. && top < view.scroll.height()
         })
     };
-    app.press("n");
+    app.press_keys("n");
     assert!(app.shown("diff-change:1/3"));
-    app.press("n n");
+    app.press_keys("n n");
     assert!(app.shown("diff-change:3/3"));
     assert!(in_view(&mut app));
     let scrolled = app.view(|view| view.scroll.y());
     assert!(scrolled > 0., "the last change was below the window");
-    app.press("n");
+    app.press_keys("n");
     assert!(app.shown("diff-change:3/3"), "there is none after the last");
-    app.press("p p");
+    app.press_keys("p p");
     assert!(app.shown("diff-change:1/3"));
     assert!(in_view(&mut app));
 
     // The whole file, with the same change still in view.
-    app.press("= = = = =");
+    app.press_keys("= = = = =");
     app.until_diff("the whole file shows", |view| {
         view.document()
             .is_some_and(|document| document.rows.len() > 900)
     });
     assert!(in_view(&mut app));
-    app.press("end");
+    app.press_keys("end");
     let last = app.view(|view| view.document().unwrap().rows.len() - 1);
     assert_eq!(app.view(|view| view.cursor), Some(last));
     assert!(in_view(&mut app));
@@ -528,7 +528,7 @@ fn showing_what_is_hidden_between_hunks_leaves_the_other_gaps_closed(cx: &mut Te
     // A hunk is what is under one heading, and the patch for it is still exact.
     let row = app.gutter(1);
     app.click_at(row, Modifiers::default());
-    app.press("enter");
+    app.press_keys("enter");
     app.until_diff("everything is staged", |view| view.open.is_none());
     assert_eq!(git(&repo, &["diff"]), "");
 }
@@ -549,7 +549,7 @@ fn the_current_line_comes_along_when_the_wheel_scrolls_it_away(cx: &mut TestAppC
     });
     app.draw();
     // What is now in view is the last hunk, and that is the one a key acts on.
-    app.press("s");
+    app.press_keys("s");
     app.until_diff("a hunk is staged", |view| {
         view.document()
             .is_some_and(|document| document.parts.len() == 2)
@@ -568,7 +568,7 @@ fn copying_takes_the_text_without_the_marks(cx: &mut TestAppContext) {
     let row = app.row("\ttwo three");
     let gutter = app.gutter(row);
     let copied = |app: &mut App| {
-        app.press(if cfg!(target_os = "macos") {
+        app.press_keys(if cfg!(target_os = "macos") {
             "cmd-c"
         } else {
             "ctrl-c"
@@ -610,11 +610,11 @@ fn escape_gives_up_the_chosen_lines_before_the_file(cx: &mut TestAppContext) {
     let row = app.row("six");
     let at = app.gutter(row);
     app.click_at(at, Modifiers::default());
-    app.press("escape");
+    app.press_keys("escape");
     assert_eq!(app.picked(), 0);
     // Seen red with Escape always closing.
     assert!(app.shown("diff"));
-    app.press("escape");
+    app.press_keys("escape");
     assert!(!app.shown("diff"));
 }
 
@@ -627,7 +627,7 @@ fn a_change_from_outside_keeps_the_place_in_the_file(cx: &mut TestAppContext) {
     app.open_diff(DiffSource::Unstaged, "file.txt");
     let row = app.gutter(1);
     app.click_at(row, Modifiers::default());
-    app.press("n n");
+    app.press_keys("n n");
     let place = |app: &mut App| {
         let row = app.row("new 500");
         app.view(|view| (view.geometry.top(row) - view.scroll.y(), view.scroll.y()))

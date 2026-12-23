@@ -1,0 +1,64 @@
+//! The icons Cairn draws: gpui-component's own, and the ones a git client needs beside them.
+//! Only the icons named here are built into the binary.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, SharedString};
+
+/// Every icon's name. One that is in neither gpui-component's set nor the list below draws
+/// nothing, so add it here first.
+pub use gpui_kit_assets::IconName;
+
+gpui_kit_assets::icon_assets!(
+    GitIcons,
+    [
+        Archive,
+        ArchiveRestore,
+        ArrowDownToLine,
+        ArrowUpFromLine,
+        ArrowUpToLine,
+        CircleDot,
+        Cloud,
+        CloudOff,
+        Columns2,
+        FileDigit,
+        FileSymlink,
+        FoldVertical,
+        FolderGit2,
+        GitBranch,
+        GitBranchPlus,
+        GitCommitHorizontal,
+        GitCompareArrows,
+        GitMerge,
+        GitPullRequestCreateArrow,
+        ListFilter,
+        Pencil,
+        Pilcrow,
+        Server,
+        SquarePen,
+        Tag,
+        TextWrap,
+        Trash,
+        UnfoldVertical,
+        Unlink,
+        X
+    ]
+);
+
+/// Where GPUI finds an icon by its path.
+pub struct Icons;
+
+impl AssetSource for Icons {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        match GitIcons.load(path)? {
+            Some(icon) => Ok(Some(icon)),
+            None => gpui_kit_assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut paths = gpui_kit_assets::Assets.list(path)?;
+        paths.extend(GitIcons.list(path)?);
+        Ok(paths)
+    }
+}

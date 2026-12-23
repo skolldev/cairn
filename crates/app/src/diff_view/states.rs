@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::icons::IconName;
 use cairn_repo::{DiffBody, DiffSource, FileDiff, LineKind, LocalWrite, TextDiff};
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*,
@@ -12,7 +13,6 @@ use gpui_component::label::Label;
 use gpui_component::notification::Notification;
 use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _};
-use gpui_kit_assets::IconName;
 
 use super::{Body, CONTEXTS, DiffView};
 use crate::theme::ActivePalette;
@@ -343,7 +343,9 @@ impl DiffView {
             return;
         };
         let name = self.name();
-        let path = workdir.join(&*open.path.to_str_lossy());
+        let Some(path) = crate::file_list::full_path(workdir, &open.path) else {
+            return;
+        };
         let there = path.clone();
         let there = cx.background_spawn(async move { there.is_file() });
         cx.spawn_in(window, async move |_, cx| {

@@ -22,11 +22,13 @@ mod file_list;
 #[cfg(debug_assertions)]
 mod frame_overlay;
 mod graph_view;
+mod icons;
 mod jobs;
 #[cfg(feature = "measure")]
 mod measure;
 mod operations;
 mod quit;
+mod reach;
 mod recent;
 mod refs_view;
 mod repo_model;
@@ -57,6 +59,7 @@ fn init(cx: &mut App) {
     theme::apply(true, cx);
     actions::bind_keys(cx);
     diff_view::keys::bind(cx);
+    refs_view::bind_keys(cx);
 }
 
 fn init_tracing() {
@@ -108,7 +111,7 @@ fn main() -> ExitCode {
     measure::install_frame_source();
     let path = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_platform::application()
-        .with_assets(gpui_kit_assets::AllAssets)
+        .with_assets(icons::Icons)
         .run(move |cx: &mut App| {
             #[cfg(feature = "measure")]
             measure::mark(cairn_budget::probe::Mark::Launched);

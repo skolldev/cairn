@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use cairn_repo::{Head, Oid, RefEntry, RefName, Refs, Upstream};
+use cairn_repo::{Head, Oid, RefEntry, RefName, Refs, StashRef, Upstream};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -23,7 +23,7 @@ impl Section {
         }
     }
 
-    fn id(self) -> String {
+    pub fn id(self) -> String {
         format!("section:{}", self.title())
     }
 }
@@ -44,6 +44,8 @@ pub enum Row {
         label: String,
         depth: usize,
         open: bool,
+        /// How many refs are in it, or while filtering, how many match.
+        count: usize,
     },
     Ref {
         name: RefName,
@@ -52,12 +54,15 @@ pub enum Row {
         current: bool,
         /// What the ref points at.
         target: Oid,
+        /// The commit it leads to: the target, or the commit under a tag object.
+        commit: Oid,
         /// A local branch's upstream.
         upstream: Option<Upstream>,
     },
     Stash {
         index: usize,
         message: String,
+        target: Oid,
     },
 }
 
@@ -70,6 +75,51 @@ impl Row {
             Row::Folder { prefix, .. } => prefix.clone(),
             Row::Ref { name, .. } => name.as_str().to_owned(),
             Row::Stash { index, .. } => stash_name(*index),
+        }
+    }
+
+    /// The commit it leads to, if it leads to one.
+    pub fn commit(&self) -> Option<&Oid> {
+        match self {
+            Row::Ref { commit, .. } => Some(commit),
+            Row::Stash { target, .. } => Some(target),
+            Row::Section { .. } | Row::Folder { .. } => None,
+        }
+    }
+
+    /// The full name of the ref it stands for, if it is one.
+    pub fn name(&self) -> Option<&RefName> {
+        match self {
+            Row::Ref { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The name of the remote whose group it is, if it is one. A folder in a remote's branches
+    /// looks the same, so only a configured name says which it is.
+    pub fn remote_prefix(&self) -> Option<&str> {
+        match self {
+            Row::Folder { prefix, .. } => prefix.strip_prefix("refs/remotes/")?.strip_suffix('/'),
+            _ => None,
+        }
+    }
+
+    pub fn stash(&self) -> Option<StashRef> {
+        match self {
+            Row::Stash { index, target, .. } => Some(StashRef {
+                index: *index,
+                target: target.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// How deep it is under its section, and `None` for the section itself.
+    pub fn depth(&self) -> Option<usize> {
+        match self {
+            Row::Section { .. } => None,
+            Row::Folder { depth, .. } | Row::Ref { depth, .. } => Some(*depth),
+            Row::Stash { .. } => Some(0),
         }
     }
 
@@ -111,13 +161,25 @@ enum Node {
         /// The short name, lowercased, that the filter matches against.
         haystack: String,
         target: Oid,
+        commit: Oid,
         upstream: Option<Upstream>,
     },
     Stash {
         index: usize,
         message: String,
+        target: Oid,
         haystack: String,
     },
+}
+
+impl Node {
+    /// How many refs are in it.
+    fn count(&self) -> usize {
+        match self {
+            Node::Folder { children, .. } => children.iter().map(Node::count).sum(),
+            _ => 1,
+        }
+    }
 }
 
 /// The refs as a tree, built once per Snapshot.
@@ -127,7 +189,9 @@ pub struct Tree {
 }
 
 impl Tree {
-    pub fn new(refs: &Refs) -> Self {
+    /// `remotes` are the configured ones: one without a remote-tracking branch, such as one
+    /// that was only just added, has a group too.
+    pub fn new(refs: &Refs, configured: &[String]) -> Self {
         let mut local = Vec::new();
         for entry in &refs.local {
             insert(&mut local, "refs/heads/", entry);
@@ -147,6 +211,20 @@ impl Tree {
             insert(group, &prefix, entry);
             remote_count += 1;
         }
+        for remote in configured {
+            let prefix = format!("refs/remotes/{remote}/");
+            let shown = |node: &Node| match node {
+                Node::Folder { prefix: other, .. } => prefix.starts_with(other.as_str()),
+                _ => false,
+            };
+            if !remotes.iter().any(shown) {
+                remotes.push(Node::Folder {
+                    prefix: prefix.clone(),
+                    label: remote.clone(),
+                    children: Vec::new(),
+                });
+            }
+        }
         let mut tags = Vec::new();
         for entry in &refs.tags {
             insert(&mut tags, "refs/tags/", entry);
@@ -158,7 +236,8 @@ impl Tree {
             .map(|(index, stash)| Node::Stash {
                 index,
                 message: stash.message.clone(),
-                haystack: stash_name(index),
+                target: stash.target.clone(),
+                haystack: format!("{} {}", stash_name(index), stash.message.to_lowercase()),
             })
             .collect();
         let current = match &refs.head {
@@ -182,7 +261,8 @@ impl Tree {
     }
 
     /// The rows to draw. `closed` holds the ids of closed sections and folders, and is
-    /// ignored while `filter` is set: then every row leading to a match is open.
+    /// ignored while `filter` is set: then every row leading to a match is open, and a section
+    /// without one is left out.
     pub fn rows(&self, closed: &HashSet<String>, filter: &str) -> Vec<Row> {
         let needle = filter.to_lowercase();
         let mut rows = Vec::new();
@@ -205,7 +285,9 @@ impl Tree {
                     open: true,
                 });
                 let matches = self.push_matches(&mut rows, nodes, 0, &needle);
-                if let Row::Section { count, .. } = &mut rows[header] {
+                if matches == 0 {
+                    rows.truncate(header);
+                } else if let Row::Section { count, .. } = &mut rows[header] {
                     *count = matches;
                 }
             }
@@ -233,6 +315,7 @@ impl Tree {
                         label: label.clone(),
                         depth,
                         open,
+                        count: node.count(),
                     });
                     if open {
                         self.push_all(rows, children, depth + 1, closed);
@@ -266,10 +349,13 @@ impl Tree {
                         label: label.clone(),
                         depth,
                         open: true,
+                        count: 0,
                     });
                     let inside = self.push_matches(rows, children, depth + 1, needle);
                     if inside == 0 {
                         rows.truncate(at);
+                    } else if let Row::Folder { count, .. } = &mut rows[at] {
+                        *count = inside;
                     }
                     matches += inside;
                 }
@@ -290,6 +376,7 @@ impl Tree {
                 name,
                 label,
                 target,
+                commit,
                 upstream,
                 ..
             } => Row::Ref {
@@ -298,11 +385,18 @@ impl Tree {
                 depth,
                 current: self.current.as_ref() == Some(name),
                 target: target.clone(),
+                commit: commit.clone(),
                 upstream: upstream.clone(),
             },
-            Node::Stash { index, message, .. } => Row::Stash {
+            Node::Stash {
+                index,
+                message,
+                target,
+                ..
+            } => Row::Stash {
                 index: *index,
                 message: message.clone(),
+                target: target.clone(),
             },
             Node::Folder { .. } => unreachable!("a folder isn't a leaf"),
         }
@@ -326,6 +420,7 @@ fn insert(nodes: &mut Vec<Node>, prefix: &str, entry: &RefEntry) {
                 label: segment.to_owned(),
                 haystack: entry.name.short().to_lowercase(),
                 target: entry.target.clone(),
+                commit: entry.peeled.as_ref().unwrap_or(&entry.target).clone(),
                 upstream: entry.upstream.clone(),
             });
             return;

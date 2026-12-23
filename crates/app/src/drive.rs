@@ -4,7 +4,8 @@
 //! below its title bar.
 //!
 //! `click X Y [COUNT]`, `right X Y`, `move X Y`, `drag X1 Y1 X2 Y2`, `scroll X Y LINES`,
-//! `key KEYSTROKE`, `type TEXT`, `size W H`, `quit`.
+//! `key KEYSTROKE`, `type TEXT`, `size W H`, `quit`. `flick X Y PIXELS FRAMES` scrolls by that much
+//! in each frame, and prints what the frames cost to build and paint: see `frame_overlay`.
 
 use gpui::{
     AnyWindowHandle, App, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -83,10 +84,49 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
                 window.dispatch_keystroke(keystroke, cx);
             }
         }
+        "flick" => {
+            let distance = numbers.get(2).copied().unwrap_or_default();
+            let frames = numbers.get(3).copied().unwrap_or_default() as usize;
+            move_to(at(0), None, window, cx);
+            crate::frame_overlay::start_measuring();
+            flick(at(0), distance, frames, window);
+        }
         "size" => window.resize(size(at(0).x, at(0).y)),
         "quit" => crate::exit(cx),
         _ => eprintln!("drive: unknown command {command}"),
     }
+}
+
+/// Scrolls by `distance` pixels in each of the next `frames` frames.
+fn flick(at: Point<Pixels>, distance: f32, frames: usize, window: &mut Window) {
+    window.on_next_frame(move |window, cx| {
+        if frames == 0 {
+            let mut costs = crate::frame_overlay::measured();
+            costs.sort();
+            let ms = |part: f64| {
+                let at = (costs.len() as f64 * part) as usize;
+                let cost = costs.get(at.min(costs.len().saturating_sub(1)));
+                cost.map_or(0., |cost| cost.as_secs_f64() * 1000.)
+            };
+            println!(
+                "flick: {} frames, median {:.2} ms, 99% {:.2} ms, worst {:.2} ms",
+                costs.len(),
+                ms(0.5),
+                ms(0.99),
+                ms(1.)
+            );
+            return;
+        }
+        window.dispatch_event(
+            PlatformInput::Scroll(ScrollEvent {
+                position: at,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-distance))),
+                ..Default::default()
+            }),
+            cx,
+        );
+        flick(at, distance, frames - 1, window);
+    });
 }
 
 /// Presses `button` at `from` and lets go at `to`.

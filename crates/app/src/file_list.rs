@@ -1033,7 +1033,7 @@ pub fn path_menu(menu: PopupMenu, workdir: Option<&Path>, files: &[FileItem]) ->
 }
 
 /// The file in the worktree, or `None` for a name this system can't have.
-fn full_path(workdir: &Path, path: &RepoPath) -> Option<PathBuf> {
+pub fn full_path(workdir: &Path, path: &RepoPath) -> Option<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

@@ -4,10 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cairn_diff::Selection as Selected;
 use cairn_repo::{DiffSource, FileDiff, JobKind, JobSnapshot, JobState, LocalWrite, PatchTarget};
-use gpui::{Action, Context, InteractiveElement as _, ParentElement as _, Window};
+use gpui::{Action, Context, Window};
 use gpui_component::WindowExt as _;
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::dialog::{DialogEntrance, DialogFooter};
 use gpui_component::notification::Notification;
 
 use super::document::{At, Side, text_of};
@@ -235,48 +233,26 @@ impl DiffView {
         }
         let whole = lines.len() == document.added + document.removed;
         let new = document.diff.old_path.is_none();
-        let (title, place) = match &target {
-            Target::Hunk(_) => ("Discard this hunk?".to_owned(), "in this hunk".to_owned()),
-            Target::Lines(lines) if lines.len() == 1 => {
-                ("Discard this line?".to_owned(), "at this line".to_owned())
-            }
-            Target::Lines(lines) => {
-                let lines = count(lines.len());
-                (format!("Discard {lines}?"), format!("at these {lines}"))
-            }
+        let what = match &target {
+            Target::Hunk(_) => "hunk".to_owned(),
+            Target::Lines(lines) => count(lines.len()),
         };
-        let name = self.name();
-        let text = if whole && new {
-            format!("This deletes {name}. It can't be undone.")
+        let loss = if whole && new {
+            "Nothing is left of the file then, so it is deleted. This can't be undone."
         } else {
-            format!("{name} goes back to how it was {place}. It can't be undone.")
+            "These changes will be lost for good. The rest of the file stays as it is."
         };
         let view = cx.weak_entity();
         // What is asked about is what the diff showed. If it changed while the question was open,
         // the lines are other ones.
         let asked = self.layouts;
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (view, lines) = (view.clone(), lines.clone());
-            let discard = Button::new("discard-confirm")
-                .debug_selector(|| "discard-confirm".to_owned())
-                .danger()
-                .label("Discard")
-                .on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    let _ = view.update(cx, |view, cx| {
-                        if view.layouts == asked && matches!(view.staging(), Some(Ok(_))) {
-                            view.apply(act, &lines, cx);
-                        }
-                    });
-                });
-            let cancel = Button::new("discard-cancel")
-                .label("Cancel")
-                .on_click(|_, window, cx| window.close_dialog(cx));
-            dialog
-                .entrance(DialogEntrance::None)
-                .title(title.clone())
-                .description(text.clone())
-                .footer(DialogFooter::new().child(cancel).child(discard))
+        let operations = self.operations.clone();
+        operations.discard_part(&what, &self.name(), loss, window, cx, move |cx| {
+            let _ = view.update(cx, |view, cx| {
+                if view.layouts == asked && matches!(view.staging(), Some(Ok(_))) {
+                    view.apply(act, &lines, cx);
+                }
+            });
         });
     }
 
