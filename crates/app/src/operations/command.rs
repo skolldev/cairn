@@ -98,9 +98,9 @@ pub fn write(write: &LocalWrite) -> Option<String> {
         LocalWrite::SetIdentity {
             name,
             email,
-            everywhere,
+            global,
         } => {
-            let scope = if *everywhere { "--global" } else { "--local" };
+            let scope = if *global { "--global" } else { "--local" };
             let name = line(&words(["config", scope, "user.name", name]));
             let email = line(&words(["config", scope, "user.email", email]));
             return Some(format!("{name}\n{email}"));

@@ -278,6 +278,7 @@ impl Bridge {
                         cx.notify();
                     });
                 }
+                Snapshot::UntrackedIn(_) | Snapshot::HeadMoves(_) | Snapshot::Submodules(_) => {}
                 Snapshot::Search(search) => {
                     if not_older(&mut self.search_shown, search.generation) {
                         self.views
@@ -285,6 +286,8 @@ impl Bridge {
                             .update(cx, |view, cx| view.set_search(search, cx));
                     }
                 }
+                // No panel asks for these yet.
+                Snapshot::FileHistory(_) | Snapshot::Blame(_) | Snapshot::Comparison(_) => {}
                 Snapshot::Quit => {
                     let tab = self.views.tab;
                     self.views

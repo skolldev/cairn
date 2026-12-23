@@ -7,6 +7,16 @@ pub(crate) fn value(repo: &gix::Repository, key: &str) -> Option<String> {
     config.string(key).map(|value| value.to_string())
 }
 
+/// Set to true, as git reads a boolean. Anything git can't read as one counts as false.
+pub(crate) fn is_true(repo: &gix::Repository, key: &str) -> bool {
+    repo.config_snapshot().boolean(key) == Some(true)
+}
+
+/// The path at this key, with a `~` in it resolved as git resolves it.
+pub(crate) fn path(repo: &gix::Repository, key: &str) -> Option<std::path::PathBuf> {
+    repo.config_snapshot().trusted_path(key).ok().flatten()
+}
+
 pub(crate) fn remotes(repo: &gix::Repository) -> Vec<(String, String)> {
     let config = repo.config_snapshot();
     let sections = config.plumbing().sections_by_name("remote");

@@ -20,8 +20,9 @@ const MAX_LINES: usize = 100_000;
 /// The same for a user who wants to see it anyway. Further down, a row's place on screen would no
 /// longer be exact to the pixel.
 const MAX_LINES_UNLIMITED: usize = 500_000;
-/// A file bigger than this isn't highlighted, nor shown as a picture.
-const MAX_CONTENT: u64 = 16 * 1024 * 1024;
+/// A file bigger than this isn't highlighted, nor shown as a picture, and one in the working tree
+/// isn't blamed.
+pub(crate) const MAX_CONTENT: u64 = 16 * 1024 * 1024;
 /// An untracked file bigger than this isn't read, not even to count its lines.
 const MAX_UNTRACKED: u64 = 128 * 1024 * 1024;
 /// How a picture's name ends, for the formats `app` can decode. Not SVG: it is text, and can name

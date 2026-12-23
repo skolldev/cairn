@@ -16,7 +16,7 @@ impl Operations {
         let make = |answers: &Answers| LocalWrite::SetIdentity {
             name: answers.text("name").to_owned(),
             email: answers.text("email").to_owned(),
-            everywhere: answers.on("everywhere"),
+            global: answers.on("everywhere"),
         };
         let this = self.clone();
         Form::new("Your name and email")

@@ -1,28 +1,28 @@
 //! The Repo service itself: each Intent to the Jobs that answer it.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 
 use cairn_write::StartGate;
 
 use crate::auto_fetch::AutoFetch;
+use crate::credentials::without_credentials;
 use crate::jobs::{Jobs, Network, Next, Writes};
 use crate::outbox::Pending;
-use crate::queries::read_history;
 use crate::reads::{Asked, Shown};
 use crate::scheduler::{JobQueue, Lane, Qos, Running, Slot};
-use crate::tokens::{self, Accounts, without_credentials};
+use crate::tokens::{self, Accounts};
 use crate::{
-    Intent, JobKind, LocalWrite, Oid, Outbox, Reads, Refresh, Snapshot, SwitchTarget, Tokens,
+    Intent, JobKind, LocalWrite, Outbox, Reads, Refresh, Snapshot, SwitchTarget, Tokens,
     ahead_behind, fallback, graph, narrow, network, stash, watch,
 };
 
 /// Interactive lane workers. Enough for the Read Jobs one click or one `git switch` starts to
 /// run side by side: Refs, Staged, Unstaged, Untracked, State and the diff shown (#54).
 const INTERACTIVE_THREADS: usize = 6;
-/// Background lane workers: one each for the graph, the counts and a search, so that none of
-/// them waits seconds for another.
-const BACKGROUND_THREADS: usize = 3;
+/// Background lane workers: one each for the graph, the counts, a search, a file's history and a
+/// blame, so that none of them waits seconds for another.
+const BACKGROUND_THREADS: usize = 5;
 
 /// The Repo service for one window. Dropping it stops its threads and drops queued Read Jobs.
 ///
@@ -80,12 +80,21 @@ impl RepoService {
             staged_slot: Slot::new("staged", &interactive),
             unstaged_slot: Slot::new("unstaged", &interactive),
             untracked_slot: Slot::new("untracked", &interactive),
+            untracked_in_slot: Slot::new("untracked_in", &interactive),
+            head_moves_slot: Slot::new("head_moves", &interactive),
+            submodules_slot: Slot::new("submodules", &interactive),
+            submodule_paths: Arc::default(),
             state_slot: Slot::new("state", &interactive),
             commits_slot: Slot::new("commits", &interactive),
             commit_slot: Slot::new("commit", &interactive),
             diff_slot: Slot::new("diff", &interactive),
-            history_slot: Slot::new("history", &background),
+
+            comparison_slot: Slot::new("comparison", &interactive),
             search_slot: Slot::new("search", &background),
+            file_history_slot: Slot::new("file_history", &background),
+            blame_slot: Slot::new("blame", &background),
+            last_history: Arc::default(),
+            last_blame: Arc::default(),
             grapher: graph::Grapher::new(&background, outbox.clone()),
             shown: Mutex::new(Shown::default()),
             unstaged_narrowed: Arc::new(narrow::Narrowed::new()),
@@ -336,6 +345,45 @@ impl RepoService {
                 let span = tracing::info_span!("intent", kind = "show_diff");
                 self.reads.show_diff(request, &span);
             }
+            Intent::ShowUntrackedIn(directories) => {
+                let span = tracing::info_span!("intent", kind = "show_untracked_in");
+                self.reads.show_untracked_in(directories, &span);
+            }
+            Intent::ShowHeadMoves(most) => {
+                let span = tracing::info_span!("intent", kind = "show_head_moves");
+                self.reads.show_head_moves(most, &span);
+            }
+            Intent::ShowSubmodules(show) => {
+                let span = tracing::info_span!("intent", kind = "show_submodules");
+                self.reads.show_submodules(show, &span);
+            }
+            Intent::UpdateSubmodules { paths, recursive } => {
+                let span = tracing::info_span!("intent", kind = "update_submodules");
+                let kind = JobKind::UpdateSubmodules {
+                    paths: paths.clone(),
+                    recursive,
+                };
+                if let Some((job, workdir)) = self.jobs.new_job(kind, span, None) {
+                    self.network_jobs.push(
+                        job,
+                        workdir,
+                        move |transfer| network::update_submodules(transfer, &paths, recursive),
+                        None,
+                    );
+                }
+            }
+            Intent::ShowFileHistory(request) => {
+                let span = tracing::info_span!("intent", kind = "show_file_history");
+                self.reads.show_file_history(request, &span);
+            }
+            Intent::ShowBlame(request) => {
+                let span = tracing::info_span!("intent", kind = "show_blame");
+                self.reads.show_blame(request, &span);
+            }
+            Intent::ShowComparison(comparison) => {
+                let span = tracing::info_span!("intent", kind = "show_comparison");
+                self.reads.show_comparison(comparison, &span);
+            }
             Intent::Search(query) => {
                 let span = tracing::info_span!("intent", kind = "search");
                 self.reads.search(query, &span);
@@ -403,39 +451,6 @@ impl RepoService {
         }
     }
 
-    /// Walks the open repository's history from all refs and HEAD, in the order of `git
-    /// rev-list --topo-order --date-order --all`, as a Read Job in the Background lane: through
-    /// gix when the repository has a commit-graph and `git rev-list` when it doesn't. gix may
-    /// order commits of equal date differently from git.
-    ///
-    /// The answer comes back on the returned channel rather than as a Snapshot, until the
-    /// graph Snapshot replaces this in Phase 2 (ADR 0006). Nothing starts a walk yet. The
-    /// channel closes without an answer if the walk is Superseded by another walk or an
-    /// Open, or dropped by a Quit.
-    pub fn walk_history(&self) -> mpsc::Receiver<Result<Vec<Oid>, String>> {
-        let (answer, answered) = mpsc::channel();
-        // Held across the submit, as `Reads::close` requires.
-        let open = self.reads.open.lock().unwrap();
-        let Some(path) = open.clone() else {
-            let _ = answer.send(Err("no repository is open".to_owned()));
-            return answered;
-        };
-        let mode = self.reads.read_mode.lock().unwrap().clone();
-        let span = tracing::info_span!("walk_history", path = %path.display());
-        let _entered = span.enter();
-        self.reads
-            .history_slot
-            .submit(Running::Supersede, "walk_history", move |job| {
-                let walked = read_history(&path, job, &mode);
-                if job.is_current() {
-                    let _ = answer.send(walked);
-                } else {
-                    tracing::debug!("superseded while running; result dropped");
-                }
-            });
-        answered
-    }
-
     /// Takes the Snapshots published since the last drain: the newest one per Slot, then
     /// the newest one per Job, in Job order, then the Quit, which follows every Job.
     pub fn drain(&self) -> Vec<Snapshot> {
@@ -445,6 +460,9 @@ impl RepoService {
             pending.staged.take().map(Snapshot::Staged),
             pending.unstaged.take().map(Snapshot::Unstaged),
             pending.untracked.take().map(Snapshot::Untracked),
+            pending.untracked_in.take().map(Snapshot::UntrackedIn),
+            pending.head_moves.take().map(Snapshot::HeadMoves),
+            pending.submodules.take().map(Snapshot::Submodules),
             pending.counts.take().map(Snapshot::Counts),
             pending.state.take().map(Snapshot::State),
             pending.graph.take().map(Snapshot::Graph),
@@ -452,6 +470,9 @@ impl RepoService {
             pending.commit.take().map(Snapshot::Commit),
             pending.diff.take().map(Snapshot::Diff),
             pending.search.take().map(Snapshot::Search),
+            pending.file_history.take().map(Snapshot::FileHistory),
+            pending.blame.take().map(Snapshot::Blame),
+            pending.comparison.take().map(Snapshot::Comparison),
         ];
         let tokens = pending.tokens.take().map(Snapshot::Tokens);
         let jobs = std::mem::take(&mut pending.jobs);
@@ -472,11 +493,12 @@ impl Drop for RepoService {
     fn drop(&mut self) {
         self.auto_fetch.end();
         self.stop_network_jobs();
-        // A walk can take seconds, and dropping the Background lane waits for it.
-        self.reads.history_slot.drop_jobs();
-        // So can a count, on a large repository.
+        // Dropping the Background lane waits for what runs in it, which can take seconds on a
+        // large repository.
         self.reads.counter.drop_jobs();
         self.reads.grapher.drop_jobs();
         self.reads.search_slot.drop_jobs();
+        self.reads.file_history_slot.drop_jobs();
+        self.reads.blame_slot.drop_jobs();
     }
 }

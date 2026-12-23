@@ -8,21 +8,37 @@ use std::path::{Path, PathBuf};
 
 use cairn_write::Output;
 
+use crate::credentials::without_credentials;
 use crate::scheduler::JobContext;
-use crate::{InProgress, Oid, Remote, RepoState, fallback};
+use crate::{CommitTemplate, InProgress, Oid, Remote, RepoState, fallback, lfs, worktrees};
 
 /// Asks git something, taking any exit status for an answer.
 pub(crate) type Ask<'a> = &'a dyn Fn(&[&str]) -> Result<Output, String>;
 
 pub(crate) fn read(path: &Path, job: &JobContext) -> Result<RepoState, String> {
     let ask = |args: &[&str]| fallback::run_raw(path, job.cli_stop(), args);
-    Reading::take(path, &ask).map(|reading| reading.state)
+    let Reading {
+        common_dir,
+        mut state,
+        ..
+    } = Reading::take(path, &ask)?;
+    // One that is being made or removed just now can have git fail, and its end is read again.
+    state.worktrees = worktrees::read(path, &common_dir, &ask)
+        .inspect_err(|error| tracing::warn!(%error, "couldn't list the worktrees"))
+        .unwrap_or_default();
+    if lfs::is_used(path, &common_dir) {
+        state.lfs = Some(lfs::read(&ask)?);
+    }
+    Ok(state)
 }
 
 /// The state, and where git keeps it, for a Local write Job that needs both.
 pub(crate) struct Reading {
     /// The worktree's own git dir.
     pub(crate) git_dir: PathBuf,
+    /// What every worktree shares.
+    common_dir: PathBuf,
+    /// Without the worktrees and LFS, which only the Read Job looks at.
     pub(crate) state: RepoState,
 }
 
@@ -34,7 +50,7 @@ impl Reading {
             .inspect_err(|e| tracing::warn!(error = %e, "gix read failed; retrying with git"))
             .ok()
             .filter(|repo| !repo.reduced_trust());
-        let (files, config) = match repo {
+        let (files, common_dir, config) = match repo {
             Some(repo) => {
                 let files = Files {
                     dir: repo.git_dir(),
@@ -43,7 +59,7 @@ impl Reading {
                         .config("extensions.refStorage")
                         .is_none_or(|storage| storage == "files"),
                 };
-                (files, Config::from_gix(&repo))
+                (files, repo.common_dir(), Config::from_gix(&repo))
             }
             None => {
                 let files = Files {
@@ -51,19 +67,27 @@ impl Reading {
                     ask,
                     refs_are_files: false,
                 };
-                (files, Config::from_git(ask)?)
+                let common = ask_line(ask, &["rev-parse", "--git-common-dir"])?;
+                (files, path.join(common), Config::from_git(ask)?)
             }
         };
         let in_progress = files.in_progress()?;
         let prepared_message = files.prepared_message(&config)?;
         Ok(Self {
             git_dir: files.dir,
+            common_dir,
             state: RepoState {
                 in_progress,
                 prepared_message,
-                remotes: config.remotes,
+                commit_template: config.template(path),
+                comment_prefix: config.comment_prefix().to_owned(),
+                has_identity: config.has_identity(),
+                signs_commits: config.signs_commits,
                 user_name: config.user_name,
                 user_email: config.user_email,
+                remotes: config.remotes,
+                worktrees: Vec::new(),
+                lfs: None,
             },
         })
     }
@@ -204,12 +228,24 @@ impl Files<'_> {
     }
 }
 
+/// The keys that name an author or a committer before `user.*` does.
+const IDENTITIES: [&str; 4] = [
+    "author.name",
+    "author.email",
+    "committer.name",
+    "committer.email",
+];
+
 /// The config the state shows or needs.
 #[derive(Default)]
 struct Config {
     remotes: Vec<Remote>,
     user_name: Option<String>,
     user_email: Option<String>,
+    /// `author.name`, `committer.email` and so on, by key, of those that are set.
+    other_names: Vec<&'static str>,
+    signs_commits: bool,
+    template: Option<PathBuf>,
     comment_char: Option<String>,
     comment_string: Option<String>,
     cleanup: Option<String>,
@@ -225,6 +261,12 @@ impl Config {
                 .collect(),
             user_name: repo.config("user.name"),
             user_email: repo.config("user.email"),
+            other_names: IDENTITIES
+                .into_iter()
+                .filter(|key| repo.config(key).is_some_and(|value| !value.is_empty()))
+                .collect(),
+            signs_commits: repo.config_is_true("commit.gpgSign"),
+            template: repo.config_path("commit.template"),
             comment_char: repo.config("core.commentChar"),
             comment_string: repo.config("core.commentString"),
             cleanup: repo.config("commit.cleanup"),
@@ -236,7 +278,7 @@ impl Config {
             "config",
             "--null",
             "--get-regexp",
-            r"^(remote\..*\.url|user\.(name|email)|core\.comment(char|string)|commit\.cleanup)$",
+            r"^(remote\..*\.url|(user|author|committer)\.(name|email)|core\.comment(char|string)|commit\.cleanup)$",
         ])?;
         // Exit 1 is no such key. Any other failure is git's.
         if !out.status.success() && out.status.code() != Some(1) {
@@ -251,6 +293,12 @@ impl Config {
             match key {
                 "user.name" => config.user_name = Some(value),
                 "user.email" => config.user_email = Some(value),
+                "author.name" | "author.email" | "committer.name" | "committer.email" => {
+                    let known = IDENTITIES.into_iter().find(|known| *known == key);
+                    config
+                        .other_names
+                        .extend(known.filter(|_| !value.is_empty()));
+                }
                 "core.commentchar" => config.comment_char = Some(value),
                 "core.commentstring" => config.comment_string = Some(value),
                 "commit.cleanup" => config.cleanup = Some(value),
@@ -267,22 +315,66 @@ impl Config {
                 }
             }
         }
+        let get = |kind: &str, key: &str| -> Result<Option<String>, String> {
+            let out = ask(&["config", kind, "--get", key])?;
+            let value = String::from_utf8_lossy(&out.stdout);
+            let value = value.trim_end_matches(['\r', '\n']).to_owned();
+            Ok((out.status.success() && !value.is_empty()).then_some(value))
+        };
+        config.signs_commits = get("--type=bool", "commit.gpgSign")?.as_deref() == Some("true");
+        config.template = get("--type=path", "commit.template")?.map(PathBuf::from);
         config.remotes.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(config)
+    }
+
+    fn template(&self, workdir: &Path) -> Option<CommitTemplate> {
+        // git reads a relative one from the top of the worktree.
+        let at = workdir.join(self.template.as_ref()?);
+        let whole = std::fs::read(&at)
+            .inspect_err(|e| tracing::debug!(path = %at.display(), error = %e, "no template"))
+            .ok()?;
+        let whole = String::from_utf8_lossy(&whole).into_owned();
+        Some(CommitTemplate {
+            message: self.clean_up(&whole),
+            whole,
+        })
+    }
+
+    /// git takes each of these for the author and for the committer, and the first that is set.
+    fn has_identity(&self) -> bool {
+        let env = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+        let set = |value: &Option<String>| value.as_ref().is_some_and(|value| !value.is_empty());
+        let named = |who: &str| {
+            let upper = who.to_uppercase();
+            let other = |what: &str| {
+                let key = format!("{who}.{what}");
+                self.other_names.iter().any(|known| *known == key)
+            };
+            (env(&format!("GIT_{upper}_NAME")) || other("name") || set(&self.user_name))
+                && (env(&format!("GIT_{upper}_EMAIL"))
+                    || other("email")
+                    || set(&self.user_email)
+                    || env("EMAIL"))
+        };
+        named("author") && named("committer")
+    }
+
+    /// What starts a comment line.
+    fn comment_prefix(&self) -> &str {
+        self.comment_string
+            .as_deref()
+            .or(self.comment_char.as_deref())
+            // `auto` picks another character only for a message that has lines starting with `#`,
+            // and what git prepared it wrote with `#`.
+            .filter(|prefix| !prefix.is_empty() && *prefix != "auto")
+            .unwrap_or("#")
     }
 
     /// What `git commit` keeps of a message after its editor closes: by default no comment
     /// lines, the list of conflicts among them, no blank lines at either end or in a row, and
     /// no space at the end of a line.
     fn clean_up(&self, text: &str) -> String {
-        let comment = self
-            .comment_string
-            .as_deref()
-            .or(self.comment_char.as_deref())
-            // `auto` picks another character only for a message that has lines starting with `#`,
-            // and what git prepared it wrote with `#`.
-            .filter(|prefix| !prefix.is_empty() && *prefix != "auto")
-            .unwrap_or("#");
+        let comment = self.comment_prefix();
         let mut strip_comments = false;
         let mut text = text;
         match self.cleanup.as_deref() {
@@ -319,22 +411,10 @@ fn line_starting(text: &str, prefix: &str) -> Option<usize> {
 }
 
 fn remote(name: String, url: &str) -> Remote {
+    let shown = without_credentials(url);
     Remote {
         name,
-        url: without_password(url),
-    }
-}
-
-/// `https://user:secret@host/path` without `:secret`. The `user@host:path` form of an SSH URL
-/// holds none.
-fn without_password(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_owned();
-    };
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let user = rest[..host_end].rfind('@').map(|at| &rest[..at]);
-    match user.and_then(|user| user.split_once(':').map(|(name, _)| (name, user.len()))) {
-        Some((name, end)) => format!("{scheme}://{name}{}", &rest[end..]),
-        None => url.to_owned(),
+        hides_sign_in: shown != url,
+        url: shown,
     }
 }
