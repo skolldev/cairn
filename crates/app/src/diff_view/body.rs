@@ -51,15 +51,24 @@ impl Drawn {
     fn shaped(&self, piece: usize, metrics: &Metrics, plain: Hsla, window: &Window) -> &ShapedLine {
         self.shaped[piece].get_or_init(|| {
             let range = self.pieces[piece].range.clone();
-            let run = |len, color| TextRun {
-                len,
-                font: metrics.font.clone(),
-                color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
+            let mut runs: Vec<TextRun> = Vec::new();
+            // Each run is shaped by itself, which is most of what a line costs. So a space, whose
+            // colour nobody sees, goes with the text before it.
+            let mut push = |part: Range<usize>, color| match runs.last_mut() {
+                Some(last)
+                    if last.color == color || self.display.text[part.clone()].trim().is_empty() =>
+                {
+                    last.len += part.len();
+                }
+                _ => runs.push(TextRun {
+                    len: part.len(),
+                    font: metrics.font.clone(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }),
             };
-            let mut runs = Vec::new();
             let mut at = range.start;
             let first = self
                 .colors
@@ -70,15 +79,15 @@ impl Drawn {
                     break;
                 }
                 if start > at {
-                    runs.push(run(start - at, plain));
+                    push(at..start, plain);
                 }
                 if end > start {
-                    runs.push(run(end - start, *color));
+                    push(start..end, *color);
                 }
                 at = end.max(at);
             }
             if at < range.end {
-                runs.push(run(range.end - at, plain));
+                push(at..range.end, plain);
             }
             let text = SharedString::from(self.display.text[range].to_owned());
             window
@@ -999,7 +1008,7 @@ pub fn thousands(number: usize) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);

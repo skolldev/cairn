@@ -328,6 +328,9 @@ fn first_line(start: u32, lines: u32) -> u32 {
     if lines == 0 { start + 1 } else { start }
 }
 
+/// How far a line is from the last change above it, and from the next one below.
+type Nearest = (Option<u32>, Option<u32>);
+
 struct Build<'a> {
     options: &'a Options,
     rows: Vec<Row>,
@@ -416,7 +419,7 @@ impl Build<'_> {
     }
 
     /// Which lines of a hunk to show, and how far each is from the change above and below it.
-    fn shown(&self, hunk: &Hunk) -> (Vec<bool>, Vec<(Option<u32>, Option<u32>)>) {
+    fn shown(&self, hunk: &Hunk) -> (Vec<bool>, Vec<Nearest>) {
         let mut nearest = vec![(None, None); hunk.lines.len()];
         let mut last: Option<u32> = None;
         for (line, near) in hunk.lines.iter().zip(&mut nearest) {

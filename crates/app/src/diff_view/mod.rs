@@ -108,7 +108,7 @@ struct Shown {
 }
 
 enum Body {
-    Rows(DiffRows),
+    Rows(Box<DiffRows>),
     /// No lines to show. [`states`] says why.
     State,
     /// git's error.
@@ -357,12 +357,12 @@ impl DiffView {
         self.layouts += 1;
         let id = self.layouts;
         let rows = move |document| {
-            Body::Rows(DiffRows {
+            Body::Rows(Box::new(DiffRows {
                 id,
                 document,
                 numbers,
                 combined,
-            })
+            }))
         };
         if lines <= SMALL {
             let document = Document::new(own, options);
@@ -441,12 +441,12 @@ impl DiffView {
         let (numbers, combined) = (rows.numbers, rows.combined);
         let document = Document::new(rows.document.diff.clone(), options);
         self.layouts += 1;
-        let body = Body::Rows(DiffRows {
+        let body = Body::Rows(Box::new(DiffRows {
             id: self.layouts,
             document,
             numbers,
             combined,
-        });
+        }));
         self.show(answer.request, answer.diff, body, cx);
     }
 
@@ -515,7 +515,7 @@ impl DiffView {
     fn is_combined(&self) -> bool {
         matches!(
             self.shown.as_ref().map(|shown| &shown.body),
-            Some(Body::Rows(DiffRows { combined: true, .. }))
+            Some(Body::Rows(rows)) if rows.combined
         )
     }
 
@@ -938,9 +938,9 @@ impl DiffView {
         let whole = |at: At| text::body(&document.line(at).content).to_vec();
         let mut lines: Vec<Vec<u8>> = Vec::new();
         if let Some(chars) = &self.chars {
-            for row in chars.start.row..=chars.end.row {
-                let (Some(at), Some(range)) = (document.rows[row].on(chars.side), chars.on(row))
-                else {
+            let rows = document.rows.iter().enumerate().take(chars.end.row + 1);
+            for (index, row) in rows.skip(chars.start.row) {
+                let (Some(at), Some(range)) = (row.on(chars.side), chars.on(index)) else {
                     continue;
                 };
                 let content = whole(at);
