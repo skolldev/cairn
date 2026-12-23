@@ -16,7 +16,7 @@ use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Icon, Sizable};
 use jiff::{Timestamp, tz::TimeZone};
 
-use super::{JobsView, Seen, title};
+use super::{JobsView, Seen, readable, title};
 use crate::actions::ToggleGitLog;
 use crate::icons::IconName;
 use crate::theme::{ActivePalette, Palette};
@@ -153,6 +153,9 @@ impl Render for LogPanel {
                     JobState::Queued => "waiting for the Job before it",
                     JobState::Running => "running",
                     JobState::Done(Ok(())) => "done",
+                    JobState::Done(Err(_)) if seen.job.stopped_in_conflicts() => {
+                        "stopped, because files are in conflict"
+                    }
                     JobState::Done(Err(_)) => "failed",
                     JobState::Stopped => "stopped",
                 };
@@ -299,14 +302,4 @@ impl Render for LogPanel {
                 .child(output),
         )
     }
-}
-
-/// `output` as a terminal would leave it: a line that git rewrote with carriage returns, as it
-/// does to show progress, is only what it said last.
-fn readable(output: &str) -> String {
-    let lines = output.trim_end().split('\n').map(|line| {
-        let line = line.trim_end_matches('\r');
-        line.rsplit('\r').next().unwrap_or(line)
-    });
-    lines.collect::<Vec<_>>().join("\n")
 }

@@ -95,6 +95,16 @@ pub fn write(write: &LocalWrite) -> Option<String> {
         LocalWrite::RenameRemote { from, to } => words(["remote", "rename", from, to]),
         LocalWrite::SetRemoteUrl { name, url } => words(["remote", "set-url", name, url]),
         LocalWrite::RemoveRemote(name) => words(["remote", "remove", name]),
+        LocalWrite::SetIdentity {
+            name,
+            email,
+            everywhere,
+        } => {
+            let scope = if *everywhere { "--global" } else { "--local" };
+            let name = line(&words(["config", scope, "user.name", name]));
+            let email = line(&words(["config", scope, "user.email", email]));
+            return Some(format!("{name}\n{email}"));
+        }
         _ => return None,
     };
     Some(line(&words))
