@@ -485,11 +485,8 @@ impl Drop for RepoService {
         self.watching.stop();
         self.auto_fetch.end();
         self.stop_network_jobs();
-        // A walk can take seconds, and dropping the Background lane waits for it.
-        self.reads.history_slot.drop_jobs();
-        // So can a count, on a large repository.
-        self.reads.counter.drop_jobs();
-        self.reads.grapher.drop_jobs();
-        self.reads.search_slot.drop_jobs();
+        // Dropping a lane waits for what runs in it: a walk that takes seconds, or a git that
+        // waits on a slow disk or a filter.
+        self.reads.drop_jobs();
     }
 }

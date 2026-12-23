@@ -71,6 +71,13 @@ impl Reads {
     /// check `open` under its lock, so none can slip in after the Slots are emptied.
     pub(crate) fn close(&self) {
         *self.open.lock().unwrap() = None;
+        self.drop_jobs();
+        self.counter.close();
+        self.grapher.close();
+    }
+
+    /// Stops every running Read Job, and drops those that wait.
+    pub(crate) fn drop_jobs(&self) {
         for slot in [
             &self.refs_slot,
             &self.staged_slot,
@@ -85,8 +92,8 @@ impl Reads {
         ] {
             slot.drop_jobs();
         }
-        self.counter.close();
-        self.grapher.close();
+        self.counter.drop_jobs();
+        self.grapher.drop_jobs();
     }
 
     /// Refreshes what a finished Job can change, unless an Open has named another

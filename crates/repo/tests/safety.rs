@@ -427,3 +427,41 @@ fn looking_at_a_repository_runs_no_program_that_git_status_would_not() {
     let cairn = ran();
     assert!(cairn.iter().all(|name| status.contains(name)), "{cairn:?}");
 }
+
+/// Nothing writes to it, so whoever reads it waits for good: the Unstaged list to see whether it
+/// has changed, or a discard to keep a copy.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_a_files_place_hangs_neither_the_lists_nor_a_discard() {
+    let mut s = Sandbox::new(&[("a", "1\n")]);
+    std::fs::remove_file(s.repo.join("a")).unwrap();
+    s.git(&["-c", "alias.pipe=!mkfifo a", "pipe"]);
+    // Seen red: `git hash-object` waited on the pipe, and the list stayed as it was.
+    assert_eq!(s.status().unstaged, ["M a"]);
+    s.done(LocalWrite::Discard(vec![RepoPath::new("a")]));
+    assert_eq!(s.read("a"), "1\n");
+}
+
+#[test]
+fn letting_go_of_a_repository_never_waits_for_a_read() {
+    let (dir, repo) = common::small_fixture_clone();
+    let (started, release) = (dir.path().join("started"), dir.path().join("release"));
+    common::install_slow_clean_filter(
+        &repo,
+        dir.path(),
+        &common::block_first_run(&started, &release),
+    );
+    let harness = Harness::start();
+    let _release = common::Release(&release);
+    harness.service.send(Intent::Open(repo));
+    common::wait_for_file(&started);
+
+    let (done, dropped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(harness);
+        let _ = done.send(());
+    });
+    // Seen red: only the reads of the Background lane were stopped, and the filter held this one.
+    let dropped = dropped.recv_timeout(Duration::from_secs(20));
+    assert_eq!(dropped, Ok(()));
+}
