@@ -18,6 +18,7 @@ mod diff_view;
 #[cfg(debug_assertions)]
 mod drive;
 mod fetch;
+mod file_list;
 #[cfg(debug_assertions)]
 mod frame_overlay;
 mod graph_view;
@@ -36,6 +37,7 @@ mod terminate;
 #[cfg(test)]
 mod testing;
 mod theme;
+mod when;
 mod workspace;
 
 use std::path::PathBuf;
