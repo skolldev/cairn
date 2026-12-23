@@ -454,10 +454,10 @@ impl Operations {
         self.show_graph(|graph| graph.only = refs, cx);
     }
 
-    /// Changes which refs the graph starts from, now and in the settings.
+    /// Changes which refs the graph starts from, in the settings, which the tab on screen
+    /// follows.
     pub fn show_graph(&self, change: impl FnOnce(&mut GraphOptions), cx: &mut App) {
         Settings::update(cx, |settings| change(&mut settings.graph));
-        self.send(Intent::ShowGraph(Settings::get(cx).graph.clone()));
     }
 
     /// What the user can do to several local branches at once.

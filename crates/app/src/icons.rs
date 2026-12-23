@@ -18,24 +18,32 @@ gpui_kit_assets::icon_assets!(
         ArrowUpFromLine,
         ArrowUpToLine,
         CircleDot,
+        CircleStop,
+        Clock,
         Cloud,
+        CloudDownload,
         CloudOff,
         Columns2,
         FileDigit,
         FileSymlink,
         FoldVertical,
         FolderGit2,
+        FolderPlus,
         GitBranch,
         GitBranchPlus,
         GitCommitHorizontal,
         GitCompareArrows,
         GitMerge,
         GitPullRequestCreateArrow,
+        KeyRound,
+        Keyboard,
         ListFilter,
         Pencil,
         Pilcrow,
         Server,
+        SkipForward,
         SquarePen,
+        SunMoon,
         Tag,
         TextWrap,
         Trash,
@@ -45,11 +53,18 @@ gpui_kit_assets::icon_assets!(
     ]
 );
 
+/// Cairn's own mark: four stones, one on the other.
+pub const CAIRN: &str = "icons/cairn.svg";
+const CAIRN_SVG: &[u8] = include_bytes!("icons/cairn.svg");
+
 /// Where GPUI finds an icon by its path.
 pub struct Icons;
 
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path == CAIRN {
+            return Ok(Some(Cow::Borrowed(CAIRN_SVG)));
+        }
         match GitIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
             None => gpui_kit_assets::Assets.load(path),
@@ -59,6 +74,7 @@ impl AssetSource for Icons {
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
         let mut paths = gpui_kit_assets::Assets.list(path)?;
         paths.extend(GitIcons.list(path)?);
+        paths.push(CAIRN.into());
         Ok(paths)
     }
 }

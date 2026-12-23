@@ -18,10 +18,11 @@ use crate::diff_view::DiffView;
 use crate::graph_view::GraphView;
 use crate::jobs::JobsView;
 use crate::operations::Operations;
-use crate::quit::QuitView;
+use crate::quit::{QuitView, TabId};
 use crate::recent::RecentView;
 use crate::refs_view::RefsView;
 use crate::repo_model::RepoModel;
+use crate::settings_view::accounts::ShownTokens;
 
 /// How long a drain waits for the next frame before going ahead without one. Several frames
 /// long, so a window that is drawing always drains on its frames.
@@ -29,6 +30,8 @@ const FRAMELESS_DRAIN: Duration = Duration::from_millis(100);
 
 /// The entities that show Snapshots.
 pub struct Views {
+    /// Whose service this is, for the two views that serve every tab: `quit` and `recent`.
+    pub tab: TabId,
     pub operations: Operations,
     pub refs: Entity<RefsView>,
     pub status: Entity<CommitPanel>,
@@ -36,6 +39,7 @@ pub struct Views {
     pub jobs: Entity<JobsView>,
     pub recent: Entity<RecentView>,
     pub repo: Entity<RepoModel>,
+    pub tokens: Entity<ShownTokens>,
     pub graph: Entity<GraphView>,
     pub details: Entity<DetailsPanel>,
     pub diff: Entity<DiffView>,
@@ -135,9 +139,10 @@ impl Bridge {
             match snapshot {
                 Snapshot::Refs(refs) => {
                     if newer(&mut self.refs_shown, refs.generation, "refs", &refs.span) {
+                        let tab = self.views.tab;
                         self.views
                             .recent
-                            .update(cx, |view, cx| view.refs_shown(&refs, cx));
+                            .update(cx, |view, cx| view.refs_shown(tab, &refs, cx));
                         self.views
                             .repo
                             .update(cx, |repo, cx| repo.set_refs(refs.clone(), cx));
@@ -177,11 +182,12 @@ impl Bridge {
                             .update(cx, |view, cx| view.set_unstaged(unstaged, cx));
                     }
                 }
-                // The banner shows the newest Job; a waiting Quit reads them on its own.
+                // The status bar shows the newest Job; a waiting Quit reads them on its own.
                 Snapshot::Job(job) => {
+                    let tab = self.views.tab;
                     self.views
                         .quit
-                        .update(cx, |view, cx| view.record_job(job.clone(), cx));
+                        .update(cx, |view, cx| view.record_job(tab, job.clone(), cx));
                     self.views
                         .status
                         .update(cx, |view, cx| view.record_job(&job, cx));
@@ -260,8 +266,12 @@ impl Bridge {
                             .update(cx, |view, cx| view.set_diff(diff, cx));
                     }
                 }
-                // Nothing shows the accounts with a token yet.
-                Snapshot::Tokens(_) => {}
+                Snapshot::Tokens(tokens) => {
+                    self.views.tokens.update(cx, |shown, cx| {
+                        *shown = Some(tokens);
+                        cx.notify();
+                    });
+                }
                 Snapshot::Search(search) => {
                     if not_older(&mut self.search_shown, search.generation) {
                         self.views
@@ -269,7 +279,12 @@ impl Bridge {
                             .update(cx, |view, cx| view.set_search(search, cx));
                     }
                 }
-                Snapshot::Quit => self.views.quit.update(cx, |view, cx| view.exit(cx)),
+                Snapshot::Quit => {
+                    let tab = self.views.tab;
+                    self.views
+                        .quit
+                        .update(cx, |view, cx| view.service_quit(tab, cx));
+                }
                 Snapshot::Untracked(untracked) => {
                     if newer(
                         &mut self.untracked_shown,
