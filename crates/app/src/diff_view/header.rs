@@ -289,6 +289,7 @@ impl DiffView {
                     .min_w_0()
                     .flex()
                     .gap_3()
+                    .pr_3()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .font_family(mono)

@@ -80,6 +80,7 @@ impl Selection {
             from,
             context: 3,
             ignore_whitespace: Settings::get(cx).ignore_whitespace,
+            unlimited: false,
         };
         self.request(request, cx);
     }

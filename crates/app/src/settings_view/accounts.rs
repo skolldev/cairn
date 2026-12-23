@@ -142,9 +142,11 @@ impl AccountsPage {
 
     fn confirm_remove(&mut self, account: Account, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, _, cx| {
             let (this, account) = (this.clone(), account.clone());
             alert
+                .bg(cx.palette().raised)
+                .text_size(px(13.))
                 .title(format!("Remove the token for {account}?"))
                 .description(
                     "It is deleted from this computer's keyring. It stays valid on the server \

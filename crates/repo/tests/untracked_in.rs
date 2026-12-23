@@ -130,6 +130,7 @@ fn one_file_inside_an_untracked_directory_has_its_own_diff() {
         from: None,
         context: 3,
         ignore_whitespace: false,
+        unlimited: false,
     };
     let ask = Intent::ShowDiff(Some(request.clone()));
     session.harness.service.send(ask);

@@ -11,7 +11,7 @@ Cairn is young: its layout still changes, and there may be no release yet.
 - **Sidebar:** local branches, remote branches, tags and stashes. Double-click a branch to switch to it.
 - **Commit graph:** every branch's history in lanes, with the working tree as the top row.
 - **Staging:** by file, hunk or single line, beside the commit message.
-- **Diffs:** unified or side by side, with syntax highlighting. They match what `git diff` shows.
+- **Diffs:** unified or side by side, with syntax highlighting. They match what `git diff` shows. A changed picture is shown as it was and as it is.
 - **Everyday git:** commit, branch, merge, rebase, cherry-pick, stash and tag. While a merge or rebase is stopped on a conflict, Cairn opens your `git mergetool`, continues or aborts.
 - **Remotes:** fetch, pull and push, with the credential helper and SSH keys git already uses, or a token for GitHub and Azure DevOps.
 
@@ -58,7 +58,81 @@ Build both packages, because `cairn` runs helper programs that have to sit besid
 
 ## Keyboard shortcuts
 
-<!-- The lead fills this in. -->
+These are all of them. The app lists them too, under Settings, and the command palette finds every command by its name.
+
+<!-- A test compares this with the app's own list, and prints the table to paste here. -->
+
+| | Windows and Linux | macOS |
+| --- | --- | --- |
+| **Cairn** | | |
+| Command palette | `Ctrl+Shift+P` `Ctrl+K` | `Cmd+Shift+P` `Cmd+K` |
+| Settings | `Ctrl+,` | `Cmd+,` |
+| Keyboard shortcuts | `Ctrl+/` | `Cmd+/` |
+| **File** | | |
+| Open repository… | `Ctrl+O` | `Cmd+O` |
+| Switch repository… | `Ctrl+R` | `Cmd+R` |
+| Clone repository… | `Ctrl+Shift+O` | `Cmd+Shift+O` |
+| Create repository… | `Ctrl+Shift+N` | `Cmd+Shift+N` |
+| New tab | `Ctrl+T` | `Cmd+T` |
+| Close tab | `Ctrl+W` | `Cmd+W` |
+| Next tab | `Ctrl+Tab` | `Ctrl+Tab` |
+| Previous tab | `Ctrl+Shift+Tab` | `Ctrl+Shift+Tab` |
+| **View** | | |
+| Show working tree | `Ctrl+0` | `Cmd+0` |
+| Go to HEAD | `Ctrl+Shift+H` | `Cmd+Shift+H` |
+| Find commit | `Ctrl+F` | `Cmd+F` |
+| Filter branches and tags | `Ctrl+Alt+F` | `Cmd+Option+F` |
+| Close diff | `Esc` | `Esc` |
+| Toggle git log | `Ctrl+J` | `Cmd+J` |
+| **Changes** | | |
+| Write commit message | `Ctrl+Shift+M` | `Cmd+Shift+M` |
+| Commit | `Ctrl+Enter` | `Cmd+Enter` |
+| Stage all changes | `Ctrl+Shift+A` | `Cmd+Shift+A` |
+| Stash changes… | `Ctrl+Shift+S` | `Cmd+Shift+S` |
+| **Branch** | | |
+| Create branch… | `Ctrl+B` | `Cmd+B` |
+| **Remote** | | |
+| Fetch | `Ctrl+Shift+F` | `Cmd+Shift+F` |
+| Pull | `Ctrl+Shift+L` | `Cmd+Shift+L` |
+| Push | `Ctrl+Shift+U` | `Cmd+Shift+U` |
+| **In a diff** | | |
+| Next change | `N` `Ctrl+Down` | `N` `Cmd+Down` |
+| Previous change | `P` `Ctrl+Up` | `P` `Cmd+Up` |
+| Next line | `J` `Down` | `J` `Down` |
+| Previous line | `K` `Up` | `K` `Up` |
+| Select down | `Shift+J` `Shift+Down` | `Shift+J` `Shift+Down` |
+| Select up | `Shift+K` `Shift+Up` | `Shift+K` `Shift+Up` |
+| Select this line | `Space` | `Space` |
+| Stage or unstage | `Enter` | `Enter` |
+| Stage lines or hunk | `S` | `S` |
+| Unstage lines or hunk | `U` | `U` |
+| Discard lines or hunk | `Backspace` `Delete` | `Backspace` `Delete` |
+| Copy | `Ctrl+C` | `Cmd+C` |
+| Select all | `Ctrl+A` | `Cmd+A` |
+| Page down | `Page Down` | `Page Down` |
+| Page up | `Page Up` | `Page Up` |
+| First line | `Home` `G` | `Home` `G` |
+| Last line | `End` `Shift+G` | `End` `Shift+G` |
+| Scroll left | `Left` | `Left` |
+| Scroll right | `Right` | `Right` |
+| More context | `=` `+` | `=` `+` |
+| Less context | `-` | `-` |
+| Side by side | `V` | `V` |
+| Ignore whitespace changes | `W` | `W` |
+| Wrap long lines | `Z` `Alt+Z` | `Z` `Option+Z` |
+| Open in editor | `E` | `E` |
+| **In the sidebar** | | |
+| Switch to the branch | `Enter` | `Enter` |
+| Rename | `F2` | `F2` |
+| Delete | `Delete` | `Delete` |
+| Select several | `Shift+Up` `Shift+Down` | `Shift+Up` `Shift+Down` |
+| Filter | `/` | `/` |
+| **In the graph** | | |
+| Open the commit's menu | `Enter` | `Enter` |
+| **In a list of changed files** | | |
+| Stage or unstage | `Enter` `Space` | `Enter` `Space` |
+| Select several | `Shift+Up` `Shift+Down` | `Shift+Up` `Shift+Down` |
+| Select all | `Ctrl+A` | `Cmd+A` |
 
 ## Contributing
 

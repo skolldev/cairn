@@ -185,6 +185,7 @@ fn a_long_walk_doesnt_delay_an_interactive_read_even_with_the_other_workers_busy
         from: None,
         context: 3,
         ignore_whitespace: false,
+        unlimited: false,
     })));
     wait_for_runs(&hook_log, 4, "the diff held in the hook");
 

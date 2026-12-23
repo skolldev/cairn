@@ -6,6 +6,7 @@ mod command;
 mod dialogs;
 mod follow_up;
 mod history;
+mod identity;
 mod menus;
 mod names;
 mod refs;

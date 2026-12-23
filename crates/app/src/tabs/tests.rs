@@ -309,3 +309,37 @@ fn a_closed_tab_lets_go_of_its_repository(cx: &mut TestAppContext) {
         service.strong_count() == 0
     });
 }
+
+#[gpui::test]
+fn a_repository_whose_folder_goes_away_says_so_and_opens_again_once_it_is_back(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_commit(dir.path(), "one");
+    let away = dir.path().join("moved");
+    let mut app = open(cx, Some(&repo));
+    app.until("it has opened", |app| {
+        app.draw();
+        app.shown("sidebar:refs/heads/main")
+    });
+
+    // Windows keeps a folder that is being watched from moving for a moment.
+    app.until("its folder moves", |_| {
+        std::fs::rename(&repo, &away).is_ok()
+    });
+    let look = |app: &mut App| {
+        app.cx.deactivate_window();
+        app.cx.update(|window, _| window.activate_window());
+        app.draw();
+    };
+    app.until("the window says that it is gone", |app| {
+        look(app);
+        app.shown("open-failed:Missing")
+    });
+
+    std::fs::rename(&away, &repo).unwrap();
+    app.until("it is open again", |app| {
+        look(app);
+        app.shown("sidebar:refs/heads/main")
+    });
+}
