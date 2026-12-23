@@ -8,7 +8,7 @@ use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 use crate::testing::{App, Release, block_until, git, hermetic, open, repo_with_commit};
 
 struct Fixture {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     repo: PathBuf,
 }
 
@@ -31,7 +31,7 @@ fn changed(files: &[&str]) -> Fixture {
     for file in files {
         std::fs::write(repo.join(file), "one\ntwo\n").unwrap();
     }
-    Fixture { _dir: dir, repo }
+    Fixture { dir, repo }
 }
 
 /// Lets git commit in `repo` as the app runs it, without the tests' own `-c` options.
@@ -152,7 +152,7 @@ fn space_stages_a_file_and_goes_on_to_the_next(cx: &mut TestAppContext) {
     );
 
     app.keys("space");
-    // At once, not when git is done.
+    // At once, not when git is done. Seen red: without opening the next file in `move_files`.
     assert_eq!(app.open_path().as_deref(), Some("b/b.txt"));
     app.until_staged(&f.repo, &["a.txt"]);
 
@@ -174,6 +174,7 @@ fn the_last_file_of_a_list_gives_way_to_the_one_before_it(cx: &mut TestAppContex
     app.click("status:M:a.txt");
     app.keys("down space");
     app.until_staged(&f.repo, &["b.txt"]);
+    // Seen red: `leave` looking only below the cursor.
     assert_eq!(app.open_path().as_deref(), Some("a.txt"));
 }
 
@@ -186,6 +187,7 @@ fn a_shift_click_selects_a_range_and_stages_all_of_it(cx: &mut TestAppContext) {
     app.click("status:M:b.txt");
     app.click_with("status:M:d.txt", Modifiers::shift());
     app.keys("space");
+    // Seen red: Shift taken for a plain click.
     app.until_staged(&f.repo, &["b.txt", "c.txt", "d.txt"]);
 
     // Back out: two that aren't neighbours.
@@ -204,6 +206,7 @@ fn shift_and_the_arrows_grow_and_shrink_the_selection(cx: &mut TestAppContext) {
 
     app.click("status:M:b.txt");
     app.keys("shift-down shift-down shift-up space");
+    // Seen red: a range that reaches one row too far.
     app.until_staged(&f.repo, &["b.txt", "c.txt"]);
 }
 
@@ -233,6 +236,7 @@ fn a_rows_button_acts_on_that_row_alone(cx: &mut TestAppContext) {
 
     app.click("status:M:a.txt");
     app.click_button_of("status:M:c.txt", "unstaged:act:c.txt");
+    // Seen red: a button that acts on the selection.
     app.until_staged(&f.repo, &["c.txt"]);
     // It isn't where the user was, so what is open stays open.
     assert_eq!(app.open_path().as_deref(), Some("a.txt"));
@@ -250,6 +254,7 @@ fn unstaging_a_rename_takes_back_both_of_its_paths(cx: &mut TestAppContext) {
 
     app.click("status:R:moved.txt");
     app.keys("space");
+    // Seen red: naming only the new path leaves the deletion of the old one staged.
     app.until_staged(&f.repo, &[]);
     app.until_shown("status:D:file.txt");
 }
@@ -264,6 +269,7 @@ fn a_file_staged_elsewhere_closes_its_diff(cx: &mut TestAppContext) {
 
     git(&f.repo, &["add", "a.txt"]);
     app.until_shown("count:Unstaged:0");
+    // Seen red: a panel that doesn't follow the open file.
     assert_eq!(app.open_path(), None);
 }
 
@@ -279,6 +285,7 @@ fn folders_stage_what_is_in_them(cx: &mut TestAppContext) {
     app.click("folder:src/ui/");
     assert!(!app.shown("status:M:src/ui/a.txt"));
     app.keys("space");
+    // Seen red: a click that opens or closes a folder without selecting it.
     app.until_staged(&f.repo, &["src/ui/a.txt", "src/ui/b.txt"]);
 }
 
@@ -328,6 +335,7 @@ fn a_hook_that_refuses_leaves_the_message_and_shows_its_words(cx: &mut TestAppCo
         let panel = workspace.commit_panel.read(cx);
         panel.commit_box.read(cx).said()
     });
+    // Seen red: a failure kept without git's words.
     assert_eq!(said.as_deref(), Some("name a ticket"));
 
     hook(&f.repo, "commit-msg", "exit 0\n");
@@ -346,6 +354,7 @@ fn with_nothing_staged_only_the_button_stages_everything(cx: &mut TestAppContext
 
     app.type_message("Say two");
     app.keys(COMMIT);
+    // Seen red: the shortcut pressing the button.
     assert!(app.shown("commit:hint"));
     assert!(app.jobs_seen().is_empty(), "the shortcut started a Job");
 
@@ -365,6 +374,7 @@ fn an_empty_message_commits_nothing(cx: &mut TestAppContext) {
 
     app.type_message("  ");
     app.keys(COMMIT);
+    // Seen red: spaces taken for a message.
     assert!(app.shown("commit:hint"));
     app.click("commit:button:Commit 1 file to main");
     assert!(app.jobs_seen().is_empty());
@@ -383,6 +393,7 @@ fn an_amend_starts_from_the_last_message_and_gives_the_draft_back(cx: &mut TestA
     app.draw();
     assert!(app.shown("commit:button:Amend last commit"));
     app.click("commit:amend");
+    // Seen red: an amend switched off that leaves HEAD's message.
     assert_eq!(app.message(), "", "the empty draft didn't come back");
 
     // A message already there is the one to amend with.
@@ -412,13 +423,14 @@ fn each_repository_keeps_its_draft(cx: &mut TestAppContext) {
     app.type_message("About b");
 
     app.open_repo(&one.repo);
+    // Seen red: a draft kept without its text.
     app.until("the draft is back", |app| app.message() == "About a");
 }
 
 /// Blocks the next commit in a hook until the returned file exists.
 fn slow_commit(f: &Fixture) -> Release {
-    let release = Release(f._dir.path().join("release"));
-    let block = block_until(&release.0, f._dir.path());
+    let release = Release(f.dir.path().join("release"));
+    let block = block_until(&release.0, f.dir.path());
     hook(&f.repo, "pre-commit", &block);
     release
 }
@@ -471,6 +483,7 @@ fn a_commit_that_ends_after_its_repository_was_left_clears_that_draft(cx: &mut T
 
     app.open_repo(&one.repo);
     app.until_shown("status:clean");
+    // Seen red: clearing only the open repository's field.
     app.until("its draft is empty", |app| app.message().is_empty());
 }
 
@@ -493,6 +506,7 @@ fn files_dragged_to_the_other_list_are_staged(cx: &mut TestAppContext) {
     }
     app.cx
         .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    // Seen red: a drop that does nothing.
     app.until_staged(&f.repo, &["a.txt", "b.txt"]);
 }
 
@@ -509,6 +523,7 @@ fn a_pasted_message_has_no_carriage_returns(cx: &mut TestAppContext) {
     } else {
         "ctrl-v"
     });
+    // Seen red: the field's own paste.
     assert_eq!(app.message(), "One\n\nTwo\n");
 }
 
