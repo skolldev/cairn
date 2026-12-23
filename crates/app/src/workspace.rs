@@ -174,9 +174,10 @@ impl Workspace {
         let conflict =
             cx.new(|cx| ConflictView::new(operations.clone(), selection.clone(), window, cx));
         quit.update(cx, |quit, _| {
-            let conflict = conflict.downgrade();
+            let (conflict, panel) = (conflict.downgrade(), commit_panel.downgrade());
             quit.save_first(host.tab, move |cx| {
                 let _ = conflict.update(cx, |conflict, cx| conflict.save(cx));
+                let _ = panel.update(cx, |panel, cx| panel.save_draft(cx));
             });
         });
         let jobs = cx.new(|cx| JobsView::new(repo.clone(), cx));

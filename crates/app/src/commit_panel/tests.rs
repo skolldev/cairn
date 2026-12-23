@@ -713,3 +713,90 @@ fn a_resolved_merge_commits_with_gits_message(cx: &mut TestAppContext) {
         2
     );
 }
+
+/// Has the next windows keep what is written in `dir`, as a launch does.
+fn keep_drafts(cx: &mut TestAppContext, dir: &Path) {
+    let folder = dir.join("drafts");
+    cx.update(|cx| crate::drafts::keep_in(folder, cx));
+}
+
+fn drafts_kept(dir: &Path) -> Vec<String> {
+    crate::app_data::flush();
+    let files = std::fs::read_dir(dir.join("drafts")).into_iter().flatten();
+    files
+        .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+        .collect()
+}
+
+#[gpui::test]
+fn a_message_not_yet_committed_outlives_the_window_and_not_its_commit(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt"]);
+    git(&f.repo, &["add", "a.txt"]);
+    keep_drafts(cx, f.dir.path());
+    let mut app = opened(cx, &f.repo);
+    app.type_message("Half of a subject");
+    // A crash asks nobody to save anything, so it is written while it is typed.
+    // Seen red: it lived in the window alone.
+    app.until("it is written down", |_| {
+        drafts_kept(f.dir.path()).len() == 1
+    });
+    drop(app);
+
+    // By another name of the same folder, as a command line can have it.
+    let mut app = opened(cx, &f.repo.join("..").join("repo"));
+    app.until("it is back", |app| app.message() == "Half of a subject");
+    app.until_shown("count:Staged:1");
+    app.until_shown("count:Unstaged:0");
+    app.keys(COMMIT);
+    app.until_shown("status:clean");
+    app.until("the box is empty", |app| app.message().is_empty());
+    assert_eq!(head_message(&f.repo), "Half of a subject");
+    app.until("the draft is gone", |_| {
+        drafts_kept(f.dir.path()).is_empty()
+    });
+}
+
+#[gpui::test]
+fn closing_a_tab_writes_down_the_last_words(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt"]);
+    keep_drafts(cx, f.dir.path());
+    let mut app = opened(cx, &f.repo);
+    app.type_message("Typed");
+    app.until("it is written down", |_| {
+        drafts_kept(f.dir.path()).len() == 1
+    });
+    app.type_message(" a moment ago");
+    app.tabs
+        .update_in(app.cx, |tabs, window, cx| tabs.close(0, window, cx));
+    app.cx.run_until_parked();
+    // Seen red: it was to be saved half a second later, and the tab was gone by then.
+    let kept = drafts_kept(f.dir.path());
+    assert!(kept[0].ends_with("\n\nTyped a moment ago"), "{kept:?}");
+}
+
+#[gpui::test]
+fn an_amend_not_yet_made_is_one_again_while_its_commit_is_the_last(cx: &mut TestAppContext) {
+    for moved_on in [false, true] {
+        let f = changed(&["a.txt"]);
+        keep_drafts(cx, f.dir.path());
+        let mut app = opened(cx, &f.repo);
+        app.click("commit:amend");
+        app.until("the last message is there", |app| !app.message().is_empty());
+        app.type_message(", said better");
+        let written = app.message();
+        app.until("it is written down", |_| {
+            drafts_kept(f.dir.path()).len() == 1
+        });
+        drop(app);
+
+        if moved_on {
+            let args = ["commit", "--quiet", "--allow-empty", "-m", "since"];
+            git(&f.repo, &args);
+        }
+        let mut app = opened(cx, &f.repo);
+        app.until("it is back", |app| app.message() == written);
+        app.draw();
+        let amends = app.shown("commit:button:Amend last commit");
+        assert_eq!(amends, !moved_on);
+    }
+}

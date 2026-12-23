@@ -1,8 +1,8 @@
-//! Cairn's own files, in the user's app-data folder: settings, the session and the recent
-//! repositories. All are small text files, written whole on one thread so that the UI never
+//! Cairn's own files, in the user's app-data folder: settings, the session, the recent
+//! repositories and unsent commit messages. All are small text files, written whole on one thread so that the UI never
 //! waits for a disk.
 
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
@@ -49,6 +49,8 @@ pub fn read(file: &Path) -> Option<String> {
 enum Request {
     Write { file: PathBuf, text: String },
     CopyAside { file: PathBuf },
+    Remove { file: PathBuf },
+    KeepNewest { folder: PathBuf, most: usize },
     Flush(mpsc::Sender<()>),
 }
 
@@ -97,6 +99,17 @@ fn run(request: Request) {
                 tracing::warn!(file = %file.display(), error = %e, "damaged file not kept");
             }
         }
+        Request::Remove { file } => match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                tracing::warn!(file = %file.display(), error = %e, "not removed");
+            }
+            _ => {}
+        },
+        Request::KeepNewest { folder, most } => {
+            if let Err(e) = remove_oldest(&folder, most) {
+                tracing::warn!(folder = %folder.display(), error = %e, "old files not removed");
+            }
+        }
         Request::Flush(done) => {
             let _ = done.send(());
         }
@@ -110,6 +123,36 @@ pub fn write(file: &Path, text: String) {
         file: file.to_owned(),
         text,
     });
+}
+
+/// Removes `file`, soon, if it is there.
+pub fn remove(file: &Path) {
+    let _ = writer().send(Request::Remove {
+        file: file.to_owned(),
+    });
+}
+
+/// Removes the files of `folder` that were written longest ago, until there are no more than
+/// `most`.
+pub fn keep_newest(folder: &Path, most: usize) {
+    let _ = writer().send(Request::KeepNewest {
+        folder: folder.to_owned(),
+        most,
+    });
+}
+
+fn remove_oldest(folder: &Path, most: usize) -> io::Result<()> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        files.push((entry.metadata()?.modified()?, entry.path()));
+    }
+    files.sort();
+    let extra = files.len().saturating_sub(most);
+    for (_, file) in files.into_iter().take(extra) {
+        std::fs::remove_file(file)?;
+    }
+    Ok(())
 }
 
 /// Copies a damaged file beside itself before the next write replaces it, so that what the user
@@ -136,7 +179,7 @@ pub fn flush() {
 }
 
 /// Writes beside the file and renames over it, so a crash midway leaves the old file rather than
-/// half of the new one.
+/// half of the new one. On disk before the rename is, or a power cut can leave an empty file.
 fn replace(file: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
@@ -144,6 +187,10 @@ fn replace(file: &Path, text: &str) -> io::Result<()> {
     let mut partial = file.file_name().unwrap_or_default().to_owned();
     partial.push(".partial");
     let partial = file.with_file_name(partial);
-    std::fs::write(&partial, text)?;
+    let mut new = std::fs::File::create(&partial)?;
+    new.write_all(text.as_bytes())?;
+    new.sync_all()?;
+    // Closed first: Windows moves no open file.
+    drop(new);
     std::fs::rename(&partial, file)
 }

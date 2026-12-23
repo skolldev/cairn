@@ -155,6 +155,12 @@ impl CommitPanel {
         }
     }
 
+    /// Writes the message down as it is, before the tab goes.
+    pub fn save_draft(&self, cx: &mut Context<Self>) {
+        self.commit_box
+            .update(cx, |commit_box, cx| commit_box.save_draft(cx));
+    }
+
     pub fn set_staged(&mut self, snapshot: Arc<ChangesSnapshot>, cx: &mut Context<Self>) {
         self.staged = Some(snapshot);
         self.lists_read(cx);

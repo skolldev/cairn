@@ -22,6 +22,7 @@ mod conflict_view;
 mod console;
 mod details_panel;
 mod diff_view;
+mod drafts;
 #[cfg(debug_assertions)]
 mod drive;
 mod file_history;
@@ -154,6 +155,7 @@ fn main() -> ExitCode {
             measure::mark(cairn_budget::probe::Mark::Launched);
             init_with(app_data::dir().map(|dir| dir.join("settings.toml")), cx);
             if let Some(dir) = app_data::dir() {
+                drafts::keep_in(dir.join("drafts"), cx);
                 let index = dir.join("accounts");
                 settings_view::accounts::keep_in(move || Tokens::in_keyring(&index).ok(), cx);
             }

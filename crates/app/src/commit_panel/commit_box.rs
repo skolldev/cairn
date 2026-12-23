@@ -1,10 +1,12 @@
 //! The commit message and the button that commits, with one draft for each repository opened.
 //!
 //! A message is the user's work, so nothing here throws one away: it stays until git has made
-//! the commit, comes back with its repository, and an amend gives it back when it is switched off.
+//! the commit, comes back with its repository, in the next Cairn too, and an amend gives it back
+//! when it is switched off.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use cairn_repo::{
     CommitRequest, CommitSnapshot, Head, InProgress, Intent, JobId, JobKind, JobSnapshot, JobState,
@@ -12,7 +14,7 @@ use cairn_repo::{
 };
 use gpui::{
     Anchor, AnyElement, App, Context, Entity, Focusable as _, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    SharedString, Styled, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -25,12 +27,16 @@ use gpui_component::{ActiveTheme as _, Disableable, Icon, IconName, Sizable, h_f
 
 use super::identity::IdentityForm;
 use crate::actions;
+use crate::drafts::{self, DraftFile, Saved};
 use crate::file_list::files;
 use crate::operations::Operations;
 use crate::theme::ActivePalette;
 
 /// The longest subject that `git log --oneline` and web hosts show whole.
 const SUBJECT_LIMIT: usize = 72;
+
+/// How much of what was typed last a crash can take.
+const SAVED_EVERY: Duration = Duration::from_millis(500);
 
 /// How many files each list of the panel holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,6 +63,8 @@ struct Draft {
     template: Option<String>,
     failure: Option<Failure>,
     sent: Option<Sent>,
+    /// Where it is kept, once that has been read.
+    file: Option<DraftFile>,
 }
 
 /// HEAD's commit is being replaced.
@@ -124,6 +132,7 @@ pub struct CommitBox {
     hint: Option<String>,
     /// The newest Job seen.
     last_job: Option<JobId>,
+    save_soon: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -146,6 +155,7 @@ impl CommitBox {
             cx.subscribe(&field, |this, _, event, cx| {
                 if let InputEvent::Change = event {
                     this.hint = None;
+                    this.save_soon(cx);
                     cx.notify();
                 }
             }),
@@ -163,6 +173,7 @@ impl CommitBox {
             counts: Counts::default(),
             hint: None,
             last_job: None,
+            save_soon: None,
             _subscriptions: subscriptions,
         }
     }
@@ -187,7 +198,102 @@ impl CommitBox {
 
     fn set_message(&mut self, text: String, undo: Undo, cx: &mut Context<Self>) {
         self.pending = Some((text, undo));
+        self.save_soon(cx);
         cx.notify();
+    }
+
+    fn save_soon(&mut self, cx: &mut Context<Self>) {
+        // Not put off by the next key, or somebody who never pauses would never be saved.
+        if self.save_soon.is_none() {
+            self.save_soon = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SAVED_EVERY).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.save_soon = None;
+                    this.save_draft(cx);
+                });
+            }));
+        }
+    }
+
+    /// Keeps the message for the next Cairn, if it is the user's. What the template, git or
+    /// HEAD's commit says is there anyway.
+    pub fn save_draft(&mut self, cx: &App) {
+        let message = self.message(cx);
+        let blank = self.is_blank(&message);
+        let Draft {
+            prepared,
+            amend,
+            file: Some(file),
+            ..
+        } = &mut self.draft
+        else {
+            return;
+        };
+        let gits = prepared.as_deref().map(str::trim_end) == Some(message.as_str());
+        let heads = amend.as_ref().and_then(|amend| amend.message.as_ref()) == Some(&message);
+        file.save((!blank && !gits && !heads).then(|| Saved {
+            message,
+            amends: amend.as_ref().map(|amend| amend.of.clone()),
+        }));
+    }
+
+    /// Finds what the last Cairn kept for this repository.
+    fn read_draft(&self, workdir: PathBuf, cx: &mut Context<Self>) {
+        let Some(folder) = drafts::folder(cx) else {
+            return;
+        };
+        let at = workdir.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { DraftFile::open(&folder, &at) });
+        cx.spawn(async move |this, cx| {
+            let file = read.await;
+            let _ = this.update(cx, |this, cx| this.draft_read(&workdir, file, cx));
+        })
+        .detach();
+    }
+
+    fn draft_read(&mut self, workdir: &Path, file: DraftFile, cx: &mut Context<Self>) {
+        let saved = file.saved().cloned();
+        if self.workdir.as_deref() != Some(workdir) {
+            // The user has gone on to another repository, and wrote nothing here before it.
+            if let Some(draft) = self.drafts.get_mut(workdir)
+                && draft.file.is_none()
+                && draft.text.trim().is_empty()
+            {
+                draft.text = saved.map(|saved| saved.message).unwrap_or_default();
+                draft.file = Some(file);
+            }
+            return;
+        }
+        if self.draft.file.is_some() {
+            return;
+        }
+        self.draft.file = Some(file);
+        let Some(Saved { message, amends }) = saved else {
+            self.save_soon(cx);
+            return;
+        };
+        let typed = self.message(cx);
+        let gits = self.draft.prepared.as_deref().map(str::trim_end) == Some(typed.as_str());
+        let text = if self.is_blank(&typed) || gits || typed == message {
+            message
+        } else {
+            // Typed before the disk answered.
+            format!("{message}\n\n{typed}")
+        };
+        if let Some(of) = amends
+            && self.draft.amend.is_none()
+        {
+            self.draft.amend = Some(Amend {
+                of,
+                before: text.clone(),
+                message: None,
+                reading: false,
+            });
+        }
+        self.set_message(text, Undo::Forget, cx);
+        self.follow_head(cx);
     }
 
     pub fn set_counts(&mut self, counts: Counts, cx: &mut Context<Self>) {
@@ -256,6 +362,7 @@ impl CommitBox {
     }
 
     fn change_repo(&mut self, workdir: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.save_draft(cx);
         let text = self.message(cx);
         let next = workdir.as_ref().and_then(|dir| self.drafts.remove(dir));
         // Typed before the first repository was read, it belongs to that one.
@@ -274,6 +381,11 @@ impl CommitBox {
         let text = std::mem::take(&mut self.draft.text);
         self.hint = None;
         self.set_message(text, Undo::Forget, cx);
+        if self.draft.file.is_none()
+            && let Some(workdir) = self.workdir.clone()
+        {
+            self.read_draft(workdir, cx);
+        }
     }
 
     /// An amend is of one commit. When HEAD moves on, it would replace another.
@@ -442,9 +554,13 @@ impl CommitBox {
                 if !open {
                     if draft.text == sent.request.message {
                         draft.text = draft.template.clone().unwrap_or_default();
+                        if let Some(file) = &mut draft.file {
+                            file.save(None);
+                        }
                     }
                 } else if self.message(cx) == sent.request.message {
                     self.start_over(cx);
+                    self.save_draft(cx);
                 }
             }
             Some(Err(error)) => {
