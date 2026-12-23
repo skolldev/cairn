@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use cairn_repo::{DiffSource, Intent, JobState, LocalWrite};
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 
-use crate::testing::{App, Release, block_until, git, hermetic, open, repo_with_commit};
+use crate::testing::{App, Release, block_until, git, hermetic, open, repo_with_commit, slash};
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -798,5 +798,58 @@ fn an_amend_not_yet_made_is_one_again_while_its_commit_is_the_last(cx: &mut Test
         app.draw();
         let amends = app.shown("commit:button:Amend last commit");
         assert_eq!(amends, !moved_on);
+    }
+}
+
+/// Has git wait for the returned file whenever it stages `a.txt`, and then fail if `fails`.
+fn slow_staging(f: &Fixture, fails: bool) -> Release {
+    let release = Release(f.dir.path().join("staged"));
+    let filter = f.dir.path().join("filter.sh");
+    let block = block_until(&release.0, f.dir.path());
+    let end = if fails { "exit 1" } else { "cat" };
+    std::fs::write(&filter, format!("{block}{end}\n")).unwrap();
+    let clean = format!("sh '{}'", slash(&filter));
+    git(&f.repo, &["config", "filter.slow.clean", &clean]);
+    git(&f.repo, &["config", "filter.slow.required", "true"]);
+    std::fs::write(f.repo.join(".git/info/attributes"), "a.txt filter=slow\n").unwrap();
+    release
+}
+
+#[gpui::test]
+fn a_commit_asked_for_while_files_are_staged_waits_for_them(cx: &mut TestAppContext) {
+    for (fails, others) in [(false, false), (false, true), (true, true)] {
+        let f = changed(&["a.txt", "b.txt"]);
+        if others {
+            git(&f.repo, &["add", "b.txt"]);
+        }
+        let before = head_message(&f.repo);
+        let mut app = opened(cx, &f.repo);
+        app.until_shown("status:M:a.txt");
+        app.until_shown(if others {
+            "count:Staged:1"
+        } else {
+            "count:Unstaged:2"
+        });
+        app.type_message("What I saw");
+        let release = slow_staging(&f, fails);
+        app.click_button_of("status:M:a.txt", "unstaged:act:a.txt");
+        // Seen red: alone, "Nothing is staged" and no commit. With `b.txt` staged and `a.txt`
+        // refused, a commit of `b.txt` alone.
+        app.click("commit:message");
+        app.keys(COMMIT);
+        app.until_shown("commit:button:Staging first…");
+        app.keys(COMMIT);
+        release.release();
+        if fails {
+            app.until_shown("commit:hint");
+            assert_eq!(head_message(&f.repo), before);
+            assert_eq!(app.message(), "What I saw");
+            continue;
+        }
+        app.until("the box is empty", |app| app.message().is_empty());
+        let files = git(&f.repo, &["show", "--format=%s", "--name-only", "HEAD"]);
+        let both = if others { "\nb.txt" } else { "" };
+        assert_eq!(files.trim(), format!("What I saw\n\na.txt{both}"));
+        assert_eq!(app.jobs_seen().len(), 2);
     }
 }

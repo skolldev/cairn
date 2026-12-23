@@ -29,7 +29,7 @@ use super::identity::IdentityForm;
 use crate::actions;
 use crate::drafts::{self, DraftFile, Saved};
 use crate::file_list::files;
-use crate::operations::Operations;
+use crate::operations::{self, Operations};
 use crate::theme::ActivePalette;
 
 /// The longest subject that `git log --oneline` and web hosts show whole.
@@ -63,6 +63,8 @@ struct Draft {
     template: Option<String>,
     failure: Option<Failure>,
     sent: Option<Sent>,
+    /// To be sent once the staging before it has worked, so that it holds what the user saw.
+    waiting: Option<CommitRequest>,
     /// Where it is kept, once that has been read.
     file: Option<DraftFile>,
 }
@@ -132,6 +134,11 @@ pub struct CommitBox {
     hint: Option<String>,
     /// The newest Job seen.
     last_job: Option<JobId>,
+    /// How many Jobs that stage or unstage have ended, and the newest of them.
+    staged: usize,
+    last_staged: Option<JobId>,
+    /// One has, and the Staged list hasn't been read since.
+    out_of_date: bool,
     save_soon: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -173,6 +180,9 @@ impl CommitBox {
             counts: Counts::default(),
             hint: None,
             last_job: None,
+            staged: 0,
+            last_staged: None,
+            out_of_date: false,
             save_soon: None,
             _subscriptions: subscriptions,
         }
@@ -304,6 +314,30 @@ impl CommitBox {
         }
     }
 
+    /// How many Jobs that stage or unstage haven't ended yet.
+    fn staging(&self) -> usize {
+        self.operations.staging_sent().saturating_sub(self.staged)
+    }
+
+    pub fn staged_read(&mut self) {
+        self.out_of_date = false;
+    }
+
+    /// A Job that stages or unstages has ended: sends the commit that waited for the last one, or
+    /// drops it, where it would hold something else than the user saw.
+    fn staging_ended(&mut self, well: bool, cx: &mut Context<Self>) {
+        self.out_of_date |= well;
+        if !well && self.draft.waiting.take().is_some() {
+            self.hint = Some("Not everything could be staged, so nothing was committed.".into());
+        }
+        if self.staging() == 0
+            && let Some(request) = self.draft.waiting.take()
+        {
+            self.send(request, false, cx);
+        }
+        cx.notify();
+    }
+
     fn head(&self, cx: &App) -> Option<Oid> {
         match &self.operations.repo().read(cx).refs()?.head {
             Head::Branch { target, .. } => target.clone(),
@@ -376,6 +410,8 @@ impl CommitBox {
         let mut last = std::mem::replace(&mut self.draft, next);
         if let Some(dir) = std::mem::replace(&mut self.workdir, workdir) {
             last.text = text;
+            // It would go to the repository that is open by then.
+            last.waiting = None;
             self.drafts.insert(dir, last);
         }
         let text = std::mem::take(&mut self.draft.text);
@@ -506,6 +542,15 @@ impl CommitBox {
     /// failed and the box says so.
     pub fn record_job(&mut self, job: &JobSnapshot, cx: &mut Context<Self>) -> bool {
         self.last_job = self.last_job.max(Some(job.id));
+        if let JobKind::Write(write) = &job.kind
+            && operations::stages(write)
+            && let JobState::Done(result) = &job.state
+            && self.last_staged < Some(job.id)
+        {
+            self.last_staged = Some(job.id);
+            self.staged += 1;
+            self.staging_ended(result.is_ok(), cx);
+        }
         self.identity
             .update(cx, |identity, cx| identity.record_job(job, cx));
         let open = self.workdir.as_ref() == Some(&job.workdir);
@@ -612,7 +657,10 @@ impl CommitBox {
         let in_progress = repo.state().and_then(|state| state.in_progress.as_ref());
         let amend = self.draft.amend.is_some();
         let merging = matches!(in_progress, Some(InProgress::Merge));
-        let stage_all = !amend && !merging && staged == 0 && unstaged > 0 && conflicts == 0;
+        // The counts are of before then, and git knows better.
+        let settling = self.staging() > 0 || self.out_of_date;
+        let stage_all =
+            !settling && !amend && !merging && staged == 0 && unstaged > 0 && conflicts == 0;
         let label = match in_progress {
             _ if amend => "Amend last commit".to_owned(),
             _ if stage_all => "Stage all and commit".to_owned(),
@@ -624,12 +672,12 @@ impl CommitBox {
         };
         let blocked = if self.workdir.is_none() || !known {
             Some("Still reading the working tree".to_owned())
-        } else if conflicts > 0 {
+        } else if conflicts > 0 && !settling {
             Some(format!(
                 "Resolve the conflicts in {} first",
                 files(conflicts)
             ))
-        } else if staged == 0 && unstaged == 0 && !amend && !merging {
+        } else if staged == 0 && unstaged == 0 && !amend && !merging && !settling {
             Some("There is nothing to commit".to_owned())
         } else if self.identity.read(cx).is_needed(cx) {
             Some("Say who is committing first".to_owned())
@@ -662,7 +710,7 @@ impl CommitBox {
     }
 
     fn press(&mut self, cx: &mut Context<Self>) {
-        if self.draft.sent.is_some() {
+        if self.draft.sent.is_some() || self.draft.waiting.is_some() {
             return;
         }
         let offer = self.offer(cx);
@@ -675,7 +723,11 @@ impl CommitBox {
                 sign_off: self.draft.sign_off,
             };
             self.draft.failure = None;
-            self.send(request, offer.stage_all, cx);
+            if self.staging() > 0 {
+                self.draft.waiting = Some(request);
+            } else {
+                self.send(request, offer.stage_all, cx);
+            }
         }
         cx.notify();
     }
@@ -930,8 +982,10 @@ impl Render for CommitBox {
             Some(sent) if sent.staging => "Staging everything…".to_owned(),
             Some(sent) if sent.request.amend => "Amending…".to_owned(),
             Some(_) => "Committing…".to_owned(),
+            None if self.draft.waiting.is_some() => "Staging first…".to_owned(),
             None => offer.label,
         };
+        let busy = sent.is_some() || self.draft.waiting.is_some();
         let output = sent.map(|sent| {
             sent.output
                 .clone()
@@ -1015,8 +1069,8 @@ impl Render for CommitBox {
                             .flex_1()
                             .min_w_0()
                             .label(label)
-                            .loading(sent.is_some())
-                            .disabled(blocked && sent.is_none())
+                            .loading(busy)
+                            .disabled(blocked && !busy)
                             .on_click(cx.listener(|this, _, _, cx| this.press(cx)));
                         let button = if offer.stage_all {
                             button.outline()

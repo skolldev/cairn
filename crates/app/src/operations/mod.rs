@@ -27,7 +27,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use cairn_repo::{Head, Intent, LocalWrite, PushRequest, RepoService, Seen};
+use cairn_repo::{Head, Intent, LocalWrite, PatchTarget, PushRequest, RepoService, Seen};
 use gpui::{App, Entity, SharedString, WeakEntity, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
@@ -53,6 +53,26 @@ pub struct Operations {
     follow_ups: Rc<RefCell<FollowUps>>,
     rebase_asked: Rc<RefCell<Option<Asked>>>,
     planning: Rc<Cell<bool>>,
+    /// How many writes were sent that change what is staged.
+    staging: Rc<Cell<usize>>,
+}
+
+/// Whether this write changes what the next commit has in it.
+pub fn stages(write: &LocalWrite) -> bool {
+    matches!(
+        write,
+        LocalWrite::Stage(_)
+            | LocalWrite::StageAll
+            | LocalWrite::Unstage(_)
+            | LocalWrite::UnstageAll
+            | LocalWrite::ApplyPart {
+                to: PatchTarget::Stage | PatchTarget::Unstage,
+                ..
+            }
+            | LocalWrite::MarkResolved(_)
+            | LocalWrite::TakeSide { .. }
+            | LocalWrite::ResolveConflict(_)
+    )
 }
 
 impl Operations {
@@ -70,6 +90,7 @@ impl Operations {
             follow_ups: Rc::default(),
             rebase_asked: Rc::default(),
             planning: Rc::default(),
+            staging: Rc::default(),
         }
     }
 
@@ -91,7 +112,18 @@ impl Operations {
         self.planning.set(planning);
     }
 
+    /// How many writes that [stage](stages) were ever sent from here. One whose Job hasn't been
+    /// heard of yet counts too, which can take a moment.
+    pub fn staging_sent(&self) -> usize {
+        self.staging.get()
+    }
+
     pub fn send(&self, intent: Intent) {
+        if let Intent::Write(write) | Intent::WriteIfStill { write, .. } = &intent
+            && stages(write)
+        {
+            self.staging.set(self.staging.get() + 1);
+        }
         self.service.send(intent);
     }
 

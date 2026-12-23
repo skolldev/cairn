@@ -163,6 +163,8 @@ impl CommitPanel {
 
     pub fn set_staged(&mut self, snapshot: Arc<ChangesSnapshot>, cx: &mut Context<Self>) {
         self.staged = Some(snapshot);
+        self.commit_box
+            .update(cx, |commit_box, _| commit_box.staged_read());
         self.lists_read(cx);
     }
 
