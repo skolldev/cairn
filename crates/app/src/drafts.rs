@@ -32,6 +32,27 @@ pub fn folder(cx: &App) -> Option<PathBuf> {
     cx.try_global::<Folder>().map(|folder| folder.0.clone())
 }
 
+/// How many half-resolved files are kept.
+const RESOLUTIONS: usize = 50;
+
+/// Where a copy of the half-resolved file at `path` is kept: beside the drafts, under its own
+/// name, so that the user can find it and open it.
+pub fn resolution(workdir: &Path, path: &Path, cx: &App) -> Option<PathBuf> {
+    let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
+    hash.write(workdir.join(path).as_os_str().as_encoded_bytes());
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let folder = folder(cx)?.with_file_name("half-resolved");
+    Some(folder.join(format!("{:016x}-{name}", hash.finish())))
+}
+
+/// Keeps that copy, soon.
+pub fn keep_resolution(file: &Path, content: &[u8]) {
+    app_data::write(file, String::from_utf8_lossy(content).into_owned());
+    if let Some(folder) = file.parent() {
+        app_data::keep_newest(folder, RESOLUTIONS);
+    }
+}
+
 /// A message, and the commit it was going to replace, if it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Saved {

@@ -390,6 +390,8 @@ fn a_change_on_disk_is_the_users_to_settle(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let repo = two_files(dir.path());
     let mut app = open(cx, Some(&repo));
+    let folder = dir.path().join("cairn/drafts");
+    app.cx.update(|_, cx| crate::drafts::keep_in(folder, cx));
     app.open_conflict("a.txt");
     // Nothing done here yet, so the view follows the file.
     let first = on_disk(&repo, "a.txt").replace("2\n", "two\n");
@@ -408,6 +410,12 @@ fn a_change_on_disk_is_the_users_to_settle(cx: &mut TestAppContext) {
     assert_eq!(app.result(), own);
     app.hit_keys("secondary-s");
     assert_eq!(on_disk(&repo, "a.txt"), second, "nothing is saved over it");
+    // Quitting now, with the question open, must not lose it either. Seen red: without the copy.
+    let copy = app
+        .cx
+        .update(|_, cx| crate::drafts::resolution(&repo, Path::new("a.txt"), cx).unwrap());
+    crate::app_data::flush();
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), own);
     app.click("outside-keep");
     app.hit_keys("secondary-s");
     app.until_written();

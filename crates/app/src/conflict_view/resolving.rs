@@ -1,9 +1,10 @@
 //! What the user makes of the conflicts: resolving them, saving that, and going back on it.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cairn_repo::merge::{Lines, Merge, Pick, Resolution, Source};
-use cairn_repo::{ConflictKind, LocalWrite, ResolveConflict};
+use cairn_repo::{ConflictKind, LocalWrite, RepoPath, ResolveConflict};
 use gpui::{App, AppContext as _, Context, Entity, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::button::ButtonVariant;
@@ -13,6 +14,7 @@ use gpui_component::input::{EditorState, InputEditsEvent};
 use super::draft::Start;
 use super::panes::Hit;
 use super::{Body, ConflictView, Pane, Ready, TYPING};
+use crate::drafts;
 use crate::operations::Operations;
 
 impl ConflictView {
@@ -214,7 +216,8 @@ impl ConflictView {
     }
 
     /// Writes what is resolved so far to disk, if there is anything new. The files stay in
-    /// conflict. One changed by someone else is left for the user to decide about.
+    /// conflict. One changed by someone else is left for the user to decide about, and a copy of
+    /// what they did here is kept in Cairn's own folder, in case they never do.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         let operations = self.operations.clone();
         let open = self.open.as_mut().and_then(|open| match &mut open.body {
@@ -222,8 +225,13 @@ impl ConflictView {
             _ => None,
         });
         for ready in self.kept.values_mut().chain(open) {
-            if ready.unsaved() && ready.outside.is_none() {
+            if !ready.unsaved() {
+                continue;
+            }
+            if ready.outside.is_none() {
                 ready.write(false, &operations, cx);
+            } else if let Some(file) = kept_at(&operations, &ready.draft.conflict.path, cx) {
+                drafts::keep_resolution(&file, &ready.draft.content(cx));
             }
         }
         cx.notify();
@@ -297,11 +305,21 @@ impl ConflictView {
             cx.notify();
             return;
         }
+        let mine = ready.draft.content(cx);
+        if let Some(file) = kept_at(&self.operations, &outside.path, cx) {
+            drafts::keep_resolution(&file, &mine);
+        }
         if let ConflictKind::Text { merge, fresh } = &outside.kind {
             let (merge, fresh) = (merge.clone(), fresh.clone());
             self.prepare(outside, merge, fresh, true, window, cx);
         }
     }
+}
+
+/// Where a copy of the user's version of this file goes when another program changed the file.
+pub(super) fn kept_at(operations: &Operations, path: &RepoPath, cx: &App) -> Option<PathBuf> {
+    let workdir = operations.repo().read(cx).workdir()?;
+    drafts::resolution(workdir, Path::new(&*path.to_str_lossy()), cx)
 }
 
 impl Ready {

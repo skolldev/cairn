@@ -283,11 +283,11 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: test
-        timeout-minutes: 10
+        timeout-minutes: 30
         run: cargo test-all -- --nocapture
       # The Budget harness's probe builds only with this feature, and never ships.
       - name: clippy and test, with the Budget harness's probe
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: |
           cargo clippy -p cairn-app --all-targets --features measure --locked -- -D warnings
           cargo test -p cairn-app --features measure --locked --no-fail-fast

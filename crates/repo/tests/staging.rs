@@ -31,7 +31,14 @@ fn odd_names() -> Vec<RepoPath> {
         b"new\nline",
         b"caf\xe9.txt",
     ];
-    let possible = if cfg!(windows) { 6 } else { names.len() };
+    // Windows takes no such characters in a name, and macOS no bytes that aren't UTF-8.
+    let possible = if cfg!(windows) {
+        6
+    } else if cfg!(target_os = "macos") {
+        names.len() - 1
+    } else {
+        names.len()
+    };
     let mut names: Vec<_> = names[..possible].iter().map(|n| n.to_vec()).collect();
     if cfg!(windows) {
         names.push(b"dir with space/[ab].txt".to_vec());

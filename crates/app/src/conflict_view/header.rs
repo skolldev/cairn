@@ -741,15 +741,20 @@ impl ConflictView {
                     strip(
                         "conflict-outside",
                         palette.warning,
-                        "Another program has changed this file on disk while you resolved it here."
-                            .to_owned(),
+                        match super::resolving::kept_at(&self.operations, &ready.draft.conflict.path, cx) {
+                            Some(kept) => format!(
+                                "Another program has changed this file on disk while you resolved it here. A copy of what you did is in {}",
+                                kept.display()
+                            ),
+                            None => "Another program has changed this file on disk while you resolved it here.".to_owned(),
+                        },
                     )
                     .child(
                         Button::new("outside-load")
                             .debug_selector(|| "outside-load".to_owned())
                             .xsmall()
                             .label("Load the file from disk")
-                            .tooltip("What you did here is lost")
+                            .tooltip("Replaces what you did here. The copy of it stays")
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.settle_outside(true, window, cx);
                             })),

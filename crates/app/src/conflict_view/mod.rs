@@ -476,7 +476,8 @@ impl ConflictView {
                     && !agreed
                 {
                     ready.outside = Some(conflict);
-                    cx.notify();
+                    // Keeps a copy of what is here, which can't be saved to the file for now.
+                    view.save(cx);
                     return;
                 }
                 match start {

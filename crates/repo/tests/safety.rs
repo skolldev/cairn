@@ -459,9 +459,14 @@ fn looking_at_a_repository_runs_no_program_that_git_status_would_not() {
 #[cfg(unix)]
 #[test]
 fn a_pipe_in_a_files_place_hangs_neither_the_lists_nor_a_discard() {
-    let mut s = Sandbox::new(&[("a", "1\n")]);
-    std::fs::remove_file(s.repo.join("a")).unwrap();
-    s.git(&["-c", "alias.pipe=!mkfifo a", "pipe"]);
+    // There before the repository is opened, because macOS reports no event for a new pipe.
+    let mut s = Sandbox::with(|repo| {
+        std::fs::write(repo.join("a"), "1\n").unwrap();
+        common::git(repo, &["add", "a"]);
+        common::git(repo, &["commit", "--quiet", "-m", "first"]);
+        std::fs::remove_file(repo.join("a")).unwrap();
+        common::git(repo, &["-c", "alias.pipe=!mkfifo a", "pipe"]);
+    });
     // Seen red: `git hash-object` waited on the pipe, and the list stayed as it was.
     assert_eq!(s.status().unstaged, ["M a"]);
     s.done(LocalWrite::Discard(vec![RepoPath::new("a")]));
