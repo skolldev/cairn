@@ -160,26 +160,52 @@ impl DetailsPanel {
         });
     }
 
-    fn message(&self, details: &CommitDetails) -> impl IntoElement + use<> {
-        let body = body(&details.message);
-        v_flex()
-            .gap_2()
+    /// The commit's id, and what can be done with it.
+    fn id(&self, details: &CommitDetails, cx: &App) -> impl IntoElement + use<> {
+        let operations = self.operations.clone();
+        let commit = details.summary.id.clone();
+        let id = commit.to_string();
+        h_flex()
+            .gap_1()
             .child(
-                div().id("subject").child(
-                    Label::new(details.summary.subject.clone())
-                        .selectable(true)
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                ),
+                div()
+                    .id("id")
+                    .debug_selector(|| format!("details:id:{id}"))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        Label::new(id.clone())
+                            .selectable(true)
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_xs()
+                            .text_color(cx.palette().muted)
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
+                    ),
             )
-            .when(!body.is_empty(), |message| {
-                message.child(
-                    div()
-                        .id("body")
-                        .debug_selector(|| "details:body".to_owned())
-                        .child(Label::new(body.to_owned()).selectable(true)),
-                )
-            })
+            .child(
+                Button::new("copy-id")
+                    .debug_selector(|| "details:copy-id".to_owned())
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Copy)
+                    .tooltip("Copy the full id")
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
+                    }),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("commit-menu")
+                    .debug_selector(|| "details:menu".to_owned())
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Ellipsis)
+                    .tooltip("What to do with this commit")
+                    .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, cx| {
+                        operations.commit_menu(menu, &commit, cx)
+                    }),
+            )
     }
 
     fn people(&self, details: &CommitDetails, cx: &App) -> impl IntoElement + use<> {
@@ -231,89 +257,37 @@ impl DetailsPanel {
             )
     }
 
-    fn id_and_parents(&self, details: &CommitDetails, cx: &App) -> impl IntoElement + use<> {
+    fn parents(&self, details: &CommitDetails, cx: &App) -> impl IntoElement + use<> {
         let palette = cx.palette();
         let mono = cx.theme().mono_font_family.clone();
-        let id = details.summary.id.to_string();
         let parents = &details.summary.parents;
-        let label = |text: &'static str| {
-            div()
-                .flex_none()
-                .w(px(52.))
-                .text_color(palette.muted)
-                .child(text)
-        };
-        v_flex()
+        h_flex()
+            .flex_wrap()
+            .gap_2()
             .text_xs()
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(label("Commit"))
-                    .child(
-                        div()
-                            .id("sha")
-                            .debug_selector(|| format!("details:id:{id}"))
-                            .min_w_0()
-                            .overflow_hidden()
-                            .font_family(mono.clone())
-                            .child(
-                                Label::new(id.clone())
-                                    .selectable(true)
-                                    .whitespace_nowrap()
-                                    .text_ellipsis(),
-                            ),
-                    )
-                    .child(
-                        Button::new("copy-id")
-                            .debug_selector(|| "details:copy-id".to_owned())
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Copy)
-                            .tooltip("Copy the full id")
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
-                            }),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(label(if parents.len() > 1 {
-                        "Parents"
-                    } else {
-                        "Parent"
-                    }))
-                    .when(parents.is_empty(), |line| {
-                        line.child(
-                            div()
-                                .text_color(palette.muted)
-                                .child("None. This is a first commit."),
-                        )
+            .child(div().text_color(palette.muted).child(match parents.len() {
+                0 => "A first commit, with no parent",
+                1 => "Parent",
+                _ => "Parents",
+            }))
+            .children(parents.iter().map(|parent| {
+                let selection = self.selection.clone();
+                let parent = parent.clone();
+                div()
+                    .id(SharedString::from(format!("parent:{parent}")))
+                    .debug_selector(|| format!("details:parent:{parent}"))
+                    .font_family(mono.clone())
+                    .text_color(palette.accent)
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .child(parent.short(SHORT).to_owned())
+                    .tooltip(|window, cx| Tooltip::new("Go to this commit").build(window, cx))
+                    .on_click(move |_, _, cx| {
+                        selection.update(cx, |selection, cx| {
+                            selection.select(Selected::Commit(parent.clone()), cx);
+                        });
                     })
-                    .children(parents.iter().map(|parent| {
-                        let selection = self.selection.clone();
-                        let parent = parent.clone();
-                        div()
-                            .id(SharedString::from(format!("parent:{parent}")))
-                            .debug_selector(|| format!("details:parent:{parent}"))
-                            .mr_1()
-                            .font_family(mono.clone())
-                            .text_color(palette.accent)
-                            .cursor_pointer()
-                            .hover(|style| style.underline())
-                            .child(parent.short(SHORT).to_owned())
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Go to this commit").build(window, cx)
-                            })
-                            .on_click(move |_, _, cx| {
-                                selection.update(cx, |selection, cx| {
-                                    selection.select(Selected::Commit(parent.clone()), cx);
-                                });
-                            })
-                    })),
-            )
+            }))
     }
 
     /// The branches and tags that point at the commit, HEAD's first.
@@ -424,43 +398,46 @@ impl DetailsPanel {
 
     fn commit(&self, details: &CommitDetails, cx: &App) -> AnyElement {
         let palette = cx.palette();
-        let operations = self.operations.clone();
-        let id = details.summary.id.clone();
+        let body = body(&details.message);
         v_flex()
             .size_full()
             .child(
                 div()
                     // Named after the commit, so that the next one starts at its top.
-                    .id(SharedString::from(format!("details:{id}")))
+                    .id(SharedString::from(format!(
+                        "details:{}",
+                        details.summary.id
+                    )))
                     .flex_none()
                     .max_h(relative(0.55))
                     .child(
+                        // The body is last: it can be of any length, and the rest stays in view.
                         v_flex()
-                            .p_3()
-                            .gap_3()
+                            .px_3()
+                            .pt(px(6.))
+                            .pb_3()
+                            .gap(px(10.))
                             .child(
-                                h_flex()
-                                    .items_start()
-                                    .gap_1()
-                                    .child(div().flex_1().min_w_0().child(self.message(details)))
-                                    .child(
-                                        Button::new("commit-menu")
-                                            .debug_selector(|| "details:menu".to_owned())
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Ellipsis)
-                                            .tooltip("What to do with this commit")
-                                            .dropdown_menu_with_anchor(
-                                                gpui::Anchor::TopRight,
-                                                move |menu, _, cx| {
-                                                    operations.commit_menu(menu, &id, cx)
-                                                },
-                                            ),
+                                v_flex().gap(px(2.)).child(self.id(details, cx)).child(
+                                    div().id("subject").child(
+                                        Label::new(details.summary.subject.clone())
+                                            .selectable(true)
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::SEMIBOLD),
                                     ),
+                                ),
                             )
                             .children(self.refs(details, cx))
                             .child(self.people(details, cx))
-                            .child(self.id_and_parents(details, cx)),
+                            .child(self.parents(details, cx))
+                            .when(!body.is_empty(), |commit| {
+                                commit.child(
+                                    div()
+                                        .id("body")
+                                        .debug_selector(|| "details:body".to_owned())
+                                        .child(Label::new(body.to_owned()).selectable(true)),
+                                )
+                            }),
                     )
                     .overflow_y_scrollbar(),
             )
