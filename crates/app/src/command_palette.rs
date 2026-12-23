@@ -404,7 +404,10 @@ pub fn did(entry: &HeadMove) -> String {
         HeadAction::Rebase => "Rebase".to_owned(),
         HeadAction::CherryPick => named("Cherry-pick"),
         HeadAction::Revert => named("Revert"),
-        HeadAction::Reset => format!("Reset, {detail}"),
+        HeadAction::Reset => {
+            let to = detail.strip_prefix("moving to ").unwrap_or(detail);
+            format!("Reset to {}", shown(to))
+        }
         HeadAction::Pull => "Pull".to_owned(),
         HeadAction::Switch { from, to } => format!("Switch from {} to {}", shown(from), shown(to)),
         HeadAction::Clone => "Clone".to_owned(),
