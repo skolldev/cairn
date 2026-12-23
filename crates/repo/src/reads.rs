@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::credentials::hide;
 use crate::outbox::{Latest, Pending};
-use crate::queries::{read_refs, read_staged, read_unstaged, read_untracked};
+use crate::queries::{read_refs, read_staged, read_unstaged, read_untracked, read_untracked_in};
 use crate::scheduler::{JobContext, Running, Slot};
 use crate::{
     CommitDetails, DiffRequest, DiffSource, FileChange, GraphOptions, Oid, Outbox, Refresh,
@@ -19,6 +19,7 @@ pub(crate) struct Reads {
     pub(crate) staged_slot: Slot,
     pub(crate) unstaged_slot: Slot,
     pub(crate) untracked_slot: Slot,
+    pub(crate) untracked_in_slot: Slot,
     pub(crate) state_slot: Slot,
     pub(crate) commits_slot: Slot,
     pub(crate) commit_slot: Slot,
@@ -46,6 +47,7 @@ pub(crate) struct Shown {
     commits: Vec<Oid>,
     commit: Option<Oid>,
     diff: Option<DiffRequest>,
+    untracked_in: Vec<RepoPath>,
     search: Option<SearchQuery>,
 }
 
@@ -57,6 +59,7 @@ impl Reads {
         self.grapher.opened(path);
         *self.shown.lock().unwrap() = Shown::default();
         for slot in [
+            &self.untracked_in_slot,
             &self.commits_slot,
             &self.commit_slot,
             &self.diff_slot,
@@ -76,6 +79,7 @@ impl Reads {
             &self.staged_slot,
             &self.unstaged_slot,
             &self.untracked_slot,
+            &self.untracked_in_slot,
             &self.state_slot,
             &self.commits_slot,
             &self.commit_slot,
@@ -162,12 +166,14 @@ impl Reads {
         self.unstaged_narrowed.everything();
         self.untracked_narrowed.everything();
         self.submit_unstaged_and_untracked(path, asked);
+        self.refresh_untracked_in(path, None, asked);
         self.refresh_diff(path, None, asked);
     }
 
     /// Reads Unstaged and Untracked again, narrowed to the files an External change touched.
     pub(crate) fn refresh_worktree(&self, path: &Path, touched: Touched, asked: Asked) {
         self.refresh_diff(path, Some(&touched), asked);
+        self.refresh_untracked_in(path, Some(&touched), asked);
         self.submit_worktree(path, touched, asked);
     }
 
@@ -187,7 +193,31 @@ impl Reads {
         self.unstaged_narrowed.index();
         self.untracked_narrowed.index();
         self.submit_worktree(path, touched, asked);
+        self.refresh_untracked_in(path, None, asked);
         self.refresh_diff(path, None, asked);
+    }
+
+    /// Reads the directories shown file by file again, unless only the worktree changed and
+    /// `touched` names nothing in one of them.
+    fn refresh_untracked_in(&self, path: &Path, touched: Option<&Touched>, asked: Asked) {
+        let shown = self.shown.lock().unwrap().untracked_in.clone();
+        if shown.is_empty() {
+            return;
+        }
+        let touches = |touched: &Touched| {
+            let mut paths = touched.paths.iter();
+            touched.excludes
+                || paths.any(|path| {
+                    let path = [path, &b"/"[..]].concat();
+                    shown.iter().any(|dir| {
+                        // One above the directory too: it may have moved, or be gone.
+                        path.starts_with(dir.as_bytes()) || dir.as_bytes().starts_with(&path)
+                    })
+                })
+        };
+        if touched.is_none_or(touches) {
+            self.submit_untracked_in(path, shown, asked);
+        }
     }
 
     /// Reads the diff shown again if it is of a file being worked on, and `touched`, when only
@@ -225,6 +255,7 @@ impl Reads {
                 pending.staged.failed,
                 pending.unstaged.failed,
                 pending.untracked.failed,
+                pending.untracked_in.failed,
                 pending.state.failed,
                 pending.graph.failed,
                 pending.commits.failed,
@@ -237,6 +268,7 @@ impl Reads {
             staged,
             unstaged,
             untracked,
+            untracked_in,
             state,
             graph,
             commits,
@@ -273,6 +305,9 @@ impl Reads {
             self.grapher.recheck(&span);
         }
         let shown = self.shown.lock().unwrap();
+        if untracked_in {
+            self.submit_untracked_in(path, shown.untracked_in.clone(), asked);
+        }
         if commits {
             self.submit_commits(path, shown.commits.clone(), asked);
         }
@@ -330,6 +365,17 @@ impl Reads {
         });
     }
 
+    pub(crate) fn show_untracked_in(&self, directories: Vec<RepoPath>, span: &tracing::Span) {
+        self.ask(span, |path, shown, asked| {
+            shown.untracked_in = directories.clone();
+            if directories.is_empty() {
+                self.untracked_in_slot.drop_jobs();
+            } else {
+                self.submit_untracked_in(path, directories, asked);
+            }
+        });
+    }
+
     pub(crate) fn search(&self, query: Option<SearchQuery>, span: &tracing::Span) {
         self.ask(span, |path, shown, asked| {
             shown.search = query.clone();
@@ -353,6 +399,17 @@ impl Reads {
 
     fn submit_state(&self, path: &Path, asked: Asked) {
         self.submit(&self.state_slot, path, asked, state::read, |p| &mut p.state);
+    }
+
+    fn submit_untracked_in(&self, path: &Path, directories: Vec<RepoPath>, asked: Asked) {
+        let mode = self.read_mode.lock().unwrap().clone();
+        self.submit(
+            &self.untracked_in_slot,
+            path,
+            asked,
+            move |path, job| read_untracked_in(path, job, &mode, &directories),
+            |p| &mut p.untracked_in,
+        );
     }
 
     fn submit_commits(&self, path: &Path, ids: Vec<Oid>, asked: Asked) {

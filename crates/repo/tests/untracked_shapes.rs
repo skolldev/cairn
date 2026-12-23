@@ -154,6 +154,16 @@ const SHAPES: &[Shape] = &[
         put(r, "mixed/x", "x\n");
         put(r, "out/of/it", "x\n");
     }),
+    ("an untracked directory that ignores some of itself", |r| {
+        put(r, "new/file", "x\n");
+        put(r, "new/.gitignore", "c\n");
+        put(r, "new/er/c", "x\n");
+        put(r, "dir/new/.gitignore", "c\n/d/\n");
+        put(r, "dir/new/er/c", "x\n");
+        put(r, "dir/new/d/e", "x\n");
+        put(r, "itself/.gitignore", "*\n");
+        put(r, "itself/file", "x\n");
+    }),
     ("a tracked file in an ignored directory", |r| {
         put(r, "out/tracked", "x\n");
         git(r, &["add", "-f", "out/tracked"]);

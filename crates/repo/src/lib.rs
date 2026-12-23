@@ -56,7 +56,7 @@ pub use snapshot::{
     ChangesSnapshot, CommitSnapshot, CommitsSnapshot, Count, Counts, CountsSnapshot, DiffAnswer,
     DiffSnapshot, Generation, GraphSnapshot, History, JobId, JobKind, JobSnapshot, JobState,
     RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot,
-    UntrackedSnapshot,
+    UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
 };
 pub use tokens::{Tokens, TokensSnapshot};
 

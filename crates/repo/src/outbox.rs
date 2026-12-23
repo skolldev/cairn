@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use crate::{
     CommitDetails, CommitSummary, Counts, DiffAnswer, FileChange, Generation, History, JobId,
     JobSnapshot, Refs, RepoPath, RepoState, SearchResults, SlotSnapshot, TokensSnapshot,
+    UntrackedDirectory,
 };
 
 /// Snapshots waiting for the UI, coalesced to the newest per Slot.
@@ -20,6 +21,7 @@ pub(crate) struct Pending {
     pub(crate) staged: Latest<Vec<FileChange>>,
     pub(crate) unstaged: Latest<Vec<FileChange>>,
     pub(crate) untracked: Latest<Vec<RepoPath>>,
+    pub(crate) untracked_in: Latest<Vec<UntrackedDirectory>>,
     pub(crate) counts: Latest<Counts>,
     pub(crate) graph: Latest<History>,
     pub(crate) commits: Latest<Vec<CommitSummary>>,
@@ -42,6 +44,7 @@ impl Pending {
             && self.staged.pending.is_none()
             && self.unstaged.pending.is_none()
             && self.untracked.pending.is_none()
+            && self.untracked_in.pending.is_none()
             && self.counts.pending.is_none()
             && self.graph.pending.is_none()
             && self.commits.pending.is_none()

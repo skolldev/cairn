@@ -133,6 +133,25 @@ impl Repo {
         untracked::read(&self.0.to_thread_local(), index, interrupt)
     }
 
+    /// The untracked, unignored files in the directory `dir` one by one, sorted, whatever
+    /// `status.showUntrackedFiles` says, and whether there are more than the `most` given. `None`
+    /// when `dir` is a repository of its own.
+    pub fn untracked_files_in(
+        &self,
+        dir: &RepoPath,
+        most: usize,
+        interrupt: &AtomicBool,
+    ) -> Result<Option<(Vec<RepoPath>, bool)>, ReadError> {
+        let index = self.index()?;
+        untracked::read_in(
+            &self.0.to_thread_local(),
+            &index,
+            dir.as_bytes(),
+            most,
+            interrupt,
+        )
+    }
+
     /// [`untracked_in`](Self::untracked_in) again after the worktree changed only at
     /// `changed`, relative paths with `/` separators, starting from `last`, the list it gave
     /// against the index `before`. `changed` must include every path tracked in only one of

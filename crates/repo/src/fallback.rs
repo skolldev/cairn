@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use cairn_write::{Git, Invocation, JobClass, Output, Stop};
 
 use crate::scheduler::JobContext;
-use crate::{Head, Oid, RefEntry, RefName, Refs, RepoPath, Stash, Upstream};
+use crate::{
+    Head, Oid, RefEntry, RefName, Refs, RepoPath, Stash, UntrackedDirectory, Upstream, status,
+};
 
 #[derive(Default)]
 pub(super) struct ReadMode {
@@ -58,7 +60,7 @@ impl ReadMode {
         &self,
         path: &Path,
         job: &JobContext,
-        cli: fn(&Path, &Stop) -> Result<T, String>,
+        cli: impl FnOnce(&Path, &Stop) -> Result<T, String>,
         gix: impl FnOnce() -> Result<T, String>,
     ) -> Result<T, String> {
         let detected = {
@@ -156,6 +158,47 @@ pub(super) fn untracked(path: &Path, stop: &Stop) -> Result<Vec<RepoPath>, Strin
         .filter_map(|record| record.strip_prefix(b"? "))
         .map(|bytes| RepoPath::new(bytes.to_vec()))
         .collect())
+}
+
+/// The untracked files in `dir`, one by one, and at most `most` of them.
+pub(super) fn untracked_in(
+    path: &Path,
+    stop: &Stop,
+    dir: &RepoPath,
+    most: usize,
+) -> Result<UntrackedDirectory, String> {
+    let name = dir.as_bytes();
+    let inside = name.strip_suffix(b"/").unwrap_or(name);
+    let mut args: Vec<std::ffi::OsString> = ["--literal-pathspecs", "ls-files", "-z"]
+        .into_iter()
+        .chain(["--others", "--exclude-standard", "--"])
+        .map(Into::into)
+        .collect();
+    args.push(status::os(inside.to_vec()).ok_or("the path isn't valid UTF-8")?);
+    let output = Git::shared()
+        .map_err(|e| e.to_string())?
+        .run(
+            &Invocation::new(JobClass::Read, path)
+                .args(args)
+                .stop_on(stop),
+        )
+        .and_then(Output::success)
+        .map_err(|e| e.to_string())?;
+    let mut files: Vec<RepoPath> = output.records().take(most + 1).map(RepoPath::new).collect();
+    let more = files.len() > most;
+    files.truncate(most);
+    let is_repository = matches!(&files[..], [only]
+        if only.as_bytes().strip_suffix(b"/") == Some(inside));
+    if is_repository {
+        files.clear();
+    }
+    files.sort();
+    Ok(UntrackedDirectory {
+        path: dir.clone(),
+        files,
+        more,
+        is_repository,
+    })
 }
 
 pub(super) fn refs(path: &Path, stop: &Stop) -> Result<Refs, String> {

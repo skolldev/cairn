@@ -82,6 +82,10 @@ pub enum Intent {
     /// Read this file's diff. [`Snapshot::Diff`] answers now, and again when the file or the
     /// index changes under it. `None` ends that.
     ShowDiff(Option<DiffRequest>),
+    /// Show the files in these directories of the Untracked list, the ones that are expanded, in
+    /// place of those named before. [`Snapshot::UntrackedIn`] answers now, and again when they
+    /// change. An empty list ends that.
+    ShowUntrackedIn(Vec<RepoPath>),
     /// Search every commit the graph shows, in the graph's order. [`Snapshot::Search`] answers
     /// with the hits so far, until it is done. `None` ends the search.
     Search(Option<SearchQuery>),

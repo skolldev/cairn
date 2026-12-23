@@ -39,6 +39,8 @@ pub enum Snapshot {
     Unstaged(Arc<ChangesSnapshot>),
     /// Files in the worktree that git doesn't track and doesn't ignore.
     Untracked(Arc<UntrackedSnapshot>),
+    /// The files in the directories [`Intent::ShowUntrackedIn`] named.
+    UntrackedIn(Arc<UntrackedInSnapshot>),
     /// Ahead/behind counts of the branches [`Intent::ShowCounts`] named. Unlike the other
     /// Slots, one generation can publish more than once, each time with more counted: a
     /// later one of the same generation replaces an earlier one.
@@ -279,6 +281,8 @@ pub type ChangesSnapshot = SlotSnapshot<Vec<FileChange>>;
 /// Untracked paths, sorted. A directory whose contents are all untracked is one entry
 /// ending in `/`, as `git status` shows it, unless `status.showUntrackedFiles=all`.
 pub type UntrackedSnapshot = SlotSnapshot<Vec<RepoPath>>;
+/// One answer for each directory asked for, in the same order.
+pub type UntrackedInSnapshot = SlotSnapshot<Vec<UntrackedDirectory>>;
 /// Ahead/behind counts against each branch's upstream.
 pub type CountsSnapshot = SlotSnapshot<Counts>;
 pub type GraphSnapshot = SlotSnapshot<History>;
@@ -288,6 +292,19 @@ pub type CommitSnapshot = SlotSnapshot<CommitDetails>;
 pub type DiffSnapshot = SlotSnapshot<DiffAnswer>;
 pub type StateSnapshot = SlotSnapshot<RepoState>;
 pub type SearchSnapshot = SlotSnapshot<SearchResults>;
+
+/// The untracked files in one directory, which the Untracked list shows as a single `dir/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UntrackedDirectory {
+    /// As it was asked for.
+    pub path: RepoPath,
+    /// Every file in it and below it, sorted. A repository in there is one entry ending in `/`.
+    pub files: Vec<RepoPath>,
+    /// There are more, which aren't listed.
+    pub more: bool,
+    /// It is a git repository of its own, so its files are not this one's to stage.
+    pub is_repository: bool,
+}
 
 /// The history the graph shows. Row 0 is the working tree (ADR 0012), whose id is all zeros.
 #[derive(Clone, Debug)]
