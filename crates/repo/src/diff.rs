@@ -16,8 +16,8 @@ use crate::{
 /// A diff of more lines than this isn't shown: [`DiffBody::TooLarge`]. Lists of data and lock
 /// files get this long, and nobody reads them line by line.
 const MAX_LINES: usize = 100_000;
-/// A file bigger than this isn't highlighted, and an untracked one isn't read.
-const MAX_CONTENT: u64 = 16 * 1024 * 1024;
+/// A file bigger than this isn't highlighted, and one in the working tree isn't read.
+pub(crate) const MAX_CONTENT: u64 = 16 * 1024 * 1024;
 /// How many lines get their colours before the rest: more than a screen.
 const FIRST_LINES: usize = 150;
 

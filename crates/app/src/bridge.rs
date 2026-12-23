@@ -247,6 +247,8 @@ impl Bridge {
                             .update(cx, |view, cx| view.set_search(search, cx));
                     }
                 }
+                // No panel asks for these yet.
+                Snapshot::FileHistory(_) | Snapshot::Blame(_) | Snapshot::Comparison(_) => {}
                 Snapshot::Quit => self.views.quit.update(cx, |view, cx| view.exit(cx)),
                 Snapshot::Untracked(untracked) => {
                     if newer(

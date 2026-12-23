@@ -114,6 +114,11 @@ fn answer(output: Output) -> Result<Option<Output>, String> {
     }
 }
 
+/// What git says when asked something it can answer "no" to, as [`answer`] takes it.
+pub(super) fn ask(path: &Path, stop: &Stop, args: &[&str]) -> Result<Option<Output>, String> {
+    answer(run_raw(path, stop, args)?)
+}
+
 /// The error when both HEAD commands answer "no" (#77). `-q` usually leaves their stderr
 /// empty, so the error says what that means, then adds whatever either did print.
 fn neither_branch_nor_commit(symbolic: &Output, target: &Output) -> String {

@@ -7,9 +7,12 @@
 
 mod ahead_behind;
 mod auto_fetch;
+mod blame;
 mod commits;
+mod compare;
 mod diff;
 mod fallback;
+mod file_history;
 mod graph;
 mod intent;
 mod jobs;
@@ -43,7 +46,13 @@ pub use cairn_diff::{
     DiffBody, DiffLine, FileDiff, Highlights, Hunk, LineKind, Span, TextDiff, Token,
 };
 
-pub use intent::{DiffRequest, DiffSource, GraphOptions, Intent, SearchQuery, SwitchTarget};
+pub use blame::{Blame, BlameCommit, BlameRun, BlameSource};
+pub use compare::Compared;
+pub use file_history::{FileCommit, FileHistory, LineCount};
+pub use intent::{
+    BlameRequest, Comparison, DiffRequest, DiffSource, FileHistoryRequest, GraphOptions, Intent,
+    SearchQuery, SwitchTarget,
+};
 pub use local_write::{
     CommitRequest, LocalWrite, MergeMode, PatchTarget, PullMode, PushRequest, ResetMode, Side,
     StashRef,
@@ -51,10 +60,10 @@ pub use local_write::{
 pub use network::PushRejection;
 pub use service::RepoService;
 pub use snapshot::{
-    ChangesSnapshot, CommitSnapshot, CommitsSnapshot, Count, Counts, CountsSnapshot, DiffAnswer,
-    DiffSnapshot, Generation, GraphSnapshot, History, JobId, JobKind, JobSnapshot, JobState,
-    RefsSnapshot, SearchResults, SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot,
-    UntrackedSnapshot,
+    BlameSnapshot, ChangesSnapshot, CommitSnapshot, CommitsSnapshot, ComparisonSnapshot, Count,
+    Counts, CountsSnapshot, DiffAnswer, DiffSnapshot, FileHistorySnapshot, Generation,
+    GraphSnapshot, History, JobId, JobKind, JobSnapshot, JobState, RefsSnapshot, SearchResults,
+    SearchSnapshot, SlotSnapshot, Snapshot, StateSnapshot, UntrackedSnapshot,
 };
 pub use tokens::{Tokens, TokensSnapshot};
 

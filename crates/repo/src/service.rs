@@ -19,9 +19,9 @@ use crate::{
 /// Interactive lane workers. Enough for the Read Jobs one click or one `git switch` starts to
 /// run side by side: Refs, Staged, Unstaged, Untracked, State and the diff shown (#54).
 const INTERACTIVE_THREADS: usize = 6;
-/// Background lane workers: one each for the graph, the counts and a search, so that none of
-/// them waits seconds for another.
-const BACKGROUND_THREADS: usize = 3;
+/// Background lane workers: one each for the graph, the counts, a search, a file's history and a
+/// blame, so that none of them waits seconds for another.
+const BACKGROUND_THREADS: usize = 5;
 
 /// The Repo service for one window. Dropping it stops its threads and drops queued Read Jobs.
 ///
@@ -84,7 +84,12 @@ impl RepoService {
             commit_slot: Slot::new("commit", &interactive),
             diff_slot: Slot::new("diff", &interactive),
 
+            comparison_slot: Slot::new("comparison", &interactive),
             search_slot: Slot::new("search", &background),
+            file_history_slot: Slot::new("file_history", &background),
+            blame_slot: Slot::new("blame", &background),
+            last_history: Arc::default(),
+            last_blame: Arc::default(),
             grapher: graph::Grapher::new(&background, outbox.clone()),
             shown: Mutex::new(Shown::default()),
             unstaged_narrowed: Arc::new(narrow::Narrowed::new()),
@@ -335,6 +340,18 @@ impl RepoService {
                 let span = tracing::info_span!("intent", kind = "show_diff");
                 self.reads.show_diff(request, &span);
             }
+            Intent::ShowFileHistory(request) => {
+                let span = tracing::info_span!("intent", kind = "show_file_history");
+                self.reads.show_file_history(request, &span);
+            }
+            Intent::ShowBlame(request) => {
+                let span = tracing::info_span!("intent", kind = "show_blame");
+                self.reads.show_blame(request, &span);
+            }
+            Intent::ShowComparison(comparison) => {
+                let span = tracing::info_span!("intent", kind = "show_comparison");
+                self.reads.show_comparison(comparison, &span);
+            }
             Intent::Search(query) => {
                 let span = tracing::info_span!("intent", kind = "search");
                 self.reads.search(query, &span);
@@ -418,6 +435,9 @@ impl RepoService {
             pending.commit.take().map(Snapshot::Commit),
             pending.diff.take().map(Snapshot::Diff),
             pending.search.take().map(Snapshot::Search),
+            pending.file_history.take().map(Snapshot::FileHistory),
+            pending.blame.take().map(Snapshot::Blame),
+            pending.comparison.take().map(Snapshot::Comparison),
         ];
         let tokens = pending.tokens.take().map(Snapshot::Tokens);
         let jobs = std::mem::take(&mut pending.jobs);
@@ -443,5 +463,7 @@ impl Drop for RepoService {
         self.reads.counter.drop_jobs();
         self.reads.grapher.drop_jobs();
         self.reads.search_slot.drop_jobs();
+        self.reads.file_history_slot.drop_jobs();
+        self.reads.blame_slot.drop_jobs();
     }
 }

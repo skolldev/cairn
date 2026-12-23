@@ -215,6 +215,71 @@ pub fn write_commit(
     .to_owned()
 }
 
+/// The commit `rev` names.
+pub fn tip(repo: &Path, rev: &str) -> Oid {
+    let id = git(
+        repo,
+        &["rev-parse", "--verify", &format!("{rev}^{{commit}}")],
+    );
+    Oid::from_hex(id.trim())
+}
+
+/// Commits to `main`, one for each of `changes`, which are what `git fast-import` takes in a
+/// commit: the only way to a name no filesystem here has. The files aren't checked out.
+pub fn import(repo: &Path, changes: &[&str]) -> Vec<Oid> {
+    let mut stream = String::new();
+    for (nth, changes) in changes.iter().enumerate() {
+        let time = 1_700_000_000 + nth * 60;
+        stream += &format!(
+            "commit refs/heads/main\nmark :{mark}\n\
+             committer Cairn Test <test@cairn.invalid> {time} +0000\ndata <<END\nchange {nth}\nEND\n",
+            mark = nth + 1,
+        );
+        if nth > 0 {
+            stream += &format!("from :{nth}\n");
+        }
+        stream += changes;
+    }
+    let marks = repo.join(".git/marks");
+    let export = format!("--export-marks={}", slash(&marks));
+    let git = Git::shared().expect("a usable git is installed");
+    let import = Invocation::new(JobClass::LocalWrite, repo)
+        .args(["fast-import", "--quiet", &export])
+        .stdin(stream);
+    let out = git.run(&import).expect("git runs");
+    assert!(out.status.success(), "{}", out.stderr_text());
+    git_output(repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let marks = std::fs::read_to_string(marks).unwrap();
+    let mut ids: Vec<(usize, Oid)> = marks
+        .lines()
+        .map(|line| {
+            let (mark, id) = line.split_once(' ').unwrap();
+            (mark[1..].parse().unwrap(), Oid::from_hex(id))
+        })
+        .collect();
+    ids.sort_by_key(|(mark, _)| *mark);
+    ids.into_iter().map(|(_, id)| id).collect()
+}
+
+/// A commit the repository doesn't have, on top of HEAD and with its files, and what writes it,
+/// as a fetch in a terminal would.
+pub fn commit_to_come(repo: &Path) -> (Oid, impl FnOnce() + use<>) {
+    let head = tip(repo, "HEAD");
+    let tree = git(repo, &["rev-parse", "HEAD^{tree}"]);
+    let who = "Cairn Test <test@cairn.invalid> 1700000000 +0000";
+    let object = format!("tree {tree}parent {head}\nauthor {who}\ncommitter {who}\n\nto come\n");
+    let file = repo.join(".git/commit-to-come");
+    std::fs::write(&file, object).unwrap();
+    let file = slash(&file);
+    let hash = ["hash-object", "-t", "commit"];
+    let id = git(repo, &[&hash[..], &[&file]].concat());
+    let repo = repo.to_path_buf();
+    let write = move || {
+        git(&repo, &[&hash[..], &["-w", &file]].concat());
+    };
+    (Oid::from_hex(id.trim()), write)
+}
+
 /// A local clone copies the fixture's commit-graph, if it has one. This removes it.
 pub fn remove_commit_graph(repo: &Path) {
     let info = repo.join(".git/objects/info");
@@ -411,7 +476,7 @@ use std::sync::Arc;
 
 use cairn_repo::{
     ChangeKind, ChangesSnapshot, FileChange, Generation, History, Intent, JobId, JobKind,
-    JobSnapshot, JobState, RefsSnapshot, RepoPath, UntrackedSnapshot,
+    JobSnapshot, JobState, Oid, RefsSnapshot, RepoPath, UntrackedSnapshot,
 };
 
 /// `path` as git's own sh reads it: forward slashes, on Windows too. For paths written
