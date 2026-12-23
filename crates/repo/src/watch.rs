@@ -253,6 +253,9 @@ fn classify_path(
         // A local branch may be the one HEAD names, as after `git reset --soft`.
         ("refs", Some(kind)) if kind == "heads" => Some(Refresh::RefsAndIndex(Touched::default())),
         ("refs", Some(_)) => Some(Refresh::Refs),
+        // A reftable repository keeps every ref, HEAD and the stash's log in here, and rewrites
+        // `HEAD` and `refs/` never.
+        ("reftable", _) => Some(Refresh::RefsAndIndex(Touched::default())),
         // objects/, the other logs, hooks/ and the rest change nothing shown.
         _ => None,
     }

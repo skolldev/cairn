@@ -34,6 +34,38 @@ fn a_git_switch_run_outside_the_service_is_followed_by_a_refs_snapshot() {
     });
 }
 
+/// Such a repository keeps every ref in `.git/reftable`, and HEAD too.
+#[test]
+fn a_ref_written_to_a_reftable_shows() {
+    let git_version = cairn_write::Git::shared().unwrap().version();
+    if (git_version.major, git_version.minor) < (2, 45) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("copy");
+    let path = repo.to_str().unwrap();
+    git(
+        dir.path(),
+        &["init", "--quiet", "--ref-format=reftable", path],
+    );
+    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    common::assert_filesystem_events_available(&repo);
+    let harness = Harness::start();
+    open(&harness, &repo);
+
+    git(&repo, &["switch", "--quiet", "-c", "elsewhere"]);
+
+    let mut seen = Seen::default();
+    // Seen red: with `reftable/` among what changes nothing, no Refs Snapshot followed.
+    seen.until(&harness, |seen| {
+        let refs = seen.all.iter().filter_map(common::refs_of);
+        refs.filter_map(|r| r.result.as_ref().ok()).any(|refs| {
+            matches!(&refs.head, Head::Branch { name, .. } if name.short() == "elsewhere")
+                && refs.local.len() == 2
+        })
+    });
+}
+
 #[test]
 fn a_newer_status_read_stops_the_running_one_instead_of_waiting_for_it() {
     let (dir, repo) = small_fixture_clone();
