@@ -12,7 +12,7 @@ Native desktop app rendered with GPUI, not a web view. macOS and Windows are equ
 
 Rust workspace of eight crates. Only `app` depends on the UI framework.
 
-- UI: gpui-component 0.9.0, pinned exactly, which pins `gpui-pre` 0.3.11, a snapshot of Zed's GPUI. Rust 1.98.1.
+- UI: gpui-component 1.1.0, pinned exactly, which pins Zed's own `gpui` 0.3.0. Rust 1.100.0.
 - Reads: gix, pinned to an exact revision, on background threads, returned as immutable snapshots. Cases gix can't handle fall back to the `git` CLI.
 - Writes: the `git` CLI, as Jobs. Local write Jobs always run to completion; Network Jobs stop only when the user asks.
 - Diff and highlighting: `gix-diff`'s imara-diff, using the repo's `diff.algorithm`, and syntect. Cache: redb. Watching: notify. Async: no tokio in the MVP. Jobs run on threads owned by the `repo` crate, and GPUI executors are for UI-side async only.

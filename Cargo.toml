@@ -6,7 +6,7 @@ exclude = ["spikes", "scripts/gpui-guard-fixture"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.98.1" # keep equal to rust-toolchain.toml
+rust-version = "1.100.0" # keep equal to rust-toolchain.toml
 publish = false
 
 [workspace.dependencies]
@@ -26,17 +26,17 @@ gix-diff = "=0.71.0"
 
 # GPUI, for cairn-app only (enforced by scripts/check-gpui-free.sh). Exact pins, and
 # Cargo.lock is committed because gpui-component's sibling crates are not exact (#2).
-# gpui-pre 0.3.11 is a snapshot of zed@f816e1f. See docs/pins.md.
-gpui = { package = "gpui-pre", version = "=0.3.11" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", features = ["font-kit"] }
-gpui-component = { version = "=0.9.0", default-features = false }
+# gpui-component's `gpui-pre` feature selects Zed's own gpui, despite its name. See docs/pins.md.
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+gpui-component = { version = "=1.1.0", default-features = false, features = ["gpui-pre"] }
 
 async-channel = "2.5.0"
-# The Budget harness's Metal hook: the version gpui-pre-macos uses.
+# The Budget harness's Metal hook: the version gpui_platform_macos uses.
 block2 = "=0.6.2"
 # No plots: CI reads the estimates (scripts/check-bench-regressions.sh).
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
-# cairn-app's macOS terminate guard: the version gpui-pre-macos uses.
+# cairn-app's macOS terminate guard: the version gpui_platform_macos uses.
 objc2 = "=0.6.5"
 keyring = "4.2.0"
 libc = "0.2.191"

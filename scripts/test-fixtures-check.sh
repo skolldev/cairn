@@ -57,6 +57,11 @@ git -C "$root/ripgrep" -c advice.detachedHead=false checkout --quiet --detach "$
 expect_problem "ripgrep is at "
 git -C "$root/ripgrep" -c advice.detachedHead=false checkout --quiet --detach "$pin"
 
+# At the pin, but detached with master elsewhere, as a clone made after ripgrep moved on was.
+git -C "$root/ripgrep" branch --quiet --force master "$pin~1"
+expect_problem "ripgrep has master at "
+git -C "$root/ripgrep" branch --quiet --force master "$pin"
+
 # The filters fixture without its config.
 git -C "$root/filters" config --unset core.autocrlf
 expect_problem "filters has lost"
