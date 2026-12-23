@@ -341,11 +341,8 @@ jobs:
           CAIRN_EXPECT_GIT_VERSION: ${{ env.GIT_VERSION }}
         run: |
           git --version
-<<<<<<< HEAD
-          cargo test -p cairn-write -p cairn-auth -p cairn-repo -p cairn-budget --locked --no-fail-fast
-=======
-          cargo test -p cairn-write -p cairn-read -p cairn-repo -p cairn-budget --locked --no-fail-fast
->>>>>>> swarm/graph
+          cargo test -p cairn-write -p cairn-auth -p cairn-read -p cairn-graph -p cairn-diff -p cairn-repo \
+            -p cairn-budget --locked --no-fail-fast
       - name: No test hooks left running
         if: ${{ always() }}
         run: bash ./scripts/check-test-processes.sh
