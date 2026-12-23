@@ -287,3 +287,25 @@ fn the_refs_one_tab_shows_alone_are_nothing_to_the_others_or_the_next_launch(
     app.press_in_window("ctrl-tab");
     assert_eq!(shown(&mut app), only, "A forgot what it showed");
 }
+
+#[gpui::test]
+fn a_closed_tab_lets_go_of_its_repository(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open(cx, Some(&f.a));
+    app.shows("in-a");
+    app.open_in_window(&f.b);
+    app.shows("in-b");
+    let service = app.workspace.read_with(app.cx, |workspace, _| {
+        std::sync::Arc::downgrade(&workspace.service)
+    });
+    app.press_in_window(if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-w"
+    });
+    app.shows("in-a");
+    // Its threads and its watcher end with it.
+    app.until("the closed tab's Repo service has ended", |_| {
+        service.strong_count() == 0
+    });
+}
