@@ -43,9 +43,12 @@ fn show_held(harness: &Harness, tags: bool) -> GraphOptions {
     options
 }
 
-/// Asks for the graph, a file's history and its blame, which all block in the slow remote.
+/// Asks for the graph, a file's history and its blame, which all block in the slow remote. One
+/// after the other: a git that fetches for a partial clone first records the clone's filter in
+/// the config, if none is there, and fails if another is doing the same.
 fn show_everything_held(harness: &Harness, f: &SlowRemote) {
     show_held(harness, true);
+    wait_for_wrapper_runs(&f.log, 1);
     let held = Oid::from_hex(git(&f.repo, &["rev-parse", HELD]).trim());
     let path = RepoPath::new("README.md");
     let history = FileHistoryRequest {
@@ -53,6 +56,7 @@ fn show_everything_held(harness: &Harness, f: &SlowRemote) {
         from: Some(held.clone()),
     };
     harness.service.send(Intent::ShowFileHistory(Some(history)));
+    wait_for_wrapper_runs(&f.log, 2);
     harness.service.send(Intent::ShowBlame(Some(BlameRequest {
         path,
         at: Some(held),

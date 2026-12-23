@@ -18,6 +18,9 @@ use common::{
 use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, Criterion, SamplingMode, criterion_group, criterion_main};
 
+/// The kernel's whole history takes many seconds without a commit-graph.
+const LONGEST: Duration = Duration::from_secs(300);
+
 /// One read per bench. Only what a bench's own Slot needs is timed: the Open that sets up a
 /// graph isn't. Refs go straight to gix, whose engine isn't in question, because an Open
 /// would read status beside them.
@@ -50,7 +53,7 @@ fn benches_for(
                     from: head.clone(),
                 };
                 harness.service.send(Intent::ShowFileHistory(Some(request)));
-                harness.drain_until(|s| {
+                harness.drain_until_with_timeout(LONGEST, |s| {
                     matches!(s, Snapshot::FileHistory(s) if s.result.as_ref().unwrap().complete)
                 })
             })
@@ -79,7 +82,7 @@ fn benches_for(
                 // Any change of the options walks again. No fixture has a stash.
                 options.stashes = !options.stashes;
                 harness.service.send(Intent::ShowGraph(options.clone()));
-                harness.drain_until(|s| match s {
+                harness.drain_until_with_timeout(LONGEST, |s| match s {
                     Snapshot::Graph(graph) => {
                         let history = graph.result.as_ref().expect("the walk succeeds");
                         history.complete && history.options == options

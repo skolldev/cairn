@@ -186,7 +186,7 @@ type Place = (usize, usize);
 enum Event {
     Found {
         line: usize,
-        commit: FileCommit,
+        commit: Arc<FileCommit>,
         renames: Vec<Rename>,
     },
     Walked(Result<(), String>),
@@ -298,18 +298,18 @@ impl<'scope, 'env> Walk<'scope, 'env> {
 
     /// Adds a commit to its line. One that is there already, under another name, stays as it is,
     /// unless all it did there was delete the file: the new name says where it went.
-    fn add(&mut self, line: usize, commit: FileCommit) -> Place {
+    fn add(&mut self, line: usize, commit: Arc<FileCommit>) -> Place {
         if let Some(&(line, at)) = self.found.get(&commit.commit.id) {
             let there = &mut self.lines[line].commits[at];
             if there.change.kind == ChangeKind::Deleted {
-                *there = Arc::new(commit);
+                *there = commit;
                 self.uncounted.push_back((line, at));
             }
             return (line, at);
         }
         let place = (line, self.lines[line].commits.len());
         self.found.insert(commit.commit.id.clone(), place);
-        self.lines[line].commits.push(Arc::new(commit));
+        self.lines[line].commits.push(commit);
         self.uncounted.push_back(place);
         place
     }
@@ -337,7 +337,7 @@ impl<'scope, 'env> Walk<'scope, 'env> {
             let ended = lister.list(&tip, &mut |commit, renames| {
                 let _ = send.send(Event::Found {
                     line,
-                    commit,
+                    commit: Arc::new(commit),
                     renames,
                 });
             });
