@@ -5,20 +5,27 @@ use std::sync::Arc;
 
 use cairn_diff::Selection;
 
-use crate::{DiffRequest, FileDiff, Oid, RefName, RepoPath};
+use crate::{ChangeKind, DiffRequest, FileChange, FileDiff, Oid, RefName, RepoPath};
 
 /// One change to the local repository. Paths are never empty.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalWrite {
     /// Stage these files as they are in the worktree, deletions and untracked files included.
+    /// A conflicted file counts as resolved then, as `git add` has it.
     Stage(Vec<RepoPath>),
+    /// Everything [`Stage`](Self::Stage) could: conflicted files too.
     StageAll,
     /// Take these files' staged changes back out of the index. The worktree stays as it is.
+    /// A rename is two paths to git, so name both: [`unstage`](Self::unstage) does.
     Unstage(Vec<RepoPath>),
+    /// Every staged change but the conflicted files, which stay conflicted.
     UnstageAll,
     /// Stage, unstage or discard part of a file's diff. The Job reads the diff again and fails,
     /// changing nothing, if it is no longer what the user `saw`: `git apply` would otherwise find
     /// a similar place for the lines and put them there without a word.
+    ///
+    /// A discard keeps a copy of the file first, as [`Discard`](Self::Discard) does. git writes
+    /// the file as a checkout would, so mixed line endings end up a checkout's.
     ApplyPart {
         /// The diff they were looking at. It must not ignore whitespace.
         request: DiffRequest,
@@ -26,12 +33,23 @@ pub enum LocalWrite {
         part: Selection,
         to: PatchTarget,
     },
-    /// Throw away these files' unstaged changes. An untracked file is deleted. It can't be
+    /// Throw away these files' unstaged changes. An untracked file is deleted, and so are the
+    /// untracked files in a directory named with its `/`, but not the ignored ones. It can't be
     /// undone through git, so the caller confirms it first.
+    ///
+    /// Never touches a submodule, a repository inside this one, or a file no path here names.
+    /// When that leaves something undone, the Job does the rest and fails, saying what it left.
+    ///
+    /// A copy is kept first, except of files too large, which the output then names.
+    /// [`JobSnapshot::restore_discarded`](crate::JobSnapshot::restore_discarded) offers it back.
     Discard(Vec<RepoPath>),
+    /// Put back what a Job discarded, from the copy it kept. Changes nothing if one of the files
+    /// has changed since.
+    RestoreDiscarded(Oid),
     Commit(CommitRequest),
     /// `git switch --detach` to this commit.
     SwitchDetached(Oid),
+    /// The branch tracks nothing, not even when it starts at a remote-tracking one.
     CreateBranch {
         name: String,
         /// Where it starts: a commit or ref name. `None` is HEAD.
@@ -69,7 +87,8 @@ pub enum LocalWrite {
     Rebase {
         onto: String,
     },
-    /// Apply these commits to HEAD, oldest first.
+    /// Apply these commits to HEAD, oldest first. A merge commit counts as what it changed from
+    /// its first parent, here and in a revert.
     CherryPick(Vec<Oid>),
     /// Undo these commits with new ones, newest first.
     Revert(Vec<Oid>),
@@ -81,7 +100,8 @@ pub enum LocalWrite {
     /// The second Job of a Pull: bring HEAD up to its upstream, just fetched.
     IntegrateUpstream(PullMode),
     /// Go on with the merge, rebase, cherry-pick or revert git stopped in, with this commit
-    /// message, or the one git prepared.
+    /// message, or the one git prepared. A step of `git am`, or of a rebase that runs on it,
+    /// takes no other message than its patch's.
     Continue {
         message: Option<String>,
     },
@@ -91,22 +111,29 @@ pub enum LocalWrite {
     Abort,
     /// Stage these conflicted files as resolved.
     MarkResolved(Vec<RepoPath>),
-    /// Resolve these conflicted files with one side's whole version, and stage them.
+    /// Resolve these conflicted files with one side's whole version, and stage them. Where that
+    /// side deleted a file, it is deleted.
     TakeSide {
         paths: Vec<RepoPath>,
         side: Side,
     },
-    /// `git mergetool` on this file. The Job runs until the user closes the tool.
+    /// `git mergetool` on this file, with the tool the user's git config names. The Job runs
+    /// until the user closes the tool, and other Local write Jobs wait for it.
     OpenMergetool(RepoPath),
+    /// With nothing to stash it succeeds, and the output holds git's `No local changes to save`.
     StashPush {
+        /// git's own `WIP on <branch>` without one.
         message: Option<String>,
         untracked: bool,
-        /// Only these files, or everything when empty.
+        /// Only these files, or everything when empty. For a rename, both its paths. git
+        /// refuses an untracked file here unless `untracked` is set.
         paths: Vec<RepoPath>,
     },
+    /// Put a stash's changes back, staged ones as staged when they fit the index, and otherwise
+    /// all as unstaged. A conflict fails the Job, with the conflicted files left to resolve.
     StashApply {
         stash: StashRef,
-        /// Drop it once it applied.
+        /// Drop it once it applied. A conflict keeps it.
         pop: bool,
     },
     /// The caller confirms this first.
@@ -129,6 +156,20 @@ pub enum LocalWrite {
     WriteCommitGraph,
 }
 
+impl LocalWrite {
+    /// Unstages these entries of the Staged list, each rename from both its paths.
+    pub fn unstage<'c>(changes: impl IntoIterator<Item = &'c FileChange>) -> Self {
+        let mut paths = Vec::new();
+        for change in changes {
+            paths.push(change.path.clone());
+            if let ChangeKind::Renamed { from, .. } = &change.kind {
+                paths.push(from.clone());
+            }
+        }
+        Self::Unstage(paths)
+    }
+}
+
 /// What [`LocalWrite::ApplyPart`] does with the part.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchTarget {
@@ -142,7 +183,8 @@ pub enum PatchTarget {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommitRequest {
-    /// The whole message, subject first. Passed on stdin, never as an argument.
+    /// The whole message, subject first. Passed on stdin, never as an argument. A line that
+    /// starts with `#` is part of it.
     pub message: String,
     /// Replace HEAD's commit instead of adding one.
     pub amend: bool,

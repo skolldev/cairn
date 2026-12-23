@@ -97,7 +97,7 @@ fn covers(spec: &[u8], path: &[u8]) -> bool {
 }
 
 /// Bytes as an argument. Paths come from the filesystem, so they're Unicode on Windows.
-fn os(bytes: Vec<u8>) -> Option<std::ffi::OsString> {
+pub(crate) fn os(bytes: Vec<u8>) -> Option<std::ffi::OsString> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt as _;
@@ -340,9 +340,9 @@ fn raw_records<'a>(
     Ok(parsed)
 }
 
-/// Quotes a path the way `hash-object --stdin-paths` unquotes it, so newlines, a leading
-/// `"` and control characters all survive. Other bytes, UTF-8 included, pass through.
-fn c_quote(path: &[u8], out: &mut Vec<u8>) {
+/// Quotes a path the way `hash-object --stdin-paths` and `fast-import` unquote it, so newlines,
+/// a leading `"` and control characters all survive. Other bytes, UTF-8 included, pass through.
+pub(crate) fn c_quote(path: &[u8], out: &mut Vec<u8>) {
     out.push(b'"');
     for &b in path {
         match b {

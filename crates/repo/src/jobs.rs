@@ -135,13 +135,18 @@ impl Writes {
         );
     }
 
-    /// Queues `write`, as the Write Intent does.
-    pub(crate) fn queue_write(&self, write: LocalWrite, span: tracing::Span) {
+    /// Queues `write`, as the Write Intent does or as the second Job of a Stash and switch.
+    pub(crate) fn queue_write(
+        &self,
+        write: LocalWrite,
+        span: tracing::Span,
+        follows: Option<JobId>,
+    ) {
         let refresh = write.refresh();
         self.queue(
             JobKind::Write(write.clone()),
             span,
-            None,
+            follows,
             move |workdir, gate, output| {
                 write.run(&mut Write {
                     workdir,

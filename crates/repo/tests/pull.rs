@@ -4,7 +4,7 @@
 mod common;
 
 use cairn_repo::{Intent, JobKind, JobState, LocalWrite, PullMode};
-use common::network::{Team, commit, tip};
+use common::network::{Team, commit, run, tip};
 use common::{
     Harness, Release, Seen, current_branch, git, is_ended, open, slow_remote, switch_to,
     wait_until_network_job_is_waiting,
@@ -62,6 +62,8 @@ fn a_pull_fetches_the_upstreams_remote_alone_and_then_integrates() {
     seen.until(&harness, |s| s.job(&INTEGRATE).is_some_and(|j| is_ended(j)));
     let integrate = seen.job(&INTEGRATE).unwrap();
     assert_eq!(integrate.follows, Some(fetch.id));
+    assert_eq!(integrate.state, JobState::Done(Ok(())), "{integrate:?}");
+    assert_eq!(tip(&team.repo, "refs/heads/main"), new);
 }
 
 #[test]
@@ -133,6 +135,9 @@ fn a_pull_from_a_local_upstream_fetches_nothing() {
         &team.repo,
         &["switch", "-q", "-c", "topic", "--track", "main"],
     );
+    git(&team.repo, &["switch", "-q", "main"]);
+    let new = commit(&team.repo, "on main");
+    git(&team.repo, &["switch", "-q", "topic"]);
     // A fetch of anything would fail.
     git(&team.repo, &["remote", "set-url", "origin", "../nowhere"]);
     let harness = Harness::start();
@@ -143,6 +148,7 @@ fn a_pull_from_a_local_upstream_fetches_nothing() {
     let fetch = seen.job(&JobKind::PullFetch).unwrap();
     assert_eq!(fetch.state, JobState::Done(Ok(())), "{fetch:?}");
     seen.until(&harness, |s| s.job(&INTEGRATE).is_some_and(|j| is_ended(j)));
+    assert_eq!(tip(&team.repo, "refs/heads/topic"), new);
 
     // A branch of the same repository can be gone too.
     git(&team.repo, &["branch", "-q", "-D", "main"]);
@@ -222,4 +228,35 @@ fn a_pull_into_an_unborn_branch_finds_what_the_remote_got_since() {
     assert_eq!(fetch.state, JobState::Done(Ok(())), "{fetch:?}");
     assert_eq!(tip(&repo, "refs/remotes/origin/main"), new);
     seen.until(&harness, |s| s.job(&INTEGRATE).is_some_and(|j| is_ended(j)));
+    assert_eq!(tip(&repo, "refs/heads/main"), new);
+}
+
+#[test]
+fn a_pull_of_diverged_branches_fails_unless_it_may_merge_or_rebase() {
+    let team = Team::new();
+    let theirs = team.coworker_pushes("main");
+    let mine = commit(&team.repo, "mine");
+    let harness = Harness::start();
+    open(&harness, &team.repo);
+
+    let mut seen = pulled(&harness);
+    seen.until(&harness, |s| s.job(&INTEGRATE).is_some_and(|j| is_ended(j)));
+    let state = &seen.job(&INTEGRATE).unwrap().state;
+    assert!(
+        matches!(state, JobState::Done(Err(error)) if error.contains("fast-forward")),
+        "{state:?}"
+    );
+    assert_eq!(tip(&team.repo, "refs/heads/main"), mine);
+
+    for (mode, parents) in [
+        (PullMode::Merge, format!("{mine} {theirs}")),
+        (PullMode::Rebase, theirs.clone()),
+    ] {
+        git(&team.repo, &["reset", "-q", "--hard", &mine]);
+        let kind = JobKind::Write(LocalWrite::IntegrateUpstream(mode));
+        let job = run(&harness, Intent::Pull(mode), &kind);
+        assert_eq!(job.state, JobState::Done(Ok(())), "{job:?}");
+        let got = git(&team.repo, &["log", "-1", "--format=%P"]);
+        assert_eq!(got.trim(), parents, "{mode:?}");
+    }
 }

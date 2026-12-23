@@ -171,6 +171,7 @@ fn write_title(write: &LocalWrite) -> String {
     let command = match write {
         LocalWrite::Stage(_) | LocalWrite::StageAll | LocalWrite::MarkResolved(_) => "add",
         LocalWrite::Unstage(_) | LocalWrite::UnstageAll | LocalWrite::Discard(_) => "restore",
+        LocalWrite::RestoreDiscarded(_) => return "Undo discard".to_owned(),
         LocalWrite::ApplyPart { .. } => "apply",
         LocalWrite::Commit(_) => "commit",
         LocalWrite::SwitchDetached(id) => return format!("git switch --detach {}", id.short(10)),

@@ -7,7 +7,7 @@
 //!
 //! Every call runs as `git -C <repo> -c core.longpaths=true --no-pager [--no-optional-locks]
 //! <args>` with `LC_ALL=C` and `GIT_TERMINAL_PROMPT=0`, so output parses the same everywhere
-//! and git never waits on a prompt. `SSH_ASKPASS` names `cairn-askpass` with
+//! and git never waits on a prompt, nor on an editor: `GIT_EDITOR` is git's own no-op `:`. `SSH_ASKPASS` names `cairn-askpass` with
 //! `SSH_ASKPASS_REQUIRE=force`, so neither does `ssh` (ADR 0008). Maintenance stays at git's
 //! default (#14).
 //!
@@ -123,10 +123,15 @@ impl std::error::Error for RunError {
 }
 
 /// A command for `program` with the environment every git spawn gets: C locale, no
-/// terminal prompts, every `ssh` Prompt refused (ADR 0008), and on Windows no console window.
+/// terminal prompts, no editor, every `ssh` Prompt refused (ADR 0008), and on Windows no
+/// console window.
 fn git_command(program: &Path) -> Command {
     let mut cmd = Command::new(program);
     cmd.env("LC_ALL", "C").env("GIT_TERMINAL_PROMPT", "0");
+    // An editor is a Prompt too: a Job would wait on `code --wait` for as long as its window
+    // is open. `:` is the editor git never runs, taking the text as it stands, and these two
+    // win over `core.editor`, `sequence.editor`, `VISUAL` and `EDITOR`.
+    cmd.env("GIT_EDITOR", ":").env("GIT_SEQUENCE_EDITOR", ":");
     refuse_ssh_prompts(&mut cmd);
     #[cfg(windows)]
     {

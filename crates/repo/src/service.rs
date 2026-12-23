@@ -13,8 +13,8 @@ use crate::reads::{Asked, Shown};
 use crate::scheduler::{JobQueue, Lane, Qos, Running, Slot};
 use crate::tokens::{self, Accounts, without_credentials};
 use crate::{
-    Intent, JobKind, Oid, Outbox, Reads, Refresh, Snapshot, SwitchTarget, Tokens, ahead_behind,
-    fallback, graph, narrow, network, stash, watch,
+    Intent, JobKind, LocalWrite, Oid, Outbox, Reads, Refresh, Snapshot, SwitchTarget, Tokens,
+    ahead_behind, fallback, graph, narrow, network, stash, watch,
 };
 
 /// Interactive lane workers. Enough for the Read Jobs one click or one `git switch` starts to
@@ -198,6 +198,18 @@ impl RepoService {
                     SwitchTarget::Remote(remote) => {
                         writes.queue_switch_to_remote(remote, switch_span, Some(stash))
                     }
+                    SwitchTarget::Detached(id) => {
+                        writes.queue_write(LocalWrite::SwitchDetached(id), switch_span, Some(stash))
+                    }
+                    SwitchTarget::New { name, at } => writes.queue_write(
+                        LocalWrite::CreateBranch {
+                            name,
+                            at,
+                            switch: true,
+                        },
+                        switch_span,
+                        Some(stash),
+                    ),
                 });
                 self.write_jobs.queue(
                     JobKind::Stash { untracked },
@@ -305,7 +317,7 @@ impl RepoService {
             Intent::Write(write) => {
                 // Names only the kind: a commit message or a path is the user's own.
                 let span = tracing::info_span!("intent", kind = "write");
-                self.write_jobs.queue_write(write, span);
+                self.write_jobs.queue_write(write, span, None);
             }
             Intent::ShowGraph(options) => {
                 let span = tracing::info_span!("intent", kind = "show_graph", options = ?options);
