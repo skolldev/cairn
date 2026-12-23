@@ -43,8 +43,10 @@ fn every_link_to_a_parent_is_one_unbroken_line() {
     for (_, history) in histories() {
         let layout = lay_out(&history);
         let rows = layout.rows(0..layout.len());
+        // Seen red: `head_for` forgetting the line that already went to the same parent.
         assert_draws(&rows, &history);
         assert_first_line_stays_left(&rows, &history);
+        // Seen red: `color_for` without its check of the neighbours.
         assert_neighbours_differ(&rows);
         merges += rows.iter().filter(|row| row.is_merge).count();
         widest = widest.max(layout.width(0..layout.len()));
@@ -67,6 +69,7 @@ fn rows_read_from_anywhere_are_the_rows_read_from_the_top() {
             let expected = &all[start..end.min(layout.len())];
             assert_eq!(layout.rows(start..end), expected);
             let width = expected.iter().map(columns).max().unwrap_or(0);
+            // Seen red: a block's width taken from its last row.
             assert_eq!(layout.width(start..end), width, "rows {start}..{end}");
         }
         assert_eq!(
@@ -89,6 +92,7 @@ fn a_capped_row_leaves_out_only_what_lies_past_the_cap_and_says_so() {
                 let visible = |edge: &&Edge| edge.from < cap || edge.to < cap;
                 let edges: Vec<Edge> = full.edges.iter().filter(visible).copied().collect();
                 assert_eq!(capped.edges, edges);
+                // Seen red: `>=` in place of `>`.
                 assert_eq!(capped.overflow, columns(full) > usize::from(cap));
                 assert_eq!((capped.node, capped.color), (full.node, full.color));
                 overflows += usize::from(capped.overflow);
@@ -117,6 +121,7 @@ fn a_snapshot_is_the_history_so_far_and_changes_nothing_after_it() {
             let len = snapshot.len();
             assert!(snapshot.ids().eq(whole.ids().take(len)));
             assert_eq!(snapshot.rows(0..len), whole.rows(0..len));
+            // Seen red: a snapshot without the index of its last rows.
             for row in (0..len).step_by(97) {
                 assert_eq!(snapshot.row_of(&whole.id(row)), Some(row));
             }
@@ -146,6 +151,7 @@ fn a_commit_is_found_by_its_id_and_by_the_start_of_it() {
 
     for (row, commit) in history.iter().enumerate() {
         assert_eq!(layout.id_bytes(row), commit.id);
+        // Seen red: the first commit that shares four bytes taken for the one.
         assert_eq!(layout.row_of(&layout.id(row)), Some(row));
     }
     let id = layout.id(5);

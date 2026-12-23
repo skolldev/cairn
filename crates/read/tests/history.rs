@@ -90,6 +90,7 @@ fn commits_of_one_date_and_commits_from_wrong_clocks_come_in_gits_order() {
         scratch.git_stdin(&["fast-import", "--quiet", "--force"], import);
         scratch.git(&["symbolic-ref", "HEAD", "refs/heads/b0"]);
 
+        // Seen red: commits of one date in the order of their positions.
         assert_walks_as_git(&scratch, &WalkOptions::default(), &EVERYTHING);
 
         // A page may differ from git's order here, but never puts a parent above its child.
@@ -114,6 +115,7 @@ fn commits_newer_than_the_commit_graph_are_walked_with_the_rest() {
 
     let walked = scratch.walk(&WalkOptions::default());
 
+    // Seen red: positions of commits outside the graph that start at 0.
     assert_eq!(ids(&walked)[..2], [&merge, &side]);
     assert_eq!(walked, scratch.rev_list(&EVERYTHING));
 }
@@ -161,6 +163,7 @@ fn the_options_choose_which_refs_the_walk_starts_from() {
         let mut tips = vec!["--branches", "HEAD"];
         tips.extend(include_remotes.then_some("--remotes"));
         tips.extend(include_tags.then_some("--tags"));
+        // Seen red: tags walked whatever the option says.
         assert_walks_as_git(&scratch, &options, &tips);
     }
 
@@ -177,6 +180,7 @@ fn the_options_choose_which_refs_the_walk_starts_from() {
 fn only_the_named_refs_and_head_are_walked_when_there_are_names() {
     let (scratch, _) = one_commit_a_ref();
     let names = ["refs/heads/topic", "refs/tags/annotated"];
+    // Seen red: HEAD left out, as in `a_detached_head_is_walked_and_an_unborn_one_isnt`.
     assert_walks_as_git(&scratch, &only(&names), &[&names[..], &["HEAD"]].concat());
     // One was deleted since, and one was never a ref's name.
     let gone = only(&["refs/heads/gone", "not a..name", "refs/heads/topic"]);
@@ -208,6 +212,7 @@ fn refs_that_lead_to_no_commit_are_passed_over() {
     )
     .unwrap();
 
+    // Seen red: every failure to peel a ref an error.
     assert_eq!(scratch.walk(&WalkOptions::default()), expected);
     assert_eq!(scratch.first_page(&WalkOptions::default(), 100), expected);
 }
@@ -322,6 +327,7 @@ fn a_shallow_clone_ends_where_git_ends_it() {
 
     let walked = clone.walk(&WalkOptions::default());
 
+    // Seen red: reading the last one's parents.
     assert_eq!(walked, clone.rev_list(&["--branches"]));
     assert_eq!(walked.len(), 3);
     // The last one's parent isn't there, and isn't named.
@@ -339,6 +345,7 @@ fn a_replaced_commit_has_the_parents_of_what_replaces_it() {
     scratch.git(&["update-ref", "refs/heads/main", &tip]);
     scratch.write_commit_graph();
     scratch.git(&["replace", &tip, &shortcut]);
+    // Seen red: `commit_graph()` in place of `commit_graph_if_enabled()`.
 
     assert_eq!(
         scratch.walk(&WalkOptions::default()),
@@ -347,7 +354,22 @@ fn a_replaced_commit_has_the_parents_of_what_replaces_it() {
     assert_eq!(scratch.walk(&WalkOptions::default()).len(), 2);
 }
 
+#[test]
+fn a_commit_graph_nobody_can_read_is_done_without() {
+    let (scratch, _) = one_commit_a_ref();
+    let info = scratch.path.join(".git/objects/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("commit-graph"), "this is not a commit-graph").unwrap();
+    // Seen red: an error for a commit-graph that doesn't open.
+    assert!(scratch.open().has_commit_graph().is_err());
+    assert_eq!(
+        scratch.walk(&WalkOptions::default()),
+        scratch.rev_list(&EVERYTHING)
+    );
+}
+
 /// gix doesn't know them, so its history would be wrong. The Repo service asks git instead.
+/// Seen red: without the check for the file.
 #[test]
 fn grafts_are_refused() {
     let (scratch, _) = one_commit_a_ref();
