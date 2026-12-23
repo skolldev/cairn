@@ -94,9 +94,7 @@ pub(super) fn fixup_staged(write: &mut Write, into: &Oid, head: &Oid) -> Result<
                 .map(drop)
         });
     }
-    let parent = write.ask(["rev-parse", "--verify", "--quiet", &format!("{into}^1")])?;
-    let base = (parent.status.success())
-        .then(|| Oid::from_hex(String::from_utf8_lossy(&parent.stdout).trim()));
+    let base = rebase::parent(&|args| write.ask(args.iter().copied()), into)?;
     let mut range = Range::after(&|args| write.ask(args.iter().copied()), base.clone())?;
     match range.commits.iter().find(|c| c.summary.id == *into) {
         Some(commit) if commit.is_merge() => {

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use cairn_repo::{Intent, JobKind, JobState};
 use cairn_write::{Git, Invocation, JobClass};
 use gpui::{
-    AppContext as _, Bounds, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
-    TestAppContext, VisualTestContext,
+    AppContext as _, Bounds, Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, TestAppContext, VisualTestContext, Window,
 };
 
 use crate::jobs::Banner;
@@ -302,6 +302,40 @@ impl App<'_> {
         self.cx
             .simulate_click(bounds.center(), Modifiers::default());
         self.cx.run_until_parked();
+        self.draw();
+    }
+
+    /// Presses each key and lets it go, which is when a focused button acts.
+    pub fn press(&mut self, keys: &'static str) {
+        for key in keys.split(' ') {
+            let keystroke = Keystroke::parse(key).unwrap();
+            self.cx.simulate_keystrokes(key);
+            self.cx.simulate_event(KeyUpEvent { keystroke });
+        }
+        self.cx.run_until_parked();
+        self.draw();
+    }
+
+    /// Types into whatever has the keyboard.
+    pub fn write_text(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.cx.run_until_parked();
+        self.draw();
+    }
+
+    /// Runs one of the window's operations, as a menu or the command palette does.
+    pub fn operate(
+        &mut self,
+        operation: impl FnOnce(&crate::operations::Operations, &mut Window, &mut gpui::App),
+    ) {
+        let operations = self
+            .workspace
+            .read_with(self.cx, |workspace, _| workspace.operations.clone());
+        self.cx
+            .update(|window, cx| operation(&operations, window, cx));
+        self.cx.run_until_parked();
+        self.draw();
+        // A dialog focuses its field as it is first drawn.
         self.draw();
     }
 

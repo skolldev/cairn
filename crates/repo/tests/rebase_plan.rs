@@ -349,8 +349,12 @@ fn an_edit_step_succeeds_and_waits_for_the_user() {
         amend: true,
         ..Default::default()
     }));
+    // What is only staged goes into the commit too.
+    sandbox.write("three.txt", "changed again\n");
+    session.succeeds(LocalWrite::StageAll);
     let undo = undo_of(&mut session, go_on());
     over(&mut session);
+    assert_eq!(sandbox.git(&["show", "HEAD~2:three.txt"]), "changed again");
     let subjects = ["five", "four", "three, edited", "two", "one"];
     assert_eq!(sandbox.subjects(), subjects);
     session.succeeds(undo);
@@ -831,6 +835,15 @@ fn the_range_says_what_is_pushed_and_which_branches_point_into_it() {
         [none.clone(), vec!["lower"], none.clone(), none.clone()]
     );
     assert_eq!(range.commits[1].message, "three");
+    assert_eq!(range.base_subject, "one");
+    let from = |from| (from, one.clone());
+    for (from, first) in [
+        from(RebaseFrom::Parent(two.clone())),
+        from(RebaseFrom::Parent(one.clone())),
+    ] {
+        let range = ask(&mut session, from).unwrap();
+        assert_eq!((range.base, &range.commits[0].summary.id), (None, &first));
+    }
 
     let error = ask(&mut session, RebaseFrom::Unpushed).unwrap_err();
     assert!(error.contains("no upstream"), "{error}");

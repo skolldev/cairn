@@ -14,13 +14,14 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::DialogEntrance;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::radio::{Radio, RadioGroup};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 
+use crate::actions;
 use crate::icons::IconName;
 use crate::repo_model::RepoModel;
 use crate::theme::ActivePalette;
@@ -166,6 +167,12 @@ enum Field {
         placeholder: SharedString,
         suggest: Option<Suggest>,
     },
+    /// A commit message: several lines, where Enter starts the next.
+    Message {
+        key: &'static str,
+        label: &'static str,
+        value: String,
+    },
     Toggle {
         key: &'static str,
         label: SharedString,
@@ -219,6 +226,21 @@ impl Form {
         self
     }
 
+    /// A field for a commit message, which Ctrl+Enter sends.
+    pub fn message(
+        mut self,
+        key: &'static str,
+        label: &'static str,
+        value: impl Into<String>,
+    ) -> Self {
+        self.fields.push(Field::Message {
+            key,
+            label,
+            value: value.into(),
+        });
+        self
+    }
+
     /// Offers these under the text field added last, those that hold what was typed.
     pub fn suggest(mut self, names: impl Fn(&App) -> Vec<String> + 'static) -> Self {
         if let Some(Field::Text { suggest, .. }) = self.fields.last_mut() {
@@ -266,7 +288,10 @@ impl Form {
         submit: impl Fn(&Answers, &mut Window, &mut App) + 'static,
     ) {
         let title = self.title.clone();
-        let has_text = (self.fields.iter()).any(|field| matches!(field, Field::Text { .. }));
+        let has_message = (self.fields.iter()).any(|field| matches!(field, Field::Message { .. }));
+        let has_text =
+            has_message || (self.fields.iter()).any(|field| matches!(field, Field::Text { .. }));
+        let width = if has_message { px(620.) } else { px(460.) };
         let submit: Submit = Rc::new(submit);
         let view = cx.new(|cx| FormView::new(self, repo, submit, window, cx));
         let first = Cell::new(true);
@@ -277,7 +302,7 @@ impl Form {
             let footer = view.update(cx, |view, cx| view.footer(cx));
             dialog
                 .title(div().text_size(px(15.)).child(title.clone()))
-                .w(px(460.))
+                .w(width)
                 .margin_top(px(96.))
                 .entrance(DialogEntrance::None)
                 .close_button(false)
@@ -302,6 +327,7 @@ impl Form {
 struct FormView {
     form: Form,
     inputs: HashMap<&'static str, Entity<InputState>>,
+    messages: HashMap<&'static str, Entity<TextareaState>>,
     answers: Answers,
     /// The user has changed something, so that problems are worth pointing out.
     touched: bool,
@@ -321,6 +347,7 @@ impl FormView {
     ) -> Self {
         let mut answers = Answers::default();
         let mut inputs = HashMap::new();
+        let mut messages = HashMap::new();
         // What the answers are checked against can change under an open dialog.
         let mut subscriptions = vec![cx.observe(repo, |_, _, cx| cx.notify())];
         for field in &form.fields {
@@ -351,6 +378,28 @@ impl FormView {
                     answers.texts.insert(key, value.clone());
                     inputs.insert(key, input);
                 }
+                Field::Message { key, value, .. } => {
+                    let key = *key;
+                    let area = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .auto_grow(6, 16)
+                            .placeholder("Commit message")
+                            .default_value(value.clone())
+                    });
+                    subscriptions.push(cx.subscribe(
+                        &area,
+                        move |view: &mut Self, area, event, cx| {
+                            if let InputEvent::Change = event {
+                                let value = area.read(cx).value().to_string();
+                                view.answers.texts.insert(key, value);
+                                view.touched = true;
+                                cx.notify();
+                            }
+                        },
+                    ));
+                    answers.texts.insert(key, value.clone());
+                    messages.insert(key, area);
+                }
                 Field::Toggle { key, on, .. } => {
                     answers.toggles.insert(key, *on);
                 }
@@ -362,6 +411,7 @@ impl FormView {
         Self {
             form,
             inputs,
+            messages,
             answers,
             touched: false,
             submit,
@@ -378,6 +428,16 @@ impl FormView {
     /// The first text field, with what is in it selected. Without one, the button Enter may
     /// press: the safe one when the other destroys something.
     fn focus_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(area) = self.messages.values().next() {
+            area.update(cx, |area, cx| {
+                // Behind the subject, which is what is changed most.
+                let text = area.value();
+                let end = text.find('\n').unwrap_or(text.len());
+                area.set_selected_range(end..end, cx);
+            });
+            window.focus(&area.focus_handle(cx), cx);
+            return;
+        }
         let first = self.form.fields.iter().find_map(|field| match field {
             Field::Text { key, .. } => self.inputs.get(key),
             _ => None,
@@ -520,6 +580,30 @@ impl FormView {
                     }))
                     .into_any_element()
             }
+            Field::Message { key, label, .. } => {
+                let key = *key;
+                let area = self.messages[key].clone();
+                v_flex()
+                    .gap_1()
+                    .child(div().text_color(palette.muted).child(*label))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("dialog:field:{key}"))
+                            .child(Textarea::new(&self.messages[key]).small().on_paste(
+                                move |clipboard, window, cx| {
+                                    // The field keeps a `\r` as a character of its own.
+                                    let text = clipboard.text();
+                                    let Some(text) = text.filter(|text| text.contains('\r')) else {
+                                        return false;
+                                    };
+                                    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                                    area.update(cx, |area, cx| area.replace(text, window, cx));
+                                    true
+                                },
+                            )),
+                    )
+                    .into_any_element()
+            }
             Field::Toggle { key, label, .. } => {
                 let key = *key;
                 div()
@@ -654,6 +738,9 @@ impl Render for FormView {
                     .child(Icon::new(IconName::Copy).size(px(12.)))
             });
         v_flex()
+            .on_action(cx.listener(|view, _: &actions::Commit, window, cx| {
+                view.enter(window, cx);
+            }))
             .gap_3()
             .children(self.form.about.iter().map(|line| div().child(line.clone())))
             .children(fields)

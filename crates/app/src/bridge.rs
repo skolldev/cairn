@@ -19,6 +19,7 @@ use crate::graph_view::GraphView;
 use crate::jobs::JobsView;
 use crate::operations::Operations;
 use crate::quit::{QuitView, TabId};
+use crate::rebase_view::RebaseView;
 use crate::recent::RecentView;
 use crate::refs_view::RefsView;
 use crate::repo_model::RepoModel;
@@ -43,6 +44,7 @@ pub struct Views {
     pub graph: Entity<GraphView>,
     pub details: Entity<DetailsPanel>,
     pub diff: Entity<DiffView>,
+    pub rebase: Entity<RebaseView>,
 }
 
 pub struct Bridge {
@@ -197,6 +199,9 @@ impl Bridge {
                     self.views
                         .jobs
                         .update(cx, |view, cx| view.record_job(job.clone(), cx));
+                    self.views
+                        .rebase
+                        .update(cx, |view, cx| view.record_job(&job, cx));
                     self.views.operations.job_changed(&job, window, cx);
                 }
                 Snapshot::Counts(counts) => {
@@ -258,6 +263,12 @@ impl Bridge {
                             .details
                             .update(cx, |view, cx| view.set_commit(commit, cx));
                     }
+                }
+                // One answer to each question, so none is stale.
+                Snapshot::Rebase(range) => {
+                    self.views
+                        .rebase
+                        .update(cx, |view, cx| view.set_range(&range, window, cx));
                 }
                 Snapshot::Diff(diff) => {
                     if not_older(&mut self.diff_shown, diff.generation) {

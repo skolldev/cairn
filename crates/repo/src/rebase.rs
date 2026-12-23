@@ -27,6 +27,9 @@ pub enum RebaseFrom {
     /// At this commit, one of HEAD's history: it and those made on top of it are replayed where
     /// they are.
     Commit(Oid),
+    /// At this commit's first parent, for a change that takes both. At the commit itself where it
+    /// has none.
+    Parent(Oid),
     /// The commits HEAD has that this branch, tag or commit doesn't, onto it.
     Onto(String),
     /// The commits HEAD has that its upstream doesn't, where they are.
@@ -39,6 +42,8 @@ pub struct RebaseRange {
     pub from: RebaseFrom,
     /// What the first commit is replayed onto. `None` when that is the first of all.
     pub base: Option<Oid>,
+    /// The first line of `base`'s message.
+    pub base_subject: String,
     pub head: Oid,
     /// Oldest first.
     pub commits: Vec<RebaseCommit>,
@@ -101,6 +106,16 @@ pub(crate) fn read(
             ),
             _ => Ok(Vec::new()),
         });
+        let base_subject = scope.spawn(|| match &range.base {
+            Some(base) => {
+                let args = ["show", "--no-patch", "--no-show-signature", "--format=%s"];
+                said(
+                    &ask,
+                    &[&args[..], &["--encoding=UTF-8", base.as_str()]].concat(),
+                )
+            }
+            None => Ok(String::new()),
+        });
         let update_refs = scope.spawn(|| flag(&ask, "rebase.updateRefs"));
         let autostash = scope.spawn(|| flag(&ask, "rebase.autoStash"));
         let mut branches = branches(&ask)?;
@@ -111,6 +126,7 @@ pub(crate) fn read(
         Ok(RebaseRange {
             from: from.clone(),
             base: range.base.clone(),
+            base_subject: base_subject.join().expect(done)?,
             head: range.head.clone(),
             merges_left_out: range.merges_left_out,
             update_refs: can_update_refs().then_some(update_refs),
@@ -165,17 +181,16 @@ impl InRange {
 impl Range {
     fn from(ask: Ask, from: &RebaseFrom) -> Result<Self, String> {
         match from {
-            RebaseFrom::Commit(first) => {
-                let parent = ask(&["rev-parse", "--verify", "--quiet", &format!("{first}^1")])?;
-                let base = parent
-                    .status
-                    .success()
-                    .then(|| Oid::from_hex(text(&parent)));
+            RebaseFrom::Commit(commit) | RebaseFrom::Parent(commit) => {
+                let mut base = parent(ask, commit)?;
+                if let (RebaseFrom::Parent(_), Some(first)) = (from, &base) {
+                    base = parent(ask, first)?;
+                }
                 let range = Self::after(ask, base)?;
-                if !range.commits.iter().any(|c| c.summary.id == *first) {
+                if !range.commits.iter().any(|c| c.summary.id == *commit) {
                     return Err(format!(
-                        "{} isn't in the history of HEAD, so a rebase of it can't start there.",
-                        first.short(10)
+                        "{} isn't in the history of HEAD, so a rebase can't start there.",
+                        commit.short(10)
                     ));
                 }
                 Ok(range)
@@ -315,6 +330,12 @@ fn parse(record: &[u8]) -> Result<InRange, String> {
         message: message.trim_end().to_owned(),
         stretch: 0,
     })
+}
+
+pub(crate) fn parent(ask: Ask, commit: &Oid) -> Result<Option<Oid>, String> {
+    let parent = ask(&["rev-parse", "--verify", "--quiet", &format!("{commit}^1")])?;
+    let exists = parent.status.success();
+    Ok(exists.then(|| Oid::from_hex(text(&parent))))
 }
 
 /// The local branches at each commit, but for those checked out in a worktree, HEAD's own among

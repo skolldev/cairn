@@ -203,6 +203,12 @@ impl CommitPanel {
             .update(cx, |commit_box, cx| commit_box.commit(cx));
     }
 
+    /// Turns on Amend, for the user to change HEAD's commit.
+    pub fn amend(&mut self, cx: &mut Context<Self>) {
+        self.commit_box
+            .update(cx, |commit_box, cx| commit_box.set_amend(true, cx));
+    }
+
     pub fn focus_message(&self, window: &mut Window, cx: &mut App) {
         self.commit_box
             .clone()

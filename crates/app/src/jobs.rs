@@ -453,6 +453,11 @@ fn write_title(write: &LocalWrite) -> String {
         LocalWrite::DeleteTag(name) => return format!("git tag -d {name}"),
         LocalWrite::Merge { what, .. } => return format!("git merge {what}"),
         LocalWrite::Rebase { onto } => return format!("git rebase {onto}"),
+        LocalWrite::RebasePlan(_) => "rebase --interactive",
+        LocalWrite::FixupStaged { into, .. } => {
+            return format!("git commit --fixup {}", into.short(10));
+        }
+        LocalWrite::UndoRebase(_) => return "Undo rebase".to_owned(),
         LocalWrite::CherryPick(_) => "cherry-pick",
         LocalWrite::Revert(_) => "revert",
         LocalWrite::Reset { to, .. } => return format!("git reset {}", to.short(10)),
