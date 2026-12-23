@@ -498,7 +498,8 @@ impl Tabs {
                     .group(group.clone())
                     .flex()
                     .flex_initial()
-                    .min_w(px(72.))
+                    // Room for the close button clear of a short name, or a click on the name closes it.
+                    .min_w(px(120.))
                     .max_w(px(240.))
                     .items_center()
                     .gap_1()
@@ -524,7 +525,7 @@ impl Tabs {
                         }),
                     )
                     .children(busy.then(|| Spinner::new().with_size(px(12.)).color(palette.accent)))
-                    .child(div().min_w_0().truncate().child(name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     .children(beside.map(|beside| {
                         div()
                             .flex_1()

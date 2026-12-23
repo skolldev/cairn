@@ -539,7 +539,7 @@ impl Workspace {
                         resizable_panel()
                             .visible(log_open)
                             .size(px(240.))
-                            .size_range(px(120.)..px(600.))
+                            .size_range(px(200.)..px(600.))
                             .child(self.log.clone()),
                     ),
             )

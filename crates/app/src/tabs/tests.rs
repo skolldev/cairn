@@ -82,6 +82,13 @@ fn a_second_repository_opens_in_a_tab_of_its_own_and_the_keys_move_between_them(
     assert!(!app.shown("sidebar:refs/heads/in-a"));
     assert_eq!(app.title(), "b - Cairn");
 
+    // Seen red: a tab as narrow as its name, whose hidden close button lies under the click.
+    app.click("tab:a");
+    assert!(app.shown("tab:b") && app.shown("tab:a"));
+    assert_eq!(app.title(), "a - Cairn");
+    app.press("ctrl-shift-tab");
+    assert_eq!(app.title(), "b - Cairn");
+
     app.press("ctrl-tab");
     // At once: the tab kept its Repo service and what it had read.
     assert!(app.shown("sidebar:refs/heads/in-a"));
