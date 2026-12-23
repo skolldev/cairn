@@ -9,6 +9,10 @@ use super::{shown, web};
 pub fn write(write: &LocalWrite) -> Option<String> {
     let words: Vec<String> = match write {
         LocalWrite::SwitchDetached(id) => words(["switch", "--detach", id.short(10)]),
+        LocalWrite::RestoreFile { path, from } => {
+            let source = format!("--source={}", from.short(10));
+            words(["restore", &source, "--", &path.to_str_lossy()])
+        }
         LocalWrite::CreateBranch { name, at, switch } => {
             let mut words = if *switch {
                 words(["switch", "-c", name])

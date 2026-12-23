@@ -235,12 +235,13 @@ impl JobSnapshot {
         network::remote_links(&self.output)
     }
 
-    /// Undoes what this Job discarded, if it has ended and kept a copy.
+    /// Undoes what this Job discarded or wrote over, if it has ended and kept a copy.
     pub fn restore_discarded(&self) -> Option<Intent> {
         let discards = matches!(
             self.kind,
             JobKind::Write(
                 LocalWrite::Discard(_)
+                    | LocalWrite::RestoreFile { .. }
                     | LocalWrite::ApplyPart {
                         to: PatchTarget::Discard,
                         ..
