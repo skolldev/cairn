@@ -206,15 +206,14 @@ impl Grapher {
                 publish(Ok((layout, false)));
             }
         };
-        let walked = with_gix(&path, &options, head.as_ref(), job, first, &mut progress).or_else(
-            |error| {
+        let walked =
+            with_gix(&path, &options, head.as_ref(), job, first, &mut progress).or_else(|error| {
                 if !job.is_current() {
                     return Err(error);
                 }
                 tracing::warn!(%error, "gix couldn't walk the history; asking git");
                 with_git(&path, &options, head.as_ref(), job.cli_stop())
-            },
-        );
+            });
         if !job.is_current() {
             return;
         }
@@ -316,7 +315,9 @@ fn start(head: Option<&Oid>) -> LayoutBuilder {
 
 fn unhex(hex: &[u8]) -> Vec<u8> {
     let digit = |b: u8| (b as char).to_digit(16).unwrap_or_default() as u8;
-    hex.chunks_exact(2)
-        .map(|pair| digit(pair[0]) << 4 | digit(pair[1]))
+    hex.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high, low]| digit(*high) << 4 | digit(*low))
         .collect()
 }

@@ -1,7 +1,8 @@
 //! One file's diff, as `git diff` prints it (ADR 0010).
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use cairn_diff::{DIFF_ARGS, DiffHighlighter};
 use cairn_write::{Git, Invocation, JobClass, StartGate, Stop};
@@ -20,14 +21,17 @@ const MAX_CONTENT: u64 = 16 * 1024 * 1024;
 /// How many lines get their colours before the rest: more than a screen.
 const FIRST_LINES: usize = 150;
 
+/// How long a diff waits for the colours of its first lines before it is shown without them.
+const COLOURS_BY: Duration = Duration::from_millis(40);
+
 /// What a diff is read under: a Read Job's stop, or a Local write Job's gate.
 pub(crate) enum Under<'a> {
     Read(&'a Stop),
     Write(&'a StartGate),
 }
 
-/// Reads the diff `request` names. Hands `publish` the diff with its first lines coloured when
-/// colouring all of it takes longer; the last answer is returned, not published.
+/// Reads the diff `request` names. Hands `publish` the diff with its first lines coloured, and
+/// before that without colours if those take long; the last answer is returned, not published.
 pub(crate) fn read(
     path: &Path,
     job: &JobContext,
@@ -50,13 +54,12 @@ pub(crate) fn read(
         return Ok(answer(Some(diff)));
     };
     let stop = || !job.is_current();
-    let Some(highlighter) = DiffHighlighter::new(&diff, old, new) else {
+    let Some(mut highlighter) = DiffHighlighter::new(&diff, old, new) else {
         return Ok(answer(Some(diff)));
     };
     let DiffBody::Text(text) = &diff.body else {
         unreachable!("only text gets this far");
     };
-    let first = highlighter.first(text, 0..FIRST_LINES, &stop);
     let coloured = |highlights| {
         let mut diff = diff.clone();
         if let DiffBody::Text(text) = &mut diff.body {
@@ -64,8 +67,20 @@ pub(crate) fn read(
         }
         answer(Some(diff))
     };
-    publish(coloured(first));
-    match highlighter.all(text, &stop) {
+    // The first file of a language can take half a second to colour, while its syntax loads.
+    let first = std::thread::scope(|scope| {
+        let (done, ready) = mpsc::channel();
+        let highlighter = &highlighter;
+        scope.spawn(move || done.send(highlighter.first(text, 0..FIRST_LINES, &stop)));
+        ready.recv_timeout(COLOURS_BY).or_else(|_| {
+            publish(answer(Some(diff.clone())));
+            ready.recv()
+        })
+    });
+    if let Ok(first) = first {
+        publish(coloured(first));
+    }
+    match highlighter.hunks(text, &stop) {
         Some(all) => Ok(coloured(all)),
         // Superseded: nobody sees this one.
         None => Ok(answer(None)),
@@ -116,8 +131,9 @@ pub(crate) fn file_diff(
     Ok(found)
 }
 
-/// An untracked file as wholly added, as `git add` would store it. git itself compares a file
-/// with nothing only through `--no-index`, which never converts its line endings.
+/// An untracked file as wholly added, as `git add` would store it. git compares a file
+/// with nothing only through `--no-index`, which no longer runs in the repository, so whether
+/// it converts line endings depends on its version.
 fn untracked(workdir: &Path, path: &RepoPath) -> Result<FileDiff, String> {
     let file = workdir.join(os_path(path));
     let said = |e: std::io::Error| format!("couldn't read {path}: {e}");
@@ -136,12 +152,20 @@ fn untracked(workdir: &Path, path: &RepoPath) -> Result<FileDiff, String> {
         ));
     } else {
         let content = std::fs::read(&file).map_err(said)?;
-        let stored = cairn_read::Repo::open(workdir).and_then(|repo| repo.as_stored(path, &content));
+        let stored =
+            cairn_read::Repo::open(workdir).and_then(|repo| repo.as_stored(path, &content));
         let stored = stored.unwrap_or_else(|error| {
             tracing::warn!(%error, "couldn't convert an untracked file; showing it as it is");
             content
         });
-        (if executable(&metadata) { "100755" } else { "100644" }, stored)
+        (
+            if executable(&metadata) {
+                "100755"
+            } else {
+                "100644"
+            },
+            stored,
+        )
     };
     // As git decides it, by a NUL in the first 8000 bytes.
     let body = if content[..content.len().min(8000)].contains(&0) {

@@ -42,7 +42,9 @@ fn answer(
 }
 
 fn show(harness: &Harness, request: &DiffRequest) -> Option<Arc<FileDiff>> {
-    harness.service.send(Intent::ShowDiff(Some(request.clone())));
+    harness
+        .service
+        .send(Intent::ShowDiff(Some(request.clone())));
     answer(&mut Seen::default(), harness, request, |_| true)
 }
 
@@ -87,11 +89,20 @@ fn each_source_gives_gits_own_hunks_with_colours() {
         ),
     ] {
         let request = request(source, "code.rs");
-        harness.service.send(Intent::ShowDiff(Some(request.clone())));
+        harness
+            .service
+            .send(Intent::ShowDiff(Some(request.clone())));
         // The last answer of the generation has every line's colours.
         let coloured = |diff: Option<&FileDiff>| {
-            matches!(diff, Some(FileDiff { body: DiffBody::Text(text), .. })
-                if text.highlights.as_ref().is_some_and(|h| h.new.len() == 60 && !h.new[59].is_empty()))
+            let Some(FileDiff {
+                body: DiffBody::Text(text),
+                ..
+            }) = diff
+            else {
+                return false;
+            };
+            let mut lines = text.hunks.iter().flat_map(|h| &h.lines);
+            lines.all(|line| !text.spans(line).is_empty())
         };
         let diff = answer(&mut Seen::default(), &harness, &request, coloured).unwrap();
         let printed = String::from_utf8(cairn_diff::print(&diff)).unwrap();
@@ -106,7 +117,9 @@ fn an_open_diff_follows_the_file_and_ends_when_nothing_is_left() {
     let harness = Harness::start();
     open(&harness, &repo);
     let request = request(DiffSource::Unstaged, "code.rs");
-    harness.service.send(Intent::ShowDiff(Some(request.clone())));
+    harness
+        .service
+        .send(Intent::ShowDiff(Some(request.clone())));
     let mut seen = Seen::default();
     let count = |diff: Option<&FileDiff>| match diff.map(|d| &d.body) {
         Some(DiffBody::Text(text)) => text.hunks.len(),
@@ -137,7 +150,12 @@ fn an_untracked_file_is_wholly_added_as_git_add_would_store_it() {
         printed[printed.find("@@").unwrap()..],
         hunks(&repo, &["diff", "--cached", "--", "new file.txt"])
     );
-    let body = |path| show(&harness, &request(DiffSource::Untracked, path)).unwrap().body.clone();
+    let body = |path| {
+        show(&harness, &request(DiffSource::Untracked, path))
+            .unwrap()
+            .body
+            .clone()
+    };
     assert_eq!(
         body("data.bin"),
         DiffBody::Binary {

@@ -23,8 +23,7 @@ pub(crate) fn summaries(
     job: &JobContext,
     ids: &[Oid],
 ) -> Result<Vec<CommitSummary>, String> {
-    let read =
-        cairn_read::Repo::open(path).and_then(|repo| repo.commits(ids, job.gix_interrupt()));
+    let read = cairn_read::Repo::open(path).and_then(|repo| repo.commits(ids, job.gix_interrupt()));
     match read {
         Ok(found) => Ok(found.into_iter().flatten().collect()),
         Err(error) if job.is_current() => {

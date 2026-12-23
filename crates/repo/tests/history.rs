@@ -4,10 +4,9 @@ mod common;
 
 use std::path::Path;
 
-
 use cairn_repo::{
-    ChangeKind, CommitDetails, GraphOptions, History, Intent, LineStats, Oid,
-    RefName, SearchQuery, SearchResults, Snapshot,
+    ChangeKind, CommitDetails, GraphOptions, History, Intent, LineStats, Oid, RefName, SearchQuery,
+    SearchResults, Snapshot,
 };
 use common::{Harness, Seen, git, open, small_fixture_clone, write_commit_graph};
 
@@ -183,7 +182,10 @@ fn the_rows_asked_for_say_what_git_log_says() {
         _ => false,
     });
     let format = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ct%x1f%s";
-    let expected = git(&repo, &["log", "-40", "--topo-order", "--date-order", format]);
+    let expected = git(
+        &repo,
+        &["log", "-40", "--topo-order", "--date-order", format],
+    );
     let said: Vec<String> = found
         .iter()
         .map(|c| {
@@ -231,7 +233,10 @@ fn a_commits_details_hold_its_message_and_files_with_renames_binaries_and_odd_na
     std::fs::write(repo.join("image.bin"), [0u8, 1, 2, 0]).unwrap();
     std::fs::remove_file(repo.join("gone.txt")).unwrap();
     git(repo, &["add", "-A"]);
-    git(repo, &["commit", "--quiet", "-m", "subject\n\nbody one\n\nbody two"]);
+    git(
+        repo,
+        &["commit", "--quiet", "-m", "subject\n\nbody one\n\nbody two"],
+    );
     let harness = Harness::start();
     open(&harness, repo);
 
@@ -257,7 +262,12 @@ fn a_commits_details_hold_its_message_and_files_with_renames_binaries_and_odd_na
 
     // A root commit is compared with nothing.
     let first = details(&harness, &root);
-    assert!(first.files.iter().all(|f| f.change.kind == ChangeKind::Added));
+    assert!(
+        first
+            .files
+            .iter()
+            .all(|f| f.change.kind == ChangeKind::Added)
+    );
     assert_eq!(first.files.len(), 2);
 }
 
@@ -280,7 +290,11 @@ fn a_merges_files_are_those_that_differ_from_its_first_parent() {
     let harness = Harness::start();
     open(&harness, repo);
     let merge = details(&harness, &head(repo));
-    let files: Vec<String> = merge.files.iter().map(|f| f.change.path.to_string()).collect();
+    let files: Vec<String> = merge
+        .files
+        .iter()
+        .map(|f| f.change.path.to_string())
+        .collect();
     assert_eq!(files, ["theirs"]);
     assert_eq!(merge.summary.parents.len(), 2);
 }
@@ -288,8 +302,20 @@ fn a_merges_files_are_those_that_differ_from_its_first_parent() {
 #[test]
 fn a_search_finds_what_a_message_an_author_and_an_id_hold_in_the_graphs_order() {
     let (_dir, repo) = small_fixture_clone();
-    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "Needle one"]);
-    git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "hay\n\nwith a neeDLE in it"]);
+    git(
+        &repo,
+        &["commit", "--quiet", "--allow-empty", "-m", "Needle one"],
+    );
+    git(
+        &repo,
+        &[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "hay\n\nwith a neeDLE in it",
+        ],
+    );
     let tip = head(&repo);
     let harness = Harness::start();
     let mut seen = Seen::default();
@@ -325,4 +351,3 @@ fn a_search_finds_what_a_message_an_author_and_an_id_hold_in_the_graphs_order() 
         "the author the tests commit as"
     );
 }
-
