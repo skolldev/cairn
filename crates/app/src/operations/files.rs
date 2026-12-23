@@ -84,8 +84,9 @@ impl Operations {
                 } else {
                     verdict.warn("The file in the working tree will be overwritten.")
                 };
-                verdict
-                    .note("Nothing is staged. Cairn keeps a copy of the file, and offers it back.")
+                verdict.note(
+                    "The index stays as it is. Cairn keeps a copy of the file, and offers it back.",
+                )
             }
         };
         let this = self.clone();

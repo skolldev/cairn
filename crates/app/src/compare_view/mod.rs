@@ -306,7 +306,7 @@ impl CompareView {
         let hint = if asked.since_diverged {
             format!("What {} did since it left {from}", asked.to.label())
         } else {
-            format!("All differences, including what only {from} did")
+            format!("Including what only {from} did")
         };
         v_flex()
             .flex_none()

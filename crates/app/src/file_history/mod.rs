@@ -571,21 +571,17 @@ fn counts(lines: Option<LineCount>, palette: &Palette) -> impl IntoElement + use
             .text_color(color)
             .child(text)
     };
+    let signed = |sign, count| match count {
+        0 => String::new(),
+        count => format!("{sign}{count}"),
+    };
     match lines {
         None => cells.child(cell(String::new(), palette.muted)),
         Some(LineCount::Binary) => cells.child(cell("binary".to_owned(), palette.muted)),
         Some(LineCount::Counted(LineStats { added, removed })) => cells
             .debug_selector(|| format!("history:counts:+{added}-{removed}"))
-            .child(cell(
-                (added > 0).then(|| format!("+{added}")).unwrap_or_default(),
-                palette.added,
-            ))
-            .child(cell(
-                (removed > 0)
-                    .then(|| format!("\u{2212}{removed}"))
-                    .unwrap_or_default(),
-                palette.removed,
-            )),
+            .child(cell(signed('+', added), palette.added))
+            .child(cell(signed('\u{2212}', removed), palette.removed)),
     }
 }
 
