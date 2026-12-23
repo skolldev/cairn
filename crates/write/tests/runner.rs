@@ -124,3 +124,33 @@ fn a_windows_repo_path_over_260_characters_is_refused_before_any_spawn() {
             .starts_with("git can't use a repository whose path is over 260")
     );
 }
+
+/// A hook can start a server, and `ssh` keeps a connection open under `ControlPersist`. Both hold
+/// the pipes git wrote to, and git itself has long exited.
+#[test]
+fn a_run_ends_with_git_though_what_it_started_goes_on() {
+    let repo = Repo::new();
+    let release = repo.path.join("release");
+    let _release = common::Release(&release);
+    let release = common::forward_slashes(&release);
+    // It ends by itself after half a minute, or a failing run would wait for it for good.
+    let alias = format!(
+        "alias.serve=!(n=0; while [ ! -f '{release}' ] && [ $n -lt 600 ]; do \
+         sleep 0.05; n=$((n+1)); done) & echo out; echo err >&2; exit 3; :"
+    );
+    for class in [JobClass::Read, JobClass::LocalWrite, JobClass::Network] {
+        let mut invocation = Invocation::new(class, &repo.path).args(["-c", &alias, "serve"]);
+        if class != JobClass::LocalWrite {
+            invocation = invocation.stop_on(&cairn_write::Stop::new());
+        }
+        let started = std::time::Instant::now();
+        let out = git().run(&invocation).unwrap();
+        // Seen red: reading the pipes to their end waits for the server, which never ends.
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(out.status.code(), Some(3), "{class:?}");
+        assert_eq!(
+            (&out.stdout[..], &out.stderr[..]),
+            (&b"out\n"[..], &b"err\n"[..])
+        );
+    }
+}

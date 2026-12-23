@@ -18,7 +18,7 @@
 //!   git cleans up on, so a lock git held at that moment can remain, exactly as it would
 //!   after ending git from Task Manager.
 
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 #[cfg(unix)]
@@ -86,6 +86,18 @@ impl Stop {
             return None;
         }
         Some(spawn().inspect(|child| *running = Some(Target::of(child))))
+    }
+
+    /// Reaps git if it has exited and no stop was asked for. Under the lock, so that a stop never
+    /// signals the process id of a git that is gone.
+    pub(crate) fn reap_unless_stopped(&self, child: &mut Child) -> Option<ExitStatus> {
+        let mut running = self.0.running.lock().unwrap();
+        if self.is_stopped() {
+            return None;
+        }
+        let status = child.try_wait().ok().flatten()?;
+        running.take();
+        Some(status)
     }
 
     /// Forgets the process, before the runner waits on it.
