@@ -41,6 +41,9 @@ const SAVED_EVERY: Duration = Duration::from_millis(500);
 /// How long the Staged list may take to be read after something was staged.
 const READ_AGAIN: Duration = Duration::from_secs(1);
 
+/// Why a commit that waited for a staging wasn't made. It stays until the user goes on.
+const NOT_ALL_STAGED: &str = "Not everything could be staged, so nothing was committed.";
+
 /// How many files each list of the panel holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -313,7 +316,10 @@ impl CommitBox {
     pub fn set_counts(&mut self, counts: Counts, cx: &mut Context<Self>) {
         if self.counts != counts {
             self.counts = counts;
-            self.hint = None;
+            // The lists are read again right after a staging that failed.
+            if self.hint.as_deref() != Some(NOT_ALL_STAGED) {
+                self.hint = None;
+            }
             cx.notify();
         }
     }
@@ -340,7 +346,7 @@ impl CommitBox {
             }));
         }
         if !well && self.draft.waiting.take().is_some() {
-            self.hint = Some("Not everything could be staged, so nothing was committed.".into());
+            self.hint = Some(NOT_ALL_STAGED.into());
         }
         if self.staging() == 0
             && let Some(request) = self.draft.waiting.take()

@@ -54,7 +54,10 @@ fn worktrees_are_made_listed_and_removed() {
         },
     ));
     session.succeeds(add(&detached, WorktreeHead::Detached(one.clone())));
-    let state = session.state_where("all four", |s| s.worktrees.len() == 4);
+    // While git makes one, its HEAD names no commit yet.
+    let state = session.state_where("all four", |s| {
+        s.worktrees.len() == 4 && s.worktrees.iter().all(|w| w.head.is_some())
+    });
     let mut all = shown(&state);
     all[1..].sort();
     let expected = [

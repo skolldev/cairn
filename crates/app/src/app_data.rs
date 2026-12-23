@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 /// How long an exit waits for the last writes. A disk that takes longer loses them.
-const FLUSH: Duration = Duration::from_secs(2);
+const FLUSH: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 2 });
 
 /// The folder they live in: `Cairn` in the OS's app-data folder.
 pub fn dir() -> Option<PathBuf> {

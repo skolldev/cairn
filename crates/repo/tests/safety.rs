@@ -203,13 +203,16 @@ fn no_snapshot_holds_the_login_of_a_remotes_url() {
             "one",
         ),
     ] {
+        let before = s.seen.len();
         s.done(write);
         let url = s.git(&["config", &format!("remote.{name}.url")]);
         assert!(url.contains("ghp_secret"), "git has it whole: {url}");
-        let shown = s.harness.drain_until(
-            |s| matches!(s, Snapshot::State(s) if !s.result.as_ref().unwrap().remotes.is_empty()),
-        );
-        s.seen.extend(shown);
+        let shows_it = |s: &Snapshot| matches!(s, Snapshot::State(s) if !s.result.as_ref().unwrap().remotes.is_empty());
+        // It can have come before the Job's own end.
+        if !s.seen[before..].iter().any(shows_it) {
+            let shown = s.harness.drain_until(shows_it);
+            s.seen.extend(shown);
+        }
     }
     let seen = format!("{:?}", s.seen);
     assert!(seen.contains("example.invalid"), "the remote was shown");
@@ -459,18 +462,24 @@ fn looking_at_a_repository_runs_no_program_that_git_status_would_not() {
 #[cfg(unix)]
 #[test]
 fn a_pipe_in_a_files_place_hangs_neither_the_lists_nor_a_discard() {
-    // There before the repository is opened, because macOS reports no event for a new pipe.
-    let mut s = Sandbox::with(|repo| {
-        std::fs::write(repo.join("a"), "1\n").unwrap();
-        common::git(repo, &["add", "a"]);
-        common::git(repo, &["commit", "--quiet", "-m", "first"]);
-        std::fs::remove_file(repo.join("a")).unwrap();
-        common::git(repo, &["-c", "alias.pipe=!mkfifo a", "pipe"]);
-    });
-    // Seen red: `git hash-object` waited on the pipe, and the list stayed as it was.
-    assert_eq!(s.status().unstaged, ["M a"]);
-    s.done(LocalWrite::Discard(vec![RepoPath::new("a")]));
-    assert_eq!(s.read("a"), "1\n");
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().to_path_buf();
+    common::git(&repo, &["init", "--quiet", "-b", "main"]);
+    std::fs::write(repo.join("a"), "1\n").unwrap();
+    common::git(&repo, &["add", "a"]);
+    common::git(&repo, &["commit", "--quiet", "-m", "first"]);
+    std::fs::remove_file(repo.join("a")).unwrap();
+    // Made before the repository is opened, because macOS reports no event for a new pipe.
+    common::git(&repo, &["-c", "alias.pipe=!mkfifo a", "pipe"]);
+    let harness = Harness::start();
+    harness.service.send(Intent::Open(repo.clone()));
+    // Seen red: `git hash-object` waited on the pipe, and no list came.
+    harness
+        .drain_until(|s| matches!(s, Snapshot::Unstaged(list) if common::changes(list) == ["M a"]));
+    let discard = LocalWrite::Discard(vec![RepoPath::new("a")]);
+    harness.service.send(Intent::Write(discard));
+    harness.drain_until(|s| common::job_of(s).is_some_and(|job| common::is_ended(job)));
+    assert_eq!(std::fs::read_to_string(repo.join("a")).unwrap(), "1\n");
 }
 
 #[test]

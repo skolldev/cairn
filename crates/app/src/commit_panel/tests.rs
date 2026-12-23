@@ -842,6 +842,11 @@ fn a_commit_asked_for_while_files_are_staged_waits_for_them(cx: &mut TestAppCont
         release.release();
         if fails {
             app.until_shown("commit:hint");
+            // The lists change under it, as they can right after. Seen red: any new count hid it.
+            std::fs::write(f.repo.join("c.txt"), "new\n").unwrap();
+            app.until_shown("status:?:c.txt");
+            app.draw();
+            assert!(app.shown("commit:hint"));
             assert_eq!(head_message(&f.repo), before);
             assert_eq!(app.message(), "What I saw");
             continue;
