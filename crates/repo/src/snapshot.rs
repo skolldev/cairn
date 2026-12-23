@@ -14,8 +14,8 @@ use crate::writes::{branches, integrate, worktrees};
 use crate::{
     AuthFailure, Blame, CommitDetails, CommitSummary, Compared, ConflictAnswer, DiffRequest,
     FileChange, FileDiff, FileHistory, GraphOptions, HeadMove, LocalWrite, Oid, PatchTarget,
-    PushRequest, RefName, Refs, RepoPath, RepoState, SearchQuery, TokensSnapshot, Undo, UndoStep,
-    switch, writes,
+    PushRequest, RefName, Refs, RepoPath, RepoState, ResetMode, SearchQuery, TokensSnapshot, Undo,
+    UndoStep, switch, writes,
 };
 
 /// Which submission of a Slot a Snapshot answers. Within a Slot, a larger generation is
@@ -135,7 +135,8 @@ pub enum JobKind {
     Init {
         path: PathBuf,
     },
-    /// Any other change to the local repository.
+    /// Any other change to the local repository. A remote's URL is without any username or
+    /// password.
     Write(LocalWrite),
 }
 
@@ -163,7 +164,7 @@ pub enum JobState {
     /// Waiting behind the Jobs queued before it.
     Queued,
     Running,
-    /// Finished: success, or git's error exactly as git wrote it.
+    /// Finished: success, or git's error as git wrote it.
     Done(Result<(), String>),
     /// Ended by a Stop Intent before it finished. Only a Network Job can be stopped.
     Stopped,
@@ -180,7 +181,8 @@ pub struct JobSnapshot {
     /// The repository the Job runs in, or the one it makes. Empty where there is none.
     pub workdir: PathBuf,
     pub state: JobState,
-    /// What git and its hooks have written so far, live while the Job runs.
+    /// What git and its hooks have written so far, live while the Job runs. Of more than some
+    /// hundred kilobytes, here and in an error, the middle is left out.
     pub output: String,
     /// The last complete line of [`output`](Self::output), such as git's newest
     /// `--progress` report, which git ends with a carriage return so the next replaces it.
@@ -311,11 +313,16 @@ impl JobSnapshot {
     }
 
     /// Undoes what this Job discarded or wrote over, if it has ended and kept a copy.
+    /// For a hard reset, only the untracked files it replaced.
     pub fn restore_discarded(&self) -> Option<Intent> {
         let discards = matches!(
             self.kind,
             JobKind::Write(
                 LocalWrite::Discard(_)
+                    | LocalWrite::Reset {
+                        mode: ResetMode::Hard,
+                        ..
+                    }
                     | LocalWrite::RestoreFile { .. }
                     | LocalWrite::ApplyPart {
                         to: PatchTarget::Discard,

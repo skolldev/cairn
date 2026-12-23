@@ -26,14 +26,14 @@ fn open_beside<'a>(cx: &'a mut TestAppContext, root: &Path) -> App<'a> {
 }
 
 impl App<'_> {
-    fn clone_from(&mut self, url: &Path) {
+    fn clone_from(&mut self, url: &str) {
         self.draw();
         self.cx.simulate_keystrokes(CLONE);
         self.until("the dialog is up", |app| {
             app.draw();
             app.shown("clone-dialog")
         });
-        self.cx.simulate_input(url.to_str().unwrap());
+        self.cx.simulate_input(url);
         self.cx.run_until_parked();
         self.draw();
         self.click("clone:start");
@@ -65,7 +65,7 @@ fn a_clone_lands_beside_the_last_repository_and_opens(cx: &mut TestAppContext) {
     );
     let mut app = open_beside(cx, &root);
 
-    app.clone_from(&bare);
+    app.clone_from(bare.to_str().unwrap());
     // Seen red: `job_ended` opening nothing.
     app.until("the clone is open", |app| {
         app.draw();
@@ -82,13 +82,32 @@ fn a_clone_that_fails_says_so_in_the_dialog_and_leaves_no_folder(cx: &mut TestAp
     let root = worktree_root(dir.path());
     let mut app = open_beside(cx, &root);
 
-    app.clone_from(&root.join("nowhere.git"));
+    app.clone_from(root.join("nowhere.git").to_str().unwrap());
     app.until("git's error shows", |app| {
         app.draw();
         app.shown("clone:failed")
     });
     assert!(!app.shown("job:failed"), "said twice");
     assert!(!root.join("nowhere").exists());
+}
+
+/// Azure DevOps puts one in every URL it offers to copy, and a Job never names it.
+#[gpui::test]
+fn a_clone_from_a_url_with_a_login_ends_in_the_dialog_too(cx: &mut TestAppContext) {
+    hermetic();
+    let dir = tempfile::tempdir().unwrap();
+    let root = worktree_root(dir.path());
+    let mut app = open_beside(cx, &root);
+
+    // Nothing listens there, so git fails at once.
+    app.clone_from("https://org@127.0.0.1:1/org/project/_git/thing");
+    // Seen red: looking for a Job with the URL as it was typed, the dialog said "Starting…" for
+    // good, and could neither stop the clone nor try another.
+    app.until("git's error shows", |app| {
+        app.draw();
+        app.shown("clone:failed")
+    });
+    assert!(!app.shown("clone:stop"));
 }
 
 #[gpui::test]

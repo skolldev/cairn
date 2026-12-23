@@ -77,7 +77,7 @@ fn offers(jobs: &JobsView, job: &JobSnapshot, cx: &App) -> Vec<Offer> {
         offer("delete-anyway", "Delete anyway…", does);
     }
     // A discard that left some files alone has still discarded the others.
-    if let Some(undo) = jobs.undo_of(job.id, cx) {
+    if let Some(undo) = jobs.undos_of(job.id, cx).pop() {
         offer("undo-discard", "Undo the rest", Does::Send(undo.intent));
     }
     if job.push_rejected() == Some(PushRejection::NoUpstream)
@@ -141,21 +141,23 @@ impl FailurePanel {
         let links = links_shown(newest);
         let undos: Vec<Undo> = noticed
             .iter()
-            .filter_map(|job| jobs.undo_of(job.id, cx))
+            .flat_map(|job| jobs.undos_of(job.id, cx))
             .collect();
         let label = if jobs.is_undo(newest.id) {
             "Redo"
         } else {
             "Undo"
         };
-        let undo = (!undos.is_empty()).then(|| {
+        let several = noticed.len() > 1;
+        let undo = undos.first().cloned().map(|first| {
             Button::new("undo-notice")
                 .debug_selector(|| "undo:undo".to_owned())
                 .small()
                 .label(label)
-                .tooltip(match &undos[..] {
-                    [undo] => undo.what.clone(),
-                    _ => "Bring all of them back".to_owned(),
+                .tooltip(if several {
+                    "Bring all of them back".to_owned()
+                } else {
+                    first.what
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let undos = undos.clone();

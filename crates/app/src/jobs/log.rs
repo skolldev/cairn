@@ -169,14 +169,15 @@ impl Render for LogPanel {
         let shown_links = shown
             .map(|seen| super::failure::links_shown(&seen.job))
             .unwrap_or_default();
-        let undo = shown_id.and_then(|id| jobs.undo_of(id, cx)).map(|undo| {
+        let undos = shown_id.map_or_else(Vec::new, |id| jobs.undos_of(id, cx));
+        let undo = undos.first().map(|undo| undo.what.clone()).map(|what| {
             Button::new("undo-job")
                 .debug_selector(|| "log:undo".to_owned())
                 .xsmall()
-                .label(undo.what.clone())
+                .label(what)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let undo = vec![undo.clone()];
-                    this.jobs.update(cx, |jobs, cx| jobs.take_undo(undo, cx));
+                    let undos = undos.clone();
+                    this.jobs.update(cx, |jobs, cx| jobs.take_undo(undos, cx));
                 }))
         });
         let shown_title = shown.map(|seen| title(&seen.job.kind)).unwrap_or_default();

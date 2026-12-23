@@ -1,6 +1,6 @@
 //! Branches and tags: making, naming and deleting them.
 
-use cairn_repo::{JobKind, LocalWrite, Oid, PushRequest, RefEntry, RefName};
+use cairn_repo::{JobKind, LocalWrite, Oid, PushRequest, RefEntry, RefName, Seen};
 use gpui::{App, Window};
 
 use super::dialogs::{Answers, Form, Verdict};
@@ -283,10 +283,7 @@ impl Operations {
             .open(&self.repo, window, cx, move |answers, _, _| {
                 for branch in &doomed {
                     let force = branch.only_here.is_some_and(|n| n > 0);
-                    this.write(LocalWrite::DeleteBranch {
-                        name: branch.name.clone(),
-                        force,
-                    });
+                    this.delete_now(&branch.name, &branch.target, force);
                 }
                 if answers.on("remote")
                     && let Some((remote, branch)) = &on_remote
@@ -297,6 +294,19 @@ impl Operations {
                     });
                 }
             });
+    }
+
+    /// Sends the deletion, which the window then offers back.
+    fn delete_now(&self, name: &str, target: &Oid, force: bool) {
+        // What was said to be lost is what the branch had then.
+        let full = RefName::new(format!("refs/heads/{name}"));
+        self.write_if_still(
+            vec![Seen::Ref(full, target.clone())],
+            LocalWrite::DeleteBranch {
+                name: name.to_owned(),
+                force,
+            },
+        );
     }
 
     /// git wouldn't delete it: it has commits nothing it was compared with has.
@@ -331,10 +341,7 @@ impl Operations {
             window,
             cx,
             move |_, _, _| {
-                this.write(LocalWrite::DeleteBranch {
-                    name: name.clone(),
-                    force: true,
-                });
+                this.delete_now(&name, &target, true);
             },
         );
     }

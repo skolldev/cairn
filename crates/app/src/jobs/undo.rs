@@ -25,6 +25,8 @@ const SUBJECT_SHOWN: usize = 60;
 #[derive(Clone, Debug)]
 pub struct TakeBack {
     pub undo: Undo,
+    /// What the Job wrote over besides, to put back after that.
+    pub restore: Option<Undo>,
     /// What doing it is called, by what it takes back: `Undo commit “Fix typo”`.
     pub title: String,
 }
@@ -80,6 +82,10 @@ pub(super) fn said(jobs: &[&JobSnapshot]) -> String {
         (_, Some(UndoStep::RestoreStash { message, .. })) => {
             format!("Dropped the stash “{message}”")
         }
+        (LocalWrite::Reset { to, .. }, _) if job.restore_discarded().is_some() => format!(
+            "Reset to {}, which replaced files git didn't track",
+            to.short(7)
+        ),
         (LocalWrite::Reset { to, .. }, _) => format!("Reset to {}", to.short(7)),
         (LocalWrite::Undo(step), _) => done(step),
         _ => "Discarded a part of a file".to_owned(),
@@ -251,17 +257,44 @@ impl JobsView {
         self.notice
             .iter()
             .filter_map(|id| Some(&*self.jobs.get(id)?.job))
-            .filter(|job| self.undo_of(job.id, cx).is_some() || super::tells_of_links(job))
+            .filter(|job| !self.undos_of(job.id, cx).is_empty() || super::tells_of_links(job))
             .collect()
     }
 
-    /// The way back from the Job `id`, while it is open.
-    pub(super) fn undo_of(&self, id: JobId, cx: &App) -> Option<Undo> {
-        let seen = self.jobs.get(&id).filter(|seen| !seen.taken_back)?;
+    /// The way back from the Job `id`, while it is open: one step, or for a hard reset that
+    /// replaced untracked files another one, that brings those back.
+    pub(super) fn undos_of(&self, id: JobId, cx: &App) -> Vec<Undo> {
         let repo = self.repo.read(cx);
-        let undo = seen.job.undo()?;
-        let open = repo.workdir() == Some(seen.job.workdir.as_path());
-        (open && stands(&undo, repo.refs()?)).then_some(undo)
+        let (Some(seen), Some(refs)) = (self.jobs.get(&id), repo.refs()) else {
+            return Vec::new();
+        };
+        if repo.workdir() != Some(seen.job.workdir.as_path()) {
+            return Vec::new();
+        }
+        let undo = (seen.job.undo())
+            .filter(|undo| !seen.taken_back && stands(undo, refs))
+            .into_iter();
+        undo.chain(self.restores(&seen.job)).collect()
+    }
+
+    /// What brings back the untracked files a hard reset replaced, unless that has been done.
+    fn restores(&self, job: &JobSnapshot) -> Option<Undo> {
+        let JobKind::Write(LocalWrite::Reset { .. }) = &job.kind else {
+            return None;
+        };
+        let intent = job.restore_discarded()?;
+        let Intent::Write(write) = &intent else {
+            return None;
+        };
+        let mut later = self.jobs.range(job.id..).map(|(_, seen)| &seen.job);
+        let done = later.any(|later| {
+            later.state == JobState::Done(Ok(()))
+                && matches!(&later.kind, JobKind::Write(done) if done == write)
+        });
+        (!done).then(|| Undo {
+            what: "Bring back the files it replaced".to_owned(),
+            intent,
+        })
     }
 
     /// Whether taking back the Job `id` is a redo, because it was an undo itself.
@@ -298,7 +331,7 @@ impl JobsView {
             }
             if stands(&undo, refs) {
                 if moves {
-                    return Some(titled(undo, Some(&seen.job), repo));
+                    return Some(self.titled(undo, Some(&seen.job), repo));
                 }
                 found = Some((seen, undo));
                 break;
@@ -311,13 +344,13 @@ impl JobsView {
                 let ended = ended.duration_since(std::time::UNIX_EPOCH);
                 let ended = ended.map_or(0, |time| time.as_secs() as i64);
                 Some(if entry.at > ended {
-                    titled(before, None, repo)
+                    self.titled(before, None, repo)
                 } else {
-                    titled(undo, Some(&seen.job), repo)
+                    self.titled(undo, Some(&seen.job), repo)
                 })
             }
-            (Some((seen, undo)), None) => Some(titled(undo, Some(&seen.job), repo)),
-            (None, Some((_, before))) => Some(titled(before, None, repo)),
+            (Some((seen, undo)), None) => Some(self.titled(undo, Some(&seen.job), repo)),
+            (None, Some((_, before))) => Some(self.titled(before, None, repo)),
             (None, None) => None,
         }
     }
@@ -330,7 +363,19 @@ impl JobsView {
             .filter(|seen| self.is_here(seen, repo) && seen.undoes && !seen.taken_back)
             .filter_map(|seen| Some((seen, seen.job.undo()?)))
             .find(|(_, undo)| stands(undo, refs))
-            .map(|(seen, undo)| titled(undo, Some(&seen.job), repo))
+            .map(|(seen, undo)| self.titled(undo, Some(&seen.job), repo))
+    }
+
+    /// Names an offer by what it takes back.
+    fn titled(&self, undo: Undo, job: Option<&JobSnapshot>, repo: &RepoModel) -> TakeBack {
+        TakeBack {
+            title: match about(&undo, job, repo) {
+                Some(of) => format!("{} {of}", undo.what),
+                None => undo.what.clone(),
+            },
+            undo,
+            restore: job.and_then(|job| self.restores(job)),
+        }
     }
 
     fn is_here(&self, seen: &Seen, repo: &RepoModel) -> bool {
@@ -375,18 +420,6 @@ impl JobsView {
             }
             _ => false,
         })
-    }
-}
-
-/// Names an offer by what it takes back.
-fn titled(undo: Undo, job: Option<&JobSnapshot>, repo: &RepoModel) -> TakeBack {
-    let of = about(&undo, job, repo);
-    TakeBack {
-        title: match of {
-            Some(of) => format!("{} {of}", undo.what),
-            None => undo.what.clone(),
-        },
-        undo,
     }
 }
 

@@ -251,6 +251,7 @@ const REMOTES: &str = r#"
 	url = https://example.invalid/a:b@c
 "#;
 
+/// Over https no username shows, since `https://<token>@github.com` is a usual way to use one.
 fn assert_the_remotes(state: &RepoState) {
     let remotes: Vec<_> = state
         .remotes
@@ -277,7 +278,7 @@ fn append_config(repo: &Path, text: &str) {
 }
 
 #[test]
-fn remotes_show_sorted_without_passwords_and_follow_the_terminal() {
+fn remotes_show_sorted_without_logins_and_follow_the_terminal() {
     let sandbox = Sandbox::new();
     assert_filesystem_events_available(&sandbox.repo);
     let mut session = Session::open(&sandbox.repo);

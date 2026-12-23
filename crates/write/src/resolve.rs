@@ -118,10 +118,13 @@ impl fmt::Display for GitVersion {
 
 const EXE: &str = if cfg!(windows) { "git.exe" } else { "git" };
 
-/// Every `git` on `PATH`, in order.
+/// Every `git` on `PATH`, in order. Only those in a directory named in full: an empty entry, which
+/// is common on Windows, or `.` means wherever Cairn was started, and that can be a repository
+/// someone else filled.
 fn on_path() -> Vec<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(EXE))
         .filter(|p| p.is_file())
         .collect()

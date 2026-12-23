@@ -23,6 +23,7 @@ impl Operations {
     /// Asks how, and merges this branch, tag or commit into HEAD.
     pub fn merge(&self, what: &str, window: &mut Window, cx: &mut App) {
         let into = self.repo.read(cx).head_name();
+        let seen = self.branch_seen(cx);
         let write = {
             let what = what.to_owned();
             move |answers: &Answers| LocalWrite::Merge {
@@ -65,7 +66,7 @@ impl Operations {
             )
             .check(check)
             .open(&self.repo, window, cx, move |answers, _, _| {
-                this.write(write(answers));
+                this.write_if_still(seen.clone(), write(answers));
             });
     }
 
@@ -87,6 +88,7 @@ impl Operations {
             .and_then(|name| repo.local(name)?.upstream.as_ref())
             .filter(|up| up.target.is_some())
             .map(|up| up.name.short().to_owned());
+        let seen = self.branch_seen(cx);
         let write = LocalWrite::Rebase {
             onto: onto.to_owned(),
         };
@@ -115,7 +117,7 @@ impl Operations {
             .about(about)
             .check(check)
             .open(&self.repo, window, cx, move |_, _, _| {
-                this.write(write.clone());
+                this.write_if_still(seen.clone(), write.clone());
             });
     }
 
@@ -166,6 +168,7 @@ impl Operations {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let seen = self.branch_seen(cx);
         let this = self.clone();
         let check = {
             let (this, write) = (this.clone(), write.clone());
@@ -179,7 +182,7 @@ impl Operations {
             .about(about)
             .check(check)
             .open(&self.repo, window, cx, move |_, _, _| {
-                this.write(write.clone());
+                this.write_if_still(seen.clone(), write.clone());
             });
     }
 
@@ -188,6 +191,7 @@ impl Operations {
         let repo = self.repo.read(cx);
         let branch = repo.head_name();
         let left = self.left_behind(&to, cx);
+        let seen = self.head_seen(cx);
         let write = {
             let to = to.clone();
             move |answers: &Answers| LocalWrite::Reset {
@@ -262,7 +266,7 @@ impl Operations {
             )
             .check(check)
             .open(&self.repo, window, cx, move |answers, _, _| {
-                this.write(write(answers));
+                this.write_if_still(seen.clone(), write(answers));
             });
     }
 

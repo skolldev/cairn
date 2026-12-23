@@ -27,11 +27,10 @@ pub fn keys_of(command: &Command, cx: &App) -> Option<impl IntoElement + use<>> 
     )
 }
 
-/// What each key of a place does.
-type Keys = &'static [(&'static str, &'static [&'static str])];
+type Listed = (&'static str, &'static [&'static str]);
 
 /// The keys of a list, which each list handles itself: what they do, by where.
-const LISTS: &[(&str, Keys)] = &[
+const LISTS: &[(&str, &[Listed])] = &[
     (
         "In the sidebar",
         &[

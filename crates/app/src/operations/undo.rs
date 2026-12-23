@@ -16,7 +16,11 @@ use crate::when;
 impl Operations {
     /// Asks first, and undoes this, or does it again.
     pub fn take_back(&self, take: TakeBack, window: &mut Window, cx: &mut App) {
-        let TakeBack { undo, title } = take;
+        let TakeBack {
+            undo,
+            restore,
+            title,
+        } = take;
         let mut form = Form::new(title);
         let (mut lines, mut pushed) = (Vec::new(), None);
         match &undo.intent {
@@ -29,16 +33,20 @@ impl Operations {
             ),
             _ => {}
         }
+        if restore.is_some() {
+            lines.push("The files it replaced that git didn't track come back too.".to_owned());
+        }
         for line in lines {
             form = form.about(line);
         }
-        self.confirm(form, undo, pushed, window, cx);
+        self.confirm(form, undo, restore, pushed, window, cx);
     }
 
     fn confirm(
         &self,
         form: Form,
         undo: Undo,
+        then: Option<Undo>,
         warning: Option<String>,
         window: &mut Window,
         cx: &mut App,
@@ -72,6 +80,9 @@ impl Operations {
         form.check(check)
             .open(&self.repo, window, cx, move |_, _, _| {
                 this.send(intent.clone());
+                if let Some(then) = &then {
+                    this.send(then.intent.clone());
+                }
             });
     }
 
@@ -230,6 +241,6 @@ impl Operations {
             }
             _ => {}
         }
-        self.confirm(form, undo, warning, window, cx);
+        self.confirm(form, undo, None, warning, window, cx);
     }
 }

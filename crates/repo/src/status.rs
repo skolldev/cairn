@@ -184,6 +184,12 @@ fn unstaged_of(
         .iter()
         .enumerate()
         .filter(|(_, r)| r.status == b'M' && r.src_mode == r.dst_mode && is_regular(&r.src_mode))
+        // git calls a pipe or a socket in the file's place modified too, and `hash-object` would
+        // wait for something to come out of it.
+        .filter(|(_, r)| {
+            let at = os(r.path.as_bytes().to_vec()).map(|path| workdir.join(path));
+            at.is_none_or(|at| at.symlink_metadata().map_or(true, |meta| meta.is_file()))
+        })
         .map(|(i, _)| i)
         .collect();
     let mut unchanged = vec![false; raw.len()];

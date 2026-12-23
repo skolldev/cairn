@@ -65,7 +65,7 @@ pub use file_history::{FileCommit, FileHistory, LineCount};
 pub use head_moves::{HeadAction, HeadMove};
 pub use intent::{
     BlameRequest, Comparison, DiffRequest, DiffSource, FileHistoryRequest, GraphOptions, Intent,
-    SearchQuery, SwitchTarget,
+    SearchQuery, Seen, SwitchTarget,
 };
 pub use local_write::{
     CommitRequest, IgnoreFile, IgnoreRule, LocalWrite, MergeMode, PatchTarget, PullMode,

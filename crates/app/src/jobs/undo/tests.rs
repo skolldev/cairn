@@ -252,3 +252,31 @@ fn a_recent_action_is_gone_back_to_after_saying_what_that_does(cx: &mut TestAppC
     let undo = format!("Move main to {}", &there[..7]);
     app.until_undo_is(Some(&undo));
 }
+
+#[gpui::test]
+fn undoing_a_hard_reset_brings_back_the_untracked_file_it_replaced_too(cx: &mut TestAppContext) {
+    let f = fixture();
+    let extra = f.repo.join("extra.txt");
+    let base = rev(&f.repo, "HEAD");
+    std::fs::write(&extra, "theirs\n").unwrap();
+    git(&f.repo, &["add", "extra.txt"]);
+    git(&f.repo, &["commit", "--quiet", "-m", "extra"]);
+    let there = rev(&f.repo, "HEAD");
+    git(&f.repo, &["reset", "--quiet", "--hard", &base]);
+    std::fs::write(&extra, "mine\n").unwrap();
+
+    let mut app = open(cx, Some(&f.repo));
+    app.wait_for("status:?:extra.txt");
+    app.send(cairn_repo::Intent::Write(cairn_repo::LocalWrite::Reset {
+        to: cairn_repo::Oid::from_hex(there.clone()),
+        mode: cairn_repo::ResetMode::Hard,
+    }));
+    app.wait_for("undo:undo");
+    assert_eq!(rev(&f.repo, "HEAD"), there);
+    app.click("undo:undo");
+    // Seen red: with only the first of the two sent, HEAD went back and the file was gone.
+    app.until("the file is back", |_| {
+        std::fs::read_to_string(&extra).is_ok_and(|text| text.trim_end() == "mine")
+    });
+    assert_eq!(rev(&f.repo, "HEAD"), base);
+}
