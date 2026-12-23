@@ -285,8 +285,11 @@ impl JobsView {
         let Intent::Write(write) = &undo else {
             return None;
         };
+        // Only a later Job: discarding the same again within a second keeps a copy with the same
+        // id, which an earlier Undo has already named.
         let undone = self.seen().any(|job| {
-            job.state == JobState::Done(Ok(()))
+            job.id > id
+                && job.state == JobState::Done(Ok(()))
                 && matches!(&job.kind, JobKind::Write(done) if done == write)
         });
         (!undone).then_some(undo)
