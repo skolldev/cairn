@@ -24,7 +24,9 @@ small() {
     return
   fi
   git clone --quiet https://github.com/BurntSushi/ripgrep.git "$dir"
-  git -C "$dir" -c advice.detachedHead=false checkout --quiet --detach "$pin"
+  # On a branch at the pin, because tests clone this and need a branch checked out. A clone of a
+  # detached HEAD gets one only if some branch is at the same commit, and ripgrep's own moves on.
+  git -C "$dir" checkout --quiet -B master "$pin"
   echo "ok: $dir at $pin"
 }
 
@@ -93,10 +95,14 @@ check() {
   if [ ! -d "$dir/.git" ]; then
     problem "$dir is missing" "scripts/fixtures.sh small"
   else
-    local head
+    local head master repin="git -C '$dir' checkout -B master $small_pin"
     head="$(git -C "$dir" rev-parse HEAD)"
-    [ "$head" = "$small_pin" ] ||
-      problem "$dir is at $head, not $small_pin" "git -C '$dir' checkout --detach $small_pin"
+    master="$(git -C "$dir" rev-parse --verify --quiet refs/heads/master || true)"
+    if [ "$head" != "$small_pin" ]; then
+      problem "$dir is at $head, not $small_pin" "$repin"
+    elif [ "$master" != "$small_pin" ]; then
+      problem "$dir has master at '$master', not $small_pin, so its clones have no branch" "$repin"
+    fi
     # CI's copy has none, and walks on a local one would start from another state.
     if has_commit_graph "$dir"; then
       problem "$dir has a commit-graph, which CI's copy doesn't" "$(how_to_drop_graph "$dir")"

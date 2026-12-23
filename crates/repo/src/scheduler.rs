@@ -18,7 +18,7 @@ type Work = Box<dyn FnOnce() + Send>;
 
 /// How macOS should schedule a lane's threads. Elsewhere this does nothing.
 ///
-/// Chosen against GPUI's dispatcher at `gpui-pre 0.3.11` (`gpui-pre-apple`'s `dispatcher.rs`):
+/// Chosen against GPUI's dispatcher, last checked at 0.3.0 (`gpui_platform_apple`'s `dispatcher.rs`):
 /// its High, Medium and Low priorities go to libdispatch's global queues of those priorities,
 /// which map to the user-initiated, default and utility QoS classes, and its UI work runs on
 /// the main thread, at user-interactive. So neither lane can compete with drawing.

@@ -68,11 +68,12 @@ fn count(name: &str) -> u32 {
 #[test]
 fn steady() {}
 
-// As cairn-write's runner finds cairn-askpass: one directory above a test binary.
+// As cairn-write's runner finds cairn-askpass: in the profile directory, above a test binary's
+// build/<package>/<hash>/out.
 #[test]
-fn finds_the_helper_above() {
+fn finds_the_helper_in_the_profile_directory() {
     let exe = env::current_exe().unwrap();
-    let helper = exe.parent().unwrap().parent().unwrap().join("helper");
+    let helper = exe.ancestors().nth(5).unwrap().join("helper");
     assert!(helper.exists(), "no helper at {}", helper.display());
 }
 

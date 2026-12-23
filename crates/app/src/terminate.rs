@@ -5,7 +5,7 @@
 //! a moment. So this adds that method to GPUI's delegate class at run time. It refuses each
 //! terminate and starts the close flow instead, until the Repo service has quit.
 //!
-//! `GPUIApplicationDelegate` is a private name, kept stable by the exact `gpui-pre` pin. Check
+//! `GPUIApplicationDelegate` is a private name, kept stable by the exact `gpui` pin. Check
 //! it after an upgrade: if it is gone, launching logs an error. GPUI's test platform has no
 //! such class, so this is checked by hand (docs/pins.md).
 

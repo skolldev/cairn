@@ -98,8 +98,8 @@ def build(builds, build_dir, test_filter):
     """Builds each named set of tests into build_dir, and returns the binaries that have tests to run.
 
     The binaries run where cargo put them, never copied: tests compare paths against the
-    CARGO_BIN_EXE_* paths compiled into them, and cairn-write's runner finds cairn-askpass one
-    directory above the test binary. build_dir is the hunt's own, so a `cargo test` in the worktree
+    CARGO_BIN_EXE_* paths compiled into them, and cairn-write's runner finds cairn-askpass in the
+    profile directory above the test binary. build_dir is the hunt's own, so a `cargo test` in the worktree
     can't change them."""
     binaries = []
     env = dict(os.environ, CARGO_TARGET_DIR=build_dir)

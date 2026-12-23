@@ -58,6 +58,6 @@ The exit status is 0 if nothing failed, hung or leaked, 1 if something did, and 
 
 ## Running alongside other work
 
-The hunt builds once into `target/flake/build`, its own target directory, and runs the test binaries there. Its first build is a full one. A `cargo test` in the same worktree builds into `target/`, so it can't change what's being hunted. The binaries aren't copied anywhere, because tests compare paths against the `CARGO_BIN_EXE_*` paths compiled into them, and `cairn-write`'s runner finds `cairn-askpass` beside the test binary. A second hunt in the same worktree would rebuild them, so it refuses to start while the first one runs.
+The hunt builds once into `target/flake/build`, its own target directory, and runs the test binaries there. Its first build is a full one. A `cargo test` in the same worktree builds into `target/`, so it can't change what's being hunted. The binaries aren't copied anywhere, because tests compare paths against the `CARGO_BIN_EXE_*` paths compiled into them, and `cairn-write`'s runner finds `cairn-askpass` in the profile directory above the test binary. A second hunt in the same worktree would rebuild them, so it refuses to start while the first one runs.
 
 The hunt does load the machine, so timings measured meanwhile, such as a Budget run, mean nothing.
