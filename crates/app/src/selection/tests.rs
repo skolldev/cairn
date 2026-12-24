@@ -57,12 +57,14 @@ fn back_and_forward_go_through_graph_diff_and_history(cx: &mut TestAppContext) {
     let start = app.place();
     app.stay();
     app.click("graph-subject:commit 4");
+    app.awaits("commit-files:file.txt");
     app.stay();
     // Held down, the key passes through commits no one stopped at.
     app.keyed("down down down");
     let graph = app.place();
     assert_eq!(graph.0, Selected::Commit(id(&repo, "HEAD~3")));
-    app.awaits("commit-files:file.txt");
+    // Until then the files are the last commit's, and a click on one opens nothing.
+    app.awaits(&format!("details:id:{}", id(&repo, "HEAD~3")));
     app.click("commit-files:file.txt");
     let diff = app.place();
     app.keyed("secondary-alt-h");

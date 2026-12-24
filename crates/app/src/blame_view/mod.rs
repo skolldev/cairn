@@ -770,8 +770,9 @@ impl BlameView {
                     .child(
                         tool("blame-history", IconName::FileClock)
                             .tooltip_with_action("File history", &FileHistory, context)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(FileHistory), cx);
+                            .on_click({
+                                let focus = self.focus.clone();
+                                move |_, window, cx| focus.dispatch_action(&FileHistory, window, cx)
                             }),
                     )
                     .child(

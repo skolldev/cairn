@@ -18,7 +18,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use cairn_repo::{Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite, PushRequest};
+use cairn_repo::{
+    Generation, Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite, PushRequest,
+};
 use gpui::{
     Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled, Task,
     Window, div, prelude::*, px,
@@ -104,6 +106,9 @@ pub struct Seen {
     undoes: bool,
     /// What it did has been taken back since.
     taken_back: bool,
+    /// The refs shown as it ended. They can be from before it, because a Job ends without waiting
+    /// for them to be read again.
+    refs_at_end: Option<Generation>,
 }
 
 pub struct JobsView {
@@ -153,6 +158,7 @@ impl JobsView {
             took: None,
             undoes: false,
             taken_back: false,
+            refs_at_end: None,
         });
         let had_ended = ended(&seen.job.state);
         seen.job = job.clone();
@@ -165,6 +171,7 @@ impl JobsView {
             let ran = job.state != JobState::Stopped || seen.started.is_some();
             let took = seen.started.map_or(Duration::ZERO, |at| at.elapsed());
             seen.took = ran.then_some(took);
+            seen.refs_at_end = self.repo.read(cx).refs_generation();
         }
         if ends && job.state == JobState::Done(Ok(())) {
             self.note_undo(&job);

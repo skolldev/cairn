@@ -9,5 +9,5 @@ Quit obeys the same rule. Cairn stays alive until Local write Jobs finish, becau
 ## Consequences
 
 - Network Jobs and Local write Jobs use separate queues and may overlap, so lock collisions are a normal outcome, as they already are beside a terminal. Cairn shows git's own error and doesn't retry.
-- Read Jobs must never take a lock, so CLI reads use `--no-optional-locks`. Index refreshes and `git commit-graph write` count as Local write Jobs even though users don't see them as writes.
+- Read Jobs must never take a lock, so CLI reads use `--no-optional-locks` and `diff.autoRefreshIndex=false`, which `git diff` needs as well. Index refreshes and `git commit-graph write` count as Local write Jobs even though users don't see them as writes.
 - Cairn never deletes a lock file it finds, because it may belong to the user's terminal.

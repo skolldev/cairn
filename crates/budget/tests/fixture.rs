@@ -61,9 +61,12 @@ fn a_save_makes_the_file_unstaged_and_restoring_it_clears_it() {
     let repo = sandbox.repo();
 
     sandbox.save(true).unwrap();
-    assert_eq!(git_read(repo, &["diff", "--name-only"]).trim(), SAVED);
+    // `status` reads a file whose time alone changed, where a Read Job's `diff --name-only` lists
+    // it (docs/git-versions.md).
+    let changed = || git_read(repo, &["status", "--porcelain", "--untracked-files=no"]);
+    assert_eq!(changed().trim_end(), format!(" M {SAVED}"));
     sandbox.save(false).unwrap();
-    assert!(git_read(repo, &["diff", "--name-only"]).is_empty());
+    assert_eq!(changed(), "");
 }
 
 #[test]

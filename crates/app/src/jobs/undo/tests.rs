@@ -2,9 +2,13 @@
 //! repository is like after.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use gpui::TestAppContext;
+use cairn_repo::{Intent, JobKind, Refs, SlotSnapshot};
+use gpui::{AppContext as _, TestAppContext};
 
+use crate::jobs::JobsView;
+use crate::repo_model::RepoModel;
 use crate::testing::{App, git, hermetic, open, repo_with_commit};
 
 const UNDO: &str = if cfg!(target_os = "macos") {
@@ -279,4 +283,64 @@ fn undoing_a_hard_reset_brings_back_the_untracked_file_it_replaced_too(cx: &mut 
         std::fs::read_to_string(&extra).is_ok_and(|text| text.trim_end() == "mine")
     });
     assert_eq!(rev(&f.repo, "HEAD"), base);
+}
+
+/// A Job ends before the refs it changed are read again, and what they say until then is old.
+#[gpui::test]
+fn nothing_is_offered_until_the_refs_are_those_the_job_left(cx: &mut TestAppContext) {
+    let f = fixture();
+    let secrets = f.repo.join(".env");
+    git(&f.repo, &["switch", "--quiet", "-c", "topic"]);
+    std::fs::write(&secrets, "committed\n").unwrap();
+    git(&f.repo, &["add", ".env"]);
+    git(&f.repo, &["commit", "--quiet", "-m", "secrets"]);
+    git(&f.repo, &["switch", "--quiet", "main"]);
+    std::fs::write(f.repo.join(".git/info/exclude"), ".env\n").unwrap();
+    std::fs::write(&secrets, "mine\n").unwrap();
+
+    let mut app = open(cx, Some(&f.repo));
+    app.wait_for("sidebar:refs/heads/topic");
+    let refs = |app: &mut App| -> Arc<SlotSnapshot<Refs>> {
+        app.workspace.read_with(app.cx, |workspace, cx| {
+            let repo = workspace.repo.read(cx);
+            Arc::new(SlotSnapshot {
+                generation: repo.refs_generation().unwrap(),
+                workdir: repo.workdir().unwrap().to_owned(),
+                result: Ok(repo.refs().unwrap().clone()),
+                span: tracing::Span::none(),
+            })
+        })
+    };
+    let before = refs(&mut app);
+    app.send(Intent::Switch("topic".to_owned()));
+    app.wait_for("undo:undo");
+    app.until("the window is on topic", |app| {
+        app.workspace.read_with(app.cx, |workspace, cx| {
+            workspace.repo.read(cx).branch() == Some("topic")
+        })
+    });
+    let after = refs(&mut app);
+    let job = app.workspace.read_with(app.cx, |workspace, cx| {
+        let jobs = workspace.jobs.read(cx);
+        let mut seen = jobs.seen();
+        let switch = seen.find(|job| matches!(job.kind, JobKind::Switch { .. }));
+        switch.unwrap().clone()
+    });
+
+    // The same again, in the order that a slow read of the refs gives.
+    let repo = app.cx.new(|_| RepoModel::default());
+    let jobs = app.cx.new(|cx| JobsView::new(repo.clone(), cx));
+    let id = job.id;
+    repo.update(app.cx, |repo, cx| repo.set_refs(before, cx));
+    jobs.update(app.cx, |jobs, cx| jobs.record_job(job, cx));
+    let offered = |app: &mut App| {
+        jobs.read_with(app.cx, |jobs, cx| {
+            let undo = jobs.next_undo(cx).is_some();
+            (jobs.undos_of(id, cx).len(), jobs.noticed(cx).len(), undo)
+        })
+    };
+    // Seen red: the file alone was offered back, and Undo left the user on topic.
+    assert_eq!(offered(&mut app), (0, 0, false));
+    repo.update(app.cx, |repo, cx| repo.set_refs(after, cx));
+    assert_eq!(offered(&mut app), (2, 1, true));
 }

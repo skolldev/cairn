@@ -331,8 +331,11 @@ impl ConflictView {
                     .small()
                     .label(label)
                     .tooltip_with_action("Go on with what is staged", &ContinueOperation, None)
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(ContinueOperation), cx);
+                    // From here, not from what has the focus: that was the editor of the file
+                    // just resolved, and it is gone.
+                    .on_click({
+                        let focus = self.focus.clone();
+                        move |_, window, cx| focus.dispatch_action(&ContinueOperation, window, cx)
                     })
                     .into_any_element(),
             );
@@ -349,14 +352,19 @@ impl ConflictView {
                 .on_click(cx.listener(|view, _, _, cx| view.close(cx)))
                 .into_any_element(),
         );
-        self.message(
+        let message = self.message(
             IconName::CircleCheck,
             "All conflicts are resolved",
             format!("{files}. {text}").into(),
             None,
             buttons,
             cx,
-        )
+        );
+        div()
+            .track_focus(&self.focus)
+            .size_full()
+            .child(message)
+            .into_any_element()
     }
 
     fn message(

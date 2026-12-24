@@ -239,15 +239,19 @@ impl DiffView {
                 tools.child(
                     tool("diff-history", IconName::FileClock, &FileHistory)
                         .disabled(!self.is_tracked())
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(FileHistory), cx);
+                        .on_click({
+                            let focus = self.focus.clone();
+                            move |_, window, cx| focus.dispatch_action(&FileHistory, window, cx)
                         }),
                 )
             })
             .child(
                 tool("diff-blame", IconName::UserSearch, &BlameFile)
                     .disabled(!self.can_be_blamed())
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(BlameFile), cx)),
+                    .on_click({
+                        let focus = self.focus.clone();
+                        move |_, window, cx| focus.dispatch_action(&BlameFile, window, cx)
+                    }),
             )
             .child(
                 tool("diff-edit", IconName::SquarePen, &keys::OpenInEditor)
