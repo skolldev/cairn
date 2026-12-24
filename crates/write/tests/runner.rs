@@ -55,8 +55,8 @@ fn every_job_class_refuses_prompts_through_cairns_askpass() {
     }
 }
 
-/// A stat-dirty file makes `git status` want to refresh the index, which it does through
-/// `index.lock`. A Read Job must leave the index alone; the Local write control shows the
+/// A stat-dirty file makes `git status` and `git diff` want to refresh the index, which they do
+/// through `index.lock`. A Read Job must leave the index alone; the Local write control shows the
 /// setup really does provoke a refresh.
 #[test]
 fn reads_never_take_the_index_lock() {
@@ -82,21 +82,27 @@ fn reads_never_take_the_index_lock() {
         )
     };
 
-    make_stat_dirty(3600);
-    let before = snapshot();
-    ok(read(&repo.path, &["status", "--porcelain=v2", "-z"]));
-    assert_eq!(snapshot(), before, "a Read Job rewrote the index");
+    let commands: [(u64, &[&str]); 2] = [
+        (3600, &["status", "--porcelain=v2", "-z"]),
+        (7200, &["diff", "--patch"]),
+    ];
+    for (age, command) in commands {
+        make_stat_dirty(age);
+        let before = snapshot();
+        ok(read(&repo.path, command));
+        assert_eq!(
+            snapshot(),
+            before,
+            "a Read Job rewrote the index: {command:?}"
+        );
 
-    ok(local_write(
-        &repo.path,
-        &["status", "--porcelain=v2", "-z"],
-        None,
-    ));
-    assert_ne!(
-        snapshot(),
-        before,
-        "control: a Local write Job refreshes the index"
-    );
+        ok(local_write(&repo.path, command, None));
+        assert_ne!(
+            snapshot(),
+            before,
+            "control: a Local write Job refreshes the index: {command:?}"
+        );
+    }
 }
 
 #[test]

@@ -22,7 +22,8 @@ const LAST_WORDS: Duration = Duration::from_secs(5);
 /// What a Job is, as far as spawning git goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobClass {
-    /// Only looks at the repository. Passes `--no-optional-locks`, so it never takes a lock.
+    /// Only looks at the repository. Passes `--no-optional-locks` and
+    /// `diff.autoRefreshIndex=false`, so it never takes a lock.
     Read,
     /// Changes the local repository.
     LocalWrite,
@@ -304,6 +305,9 @@ impl Git {
             // In a partial clone a read fetches what isn't there, and Git Credential Manager would
             // open a window for that, out of nowhere.
             cmd.args(["--no-optional-locks", "-c", "credential.interactive=false"]);
+            // `git diff` refreshes the index through `index.lock` whatever `--no-optional-locks`
+            // says, and a write that starts meanwhile fails on the lock.
+            cmd.args(["-c", "diff.autoRefreshIndex=false"]);
         }
         if let Some(editor) = invocation.sequence_editor {
             cmd.env("GIT_SEQUENCE_EDITOR", editor);
