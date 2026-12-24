@@ -319,3 +319,33 @@ fn a_directory_moved_onto_a_tracked_file_and_away_again_is_followed() {
         }
     }
 }
+
+/// On Windows a file being replaced can't be opened for a moment, and git reads nothing without its
+/// config.
+#[cfg(windows)]
+#[test]
+fn lists_that_met_the_config_being_replaced_are_read_again() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let mut sandbox = Sandbox::new(&[("a", "a\n")]);
+    assert_filesystem_events_available(&sandbox.repo);
+    sandbox.status();
+    let alone = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(sandbox.repo.join(".git/config"))
+        .unwrap();
+    sandbox.put("a", "changed\n");
+    let failed = |s: &Snapshot| matches!(s, Snapshot::Unstaged(list) if list.result.is_err());
+    sandbox.seen.extend(sandbox.harness.drain_until(failed));
+    drop(alone);
+    // The change comes while `status` waits. Seen red: with `status` taking the failed read for the
+    // last word.
+    let repo = sandbox.repo.clone();
+    let change = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        git(&repo, &["config", "cairn.test", "true"]);
+    });
+    assert_eq!(sandbox.status().unstaged, ["M a"]);
+    change.join().unwrap();
+}
