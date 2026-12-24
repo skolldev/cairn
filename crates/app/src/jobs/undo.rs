@@ -297,9 +297,13 @@ impl JobsView {
 
     /// The Jobs whose notice is up, unless it has nothing to offer any more.
     pub(super) fn noticed(&self, cx: &App) -> Vec<&JobSnapshot> {
-        self.notice
-            .iter()
-            .filter_map(|id| Some(&*self.jobs.get(id)?.job))
+        let seen = || self.notice.iter().filter_map(|id| self.jobs.get(id));
+        // All of them or none, or Undo would bring back some of the branches deleted together.
+        if seen().any(|seen| self.awaits_refs(seen, cx)) {
+            return Vec::new();
+        }
+        seen()
+            .map(|seen| &*seen.job)
             .filter(|job| !self.undos_of(job.id, cx).is_empty() || super::tells_of_links(job))
             .collect()
     }
@@ -314,10 +318,24 @@ impl JobsView {
         if repo.workdir() != Some(seen.job.workdir.as_path()) {
             return Vec::new();
         }
+        if self.awaits_refs(seen, cx) {
+            return Vec::new();
+        }
         let undo = (seen.job.undo())
             .filter(|undo| !seen.taken_back && stands(undo, refs))
             .into_iter();
         undo.chain(self.restores(&seen.job)).collect()
+    }
+
+    /// Whether the refs may still be from before this Job, so that nobody can tell yet if its way
+    /// back stands. Offering what does by then could be half of it, or an older Job's.
+    fn awaits_refs(&self, seen: &Seen, cx: &App) -> bool {
+        let repo = self.repo.read(cx);
+        let undo = seen.job.undo().filter(|_| !seen.taken_back);
+        let (Some(undo), Some(refs)) = (undo, repo.refs()) else {
+            return false;
+        };
+        !stands(&undo, refs) && seen.refs_at_end == repo.refs_generation()
     }
 
     /// What brings back the untracked files a Job replaced, unless that has been done.
@@ -357,6 +375,10 @@ impl JobsView {
     pub fn next_undo(&self, cx: &App) -> Option<TakeBack> {
         let repo = self.repo.read(cx);
         let refs = repo.refs()?;
+        let newest = self.history().find(|seen| self.is_here(seen, repo));
+        if newest.is_some_and(|newest| self.awaits_refs(newest, cx)) {
+            return None;
+        }
         let mut newest_move = true;
         let mut found = None;
         for seen in self.history().filter(|seen| self.is_here(seen, repo)) {
