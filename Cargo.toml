@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["spikes", "scripts/gpui-guard-fixture"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.100.0" # keep equal to rust-toolchain.toml
 publish = false
