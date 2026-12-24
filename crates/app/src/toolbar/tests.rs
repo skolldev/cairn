@@ -451,4 +451,7 @@ fn the_buttons_that_open_something_open_it(cx: &mut TestAppContext) {
             });
         }
     }
+    // Seen red: the button sending its action to what has the focus.
+    app.click_unfocused("settings:close");
+    assert!(!app.shown("settings"));
 }

@@ -513,7 +513,8 @@ fn the_next_step_of_a_rebase_starts_afresh(cx: &mut TestAppContext) {
             app.draw();
             app.shown("conflicts-continue")
         });
-        app.click("conflicts-continue");
+        // Seen red: the button sending its action to what has the focus.
+        app.click_unfocused("conflicts-continue");
     };
     app.hit_keys("enter 2");
     app.hit_keys(RESOLVE);

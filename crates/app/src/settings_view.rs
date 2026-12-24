@@ -463,8 +463,9 @@ impl Render for SettingsView {
                             .xsmall()
                             .icon(IconName::Close)
                             .tooltip_with_action("Close settings", &CloseFile, Some("Cairn"))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(CloseFile), cx);
+                            .on_click({
+                                let focus = self.focus.clone();
+                                move |_, window, cx| focus.dispatch_action(&CloseFile, window, cx)
                             }),
                     ),
             )

@@ -168,7 +168,8 @@ fn the_blame_of_an_open_diff_starts_at_its_line_and_copies_text(cx: &mut TestApp
     });
     app.waits_for("diff-counts:+11-1");
     app.click("diff-next");
-    app.click("diff-blame");
+    // Seen red, here and below: the button sending its action to what has the focus.
+    app.click_unfocused("diff-blame");
     app.waits_for("blame:119:make it better");
     app.strokes("j");
     // The removed line comes first in the diff, where the better one is in the file.
@@ -177,6 +178,26 @@ fn the_blame_of_an_open_diff_starts_at_its_line_and_copies_text(cx: &mut TestApp
     let copied = app.cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied, Some(format!("{line}\n")));
     assert_eq!(line, "line 111");
+    app.click_unfocused("blame-history");
+    app.waits_for("history");
+}
+
+#[gpui::test]
+fn the_history_button_of_a_diff_works_whatever_has_the_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = changed(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.waits_for("graph-row:1");
+    let source = DiffSource::Commit(id(&repo, "HEAD"));
+    app.workspace.update(app.cx, |workspace, cx| {
+        workspace.selection.update(cx, |selection, cx| {
+            selection.open_file(source, RepoPath::new("file.txt"), None, cx);
+        });
+    });
+    app.waits_for("diff-counts:+11-1");
+    // Seen red: the button sending its action to what has the focus.
+    app.click_unfocused("diff-history");
+    app.waits_for("history");
 }
 
 #[gpui::test]

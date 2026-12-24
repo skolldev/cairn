@@ -334,6 +334,12 @@ impl App<'_> {
         self.draw();
     }
 
+    /// Clicks while nothing has the focus, as for a moment after what had it is gone.
+    pub fn click_unfocused(&mut self, selector: &str) {
+        self.cx.update(|window, cx| window.blur(cx));
+        self.click(selector);
+    }
+
     /// Presses each key and lets it go, which is when a focused button acts.
     pub fn press(&mut self, keys: &'static str) {
         for key in keys.split(' ') {
