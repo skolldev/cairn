@@ -215,6 +215,9 @@ fn removing_an_entry_drops_it_from_the_file(cx: &mut TestAppContext) {
         let mut app = open_with_recent(cx, None, Some(f.store.clone()));
         app.draw();
         app.click(&format!("recent:empty:remove:{}", f.a.display()));
+        // Nor does it open, which would list it again. Seen red: without `stop_propagation`, the
+        // row under the button takes the click as well.
+        assert!(app.shown("welcome"));
         assert_eq!(app.recent(), std::slice::from_ref(&f.b));
     }
 

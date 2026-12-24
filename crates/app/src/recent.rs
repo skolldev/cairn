@@ -422,9 +422,11 @@ impl RecentView {
                                     .xsmall()
                                     .icon(IconName::Close)
                                     .tooltip("Remove from this list")
-                                    .on_click(
-                                        cx.listener(move |view, _, _, cx| view.remove(&remove, cx)),
-                                    ),
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        // Or the row under it opens what was just removed.
+                                        cx.stop_propagation();
+                                        view.remove(&remove, cx);
+                                    })),
                             ),
                     ),
             );
