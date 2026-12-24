@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cairn_repo::{
-    DiffRequest, FileChange, FileDiff, Intent, JobSnapshot, JobState, LocalWrite, RepoPath,
-    Snapshot,
+    ChangesSnapshot, DiffRequest, FileChange, FileDiff, Intent, JobSnapshot, JobState, LocalWrite,
+    RepoPath, Snapshot,
 };
 
 use super::{Harness, Status, changes, git, git_status, is_ended, job_of, open, path};
@@ -96,26 +96,30 @@ impl Sandbox {
     }
 
     /// Waits until the newest Staged, Unstaged and Untracked Snapshots say what `git status`
-    /// says, and returns that.
+    /// says, and returns that. One that couldn't be read says something else: on Windows a read
+    /// can meet `.git/config` just as git replaces it, and the next one follows from that change.
     #[track_caller]
     pub fn status(&mut self) -> Status {
         let expected = git_status(&self.repo);
+        let unread = |error: &String| vec![format!("couldn't be read: {error}")];
+        let list = |s: &ChangesSnapshot| s.result.as_ref().map_or_else(unread, |_| changes(s));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             self.seen.extend(self.harness.service.drain());
             let shown = Status {
                 staged: self.newest(|s| match s {
-                    Snapshot::Staged(s) => Some(changes(s)),
+                    Snapshot::Staged(s) => Some(list(s)),
                     _ => None,
                 }),
                 unstaged: self.newest(|s| match s {
-                    Snapshot::Unstaged(s) => Some(changes(s)),
+                    Snapshot::Unstaged(s) => Some(list(s)),
                     _ => None,
                 }),
                 untracked: self.newest(|s| match s {
-                    Snapshot::Untracked(s) => {
-                        Some(s.result.as_ref().unwrap().iter().map(path).collect())
-                    }
+                    Snapshot::Untracked(s) => Some(
+                        (s.result.as_ref())
+                            .map_or_else(unread, |paths| paths.iter().map(path).collect()),
+                    ),
                     _ => None,
                 }),
             };
