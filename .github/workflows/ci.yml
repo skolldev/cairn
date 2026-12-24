@@ -78,6 +78,8 @@ jobs:
         run: ./scripts/test-seen-red.sh
       - name: flake-hunt.py self-test
         run: ./scripts/test-flake-hunt.sh
+      - name: test-part.sh self-test, and CI runs every part
+        run: ./scripts/test-test-part.sh
       - name: Cache the small fixture
         uses: actions/cache@v4
         with:
@@ -252,13 +254,10 @@ jobs:
           fi
           echo 'No benchmark regressed in both comparisons'
 
+  # One job, because macOS runners are scarce. Windows does the same in parts, below.
   check:
-    name: fmt, clippy, test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    name: fmt, clippy, test (macos-latest)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
       - name: Install toolchain from rust-toolchain.toml
@@ -292,8 +291,89 @@ jobs:
           cargo clippy -p cairn-app --all-targets --features measure --locked -- -D warnings
           cargo test -p cairn-app --features measure --locked --no-fail-fast
       - name: No test hooks left running
-        if: ${{ always() && runner.os != 'Windows' }}
+        if: ${{ always() }}
         run: bash ./scripts/check-test-processes.sh
+
+  # What `check` does on macOS, in parts that run at the same time: starting git is slow on these
+  # runners, and one job took 19 minutes. Every part selects from the whole workspace, so that the
+  # dependencies get the same features everywhere and the one cache fits all.
+  windows:
+    name: windows ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: lint, window and unit tests
+          - part: tests with the Budget harness's probe
+          # Shares of the integration tests: see scripts/test-part.sh.
+          - part: 1/3
+          - part: 2/3
+          - part: 3/3
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: check
+          # The part that builds GPUI for both clippy and the tests has the most to keep.
+          save-if: ${{ github.ref == 'refs/heads/main' && startsWith(matrix.part, 'lint') }}
+      - name: Cache the small fixture
+        uses: actions/cache@v4
+        with:
+          path: ~/cairn-fixtures/ripgrep
+          key: fixture-ripgrep-${{ runner.os }}-${{ hashFiles('scripts/fixtures.sh') }}
+      - name: Fixtures
+        run: |
+          ./scripts/fixtures.sh small
+          ./scripts/fixtures.sh filters
+      - name: fmt
+        if: ${{ startsWith(matrix.part, 'lint') }}
+        run: cargo fmt --all --check
+      - name: clippy
+        if: ${{ startsWith(matrix.part, 'lint') }}
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Window and unit tests
+        if: ${{ startsWith(matrix.part, 'lint') }}
+        run: |
+          status=0
+          cargo test --workspace --locked --no-fail-fast --lib --bins -- --nocapture || status=$?
+          cargo test --workspace --locked --no-fail-fast --doc || status=$?
+          exit "$status"
+      # The Budget harness's probe builds only with this feature, and never ships.
+      - name: clippy and test, with the Budget harness's probe
+        if: ${{ startsWith(matrix.part, 'tests with') }}
+        run: |
+          cargo clippy -p cairn-app --all-targets --features measure --locked -- -D warnings
+          cargo test -p cairn-app --features measure --locked --no-fail-fast
+      - name: Integration tests
+        if: ${{ contains(matrix.part, '/') }}
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          selected="$(./scripts/test-part.sh "$PART")"
+          # shellcheck disable=SC2086 # one argument each
+          cargo test --workspace --locked --no-fail-fast $selected -- --nocapture
+
+  # The check that main requires, under the name it always had. It passes only if every part did:
+  # one that was skipped or cancelled counts as failed.
+  windows-passed:
+    name: fmt, clippy, test (windows-latest)
+    needs: windows
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every Windows part passed
+        env:
+          RESULT: ${{ needs.windows.result }}
+        run: |
+          echo "The Windows parts: $RESULT"
+          [ "$RESULT" = success ]
 
   # The oldest supported git is a tested claim: every test that runs git runs against
   # the oldest git itself. Linux, because building an old git from source is quickest there; the
