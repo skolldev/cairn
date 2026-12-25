@@ -6,7 +6,7 @@ use cairn_repo::{JobState, RepoPath};
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
 
 use super::*;
-use crate::testing::{App, git, open, repo_with_commit};
+use crate::testing::{App, Release, block_until, git, hook, open, repo_with_commit, slash};
 
 /// Forty numbered lines.
 fn numbered() -> Vec<String> {
@@ -43,6 +43,14 @@ impl App<'_> {
         self.until_diff("the diff is there", |view| {
             view.is_current() && view.shown.is_some()
         });
+    }
+
+    /// How many untracked files are listed, once the lists have been read.
+    fn untracked(&mut self) -> Option<usize> {
+        self.workspace.read_with(self.cx, |workspace, cx| {
+            let changes = workspace.repo.read(cx).changes();
+            changes.map(|changes| changes.untracked)
+        })
     }
 
     fn view<R>(&mut self, read: impl FnOnce(&DiffView) -> R) -> R {
@@ -317,6 +325,56 @@ fn a_line_of_an_untracked_file_is_staged_and_the_rest_is_left_unstaged(cx: &mut 
     app.until_diff("another line or two are staged", |view| {
         view.document().is_none_or(|document| document.added < 2)
     });
+}
+
+#[gpui::test]
+fn an_untracked_file_stays_open_while_its_lines_are_staged(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_commit(dir.path(), "slow");
+    std::fs::write(repo.join("new.txt"), "one\ntwo\nthree\n").unwrap();
+    // Once the line is in the index, git waits before the Job can end, and so does the read of the
+    // Unstaged list, which hashes the file. The untracked files are read meanwhile.
+    let (staged, release) = (dir.path().join("staged"), dir.path().join("release"));
+    let release = Release(release);
+    let wait = block_until(&release.0, dir.path());
+    let hooked = format!("touch '{}'\n{wait}", slash(&staged));
+    hook(&repo, "post-index-change", &hooked);
+    let filter = dir.path().join("filter.sh");
+    let index = slash(&repo.join(".git/index"));
+    let slow = format!("if grep -q new.txt '{index}'; then\n{wait}fi\ncat\n");
+    std::fs::write(&filter, slow).unwrap();
+    let command = format!("sh '{}'", slash(&filter));
+    git(&repo, &["config", "filter.slow.clean", &command]);
+    std::fs::write(repo.join(".git/info/attributes"), "new.txt filter=slow\n").unwrap();
+
+    let mut app = open(cx, Some(&repo));
+    app.until("the file is listed", |app| app.untracked() == Some(1));
+    app.open_diff(DiffSource::Untracked, "new.txt");
+    let row = app.row("two");
+    let at = app.gutter(row);
+    app.click_at(at, Modifiers::default());
+    // The window does nothing else until the untracked files have been read, so it hears of the
+    // Job and of them at once. Nothing says when that read has ended, and too short a wait only
+    // proves less.
+    app.cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !staged.exists() {
+        assert!(Instant::now() < deadline, "the line was never staged");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    app.until("it isn't untracked any more", |app| {
+        app.untracked() == Some(0)
+    });
+    assert!(app.view(|view| view.open.is_some()), "it was closed");
+
+    release.release();
+    app.until_diff("the rest is left", |view| {
+        view.document().is_some_and(|document| document.added == 2)
+    });
+    assert_eq!(app.changes(), ["+one", "+three"]);
 }
 
 #[gpui::test]

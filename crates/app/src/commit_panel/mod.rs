@@ -248,6 +248,13 @@ impl CommitPanel {
             .update(cx, |commit_box, cx| commit_box.commit_read(commit, cx));
     }
 
+    /// Hears of a Job before the lists that came with it are shown.
+    pub fn expect_moves(&mut self, job: &JobSnapshot, cx: &App) {
+        if let JobKind::Write(write) = &job.kind {
+            self.note_part_staged(write, &job.state, cx);
+        }
+    }
+
     fn note_part_staged(&mut self, write: &LocalWrite, state: &JobState, cx: &App) {
         let LocalWrite::ApplyPart {
             request,
@@ -280,9 +287,8 @@ impl CommitPanel {
         let said = self
             .commit_box
             .update(cx, |commit_box, cx| commit_box.record_job(job, cx));
-        if let JobKind::Write(write) = &job.kind {
-            self.note_part_staged(write, &job.state, cx);
-        }
+        // Again, now that the lists that came with it are shown.
+        self.expect_moves(job, cx);
         if let (JobKind::Write(write), JobState::Done(result)) = (&job.kind, &job.state)
             && self.workdir.as_ref() == Some(&job.workdir)
         {

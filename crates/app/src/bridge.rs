@@ -159,6 +159,14 @@ impl Bridge {
 
     fn apply(&mut self, snapshots: Vec<Snapshot>, window: &mut Window, cx: &mut Context<Self>) {
         let _span = tracing::debug_span!("bridge.drain", count = snapshots.len()).entered();
+        // The lists come first, and they can show what a Job did before anyone here has heard of it.
+        for snapshot in &snapshots {
+            if let Snapshot::Job(job) = snapshot {
+                self.views
+                    .status
+                    .update(cx, |view, cx| view.expect_moves(job, cx));
+            }
+        }
         for snapshot in snapshots {
             match snapshot {
                 Snapshot::Refs(refs) => {
