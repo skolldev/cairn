@@ -149,7 +149,18 @@ impl ConflictView {
                 )
                 .into_any_element()
         };
+        let now = cx.background_executor().now();
+        let resolved = (self.progress.as_ref()).map(|(_, resolved)| {
+            div()
+                .absolute()
+                .left_0()
+                .bottom(px(-1.))
+                .h(px(2.))
+                .w(gpui::relative(resolved.value(now)))
+                .bg(palette.success)
+        });
         div()
+            .relative()
             .flex_none()
             .flex()
             .flex_wrap()
@@ -186,6 +197,7 @@ impl ConflictView {
             )
             .children(self.counter(&palette, cx))
             .child(self.tools(cx))
+            .children(resolved)
     }
 
     /// How many conflicts are resolved, between the ways to the one before and the next.
@@ -487,7 +499,8 @@ impl ConflictView {
                 .px_2()
                 .overflow_hidden()
         };
-        let strong = if current { 0.16 } else { 0.07 };
+        let now = cx.background_executor().now();
+        let strong = if current { 0.16 } else { 0.07 } + 0.2 * self.settling(index, now);
         let line = palette
             .conflicted
             .opacity(if current { 0.55 } else { 0.25 });
@@ -869,6 +882,8 @@ pub(super) fn side_title(
         .h(px(26.))
         .px_2()
         .text_size(px(12.))
+        // The colour of its lines below, so that each column reads as one side.
+        .bg(palette.background.blend(color.opacity(0.1)))
         .tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx))
         .child(div().flex_none().size(px(8.)).rounded_full().bg(color))
         .child(

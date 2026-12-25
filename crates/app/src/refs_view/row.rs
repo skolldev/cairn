@@ -1,22 +1,37 @@
 //! How one row of the sidebar looks, and what the mouse does to it.
 
+use std::ops::Range;
+
 use cairn_repo::{Count, RefName};
 use gpui::{
-    AnyElement, AnyView, App, ClickEvent, Context, ElementId, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Styled, Window, div,
-    prelude::*, px,
+    AnyElement, AnyView, App, ClickEvent, Context, Div, ElementId, FontWeight, HighlightStyle,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Radians, Render,
+    SharedString, Styled, StyledText, Window, div, prelude::*, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 
-use super::rows::{Row, Section};
-use super::{ROW_HEIGHT, RefsView};
+use super::moves::Moves;
+use super::rows::{Row, Section, matched};
+use super::{INSET, ROW_HEIGHT, RefsView};
 use crate::icons::IconName;
 use crate::settings::Settings;
+use crate::theme;
 use crate::theme::ActivePalette;
 
-const INDENT: f32 = 14.;
+/// One step in. A chevron takes one too, so an icon stands right under the icon of its folder, and
+/// everything in a section under the section's title.
+const STEP: f32 = 16.;
+/// From the edge of a row's highlight to what is in it.
+const PAD: f32 = 4.;
+/// How much of a section's row is space above its title, which sets it off from the rows before.
+const ABOVE_SECTION: f32 = 4.;
+
+/// How far in the first thing in a row starts, from the edge of its highlight.
+pub(super) fn indent(row: &Row) -> f32 {
+    PAD + STEP * row.depth().map_or(0., |depth| depth as f32 + 1.)
+}
 
 /// A branch being dragged onto another.
 struct DraggedRef(RefName);
@@ -38,12 +53,13 @@ impl Render for DragChip {
                 h_flex()
                     .h(px(22.))
                     .px_2()
-                    .gap_1()
-                    .rounded_sm()
+                    .gap(px(6.))
+                    .rounded(px(6.))
                     .border_1()
-                    .border_color(palette.accent)
+                    .border_color(palette.border)
                     .bg(palette.raised)
-                    .text_size(px(12.))
+                    .shadow_md()
+                    .text_size(rems(0.8))
                     .text_color(palette.text)
                     .child(Icon::new(IconName::GitBranch).size(px(12.)))
                     .child(self.name.clone()),
@@ -73,6 +89,8 @@ impl RefsView {
     pub(super) fn render_row(
         &self,
         ix: usize,
+        needle: &str,
+        moves: Moves,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -83,19 +101,34 @@ impl RefsView {
         let selected = self.selected.contains(&id);
         let focused = self.focus.contains_focused(window, cx) || self.menu.is_some();
         let has_cursor = self.cursor.as_ref() == Some(&id);
-        let depth = row.depth().map_or(0., |depth| depth as f32 + 1.);
+        let is_section = matches!(row, Row::Section { .. });
+        // Selected rows that touch are one block, rounded only where it ends.
+        let many = selected && self.selected.len() > 1 && !is_section;
+        let joins = |ix: Option<usize>| {
+            let beside = ix.and_then(|ix| self.rows.get(ix));
+            many && beside.is_some_and(|row| {
+                !matches!(row, Row::Section { .. }) && self.selected.contains(&row.id())
+            })
+        };
+        let (joins_above, joins_below) = (joins(ix.checked_sub(1)), joins(Some(ix + 1)));
         let element = h_flex()
             .id(ElementId::Name(SharedString::from(id)))
             .debug_selector(|| selector)
             .size_full()
-            .pl(px(4. + INDENT * depth))
-            .pr_1()
+            .top(px(moves.shift(ix)))
+            // Its border has the other pixel.
+            .pl(px(indent(row) - 1.))
+            .pr(px(PAD - 1.))
             .gap(px(6.))
-            .rounded_sm()
+            .when(!joins_above, |row| row.rounded_t(px(6.)))
+            .when(!joins_below, |row| row.rounded_b(px(6.)))
             .border_1()
             .border_color(gpui::transparent_black())
             .whitespace_nowrap()
-            .when(!selected, |row| row.hover(|row| row.bg(palette.row_hover)))
+            .when(!selected, |row| {
+                row.hover(|row| row.bg(palette.row_hover))
+                    .active(|row| row.bg(palette.button))
+            })
             .when(selected && focused, |row| row.bg(palette.row_selected))
             .when(selected && !focused, |row| row.bg(palette.button))
             .when(has_cursor && focused && self.selected.len() > 1, |row| {
@@ -106,13 +139,20 @@ impl RefsView {
                 section,
                 count,
                 open,
-            } => self.section_row(element, *section, *count, *open, cx),
+            } => {
+                let chevron = chevron(*open, moves.turn(ix), cx);
+                self.section_row(element, *section, *count, chevron, cx)
+            }
             Row::Folder {
-                label, open, count, ..
+                prefix,
+                label,
+                open,
+                count,
+                ..
             } => {
                 let remote = self.remote_of(row).is_some();
                 let element = element
-                    .child(self.chevron(*open, cx))
+                    .child(chevron(*open, moves.turn(ix), cx))
                     .child(icon(
                         if remote {
                             IconName::Cloud
@@ -123,34 +163,20 @@ impl RefsView {
                         },
                         palette.muted,
                     ))
-                    .child(label_of(label.clone()));
+                    .child(marked_label(label, short_prefix(prefix), needle, cx));
                 if *open {
                     element
                 } else {
-                    element.child(
-                        div()
-                            .flex_none()
-                            .pr_1()
-                            .text_size(px(11.))
-                            .text_color(palette.muted)
-                            .child(count.to_string()),
-                    )
+                    element.child(aside(count.to_string(), cx))
                 }
             }
-            Row::Ref { .. } => self.ref_row(element, row, cx),
-            Row::Worktree(worktree) => self.worktree_row(element, worktree, cx),
-            Row::Submodule(submodule) => self.submodule_row(element, submodule, cx),
+            Row::Ref { .. } => self.ref_row(element, row, needle, moves, cx),
+            Row::Worktree(worktree) => self.worktree_row(element, worktree, needle, cx),
+            Row::Submodule(submodule) => self.submodule_row(element, submodule, needle, cx),
             Row::Stash { index, message, .. } => element
                 .child(icon(IconName::Archive, palette.muted))
-                .child(label_of(message.clone()))
-                .child(
-                    div()
-                        .flex_none()
-                        .pr_1()
-                        .text_size(px(11.))
-                        .text_color(palette.muted)
-                        .child(index.to_string()),
-                )
+                .child(marked_label(message, message, needle, cx))
+                .child(aside(index.to_string(), cx))
                 .when(self.menu.is_none(), |row| {
                     let text = format!("stash@{{{index}}}: {message}");
                     row.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
@@ -177,7 +203,8 @@ impl RefsView {
         div()
             .w_full()
             .h(px(ROW_HEIGHT))
-            .px_1()
+            .px(px(INSET))
+            .when(is_section, |row| row.pt(px(ABOVE_SECTION)))
             .child(element)
             .into_any_element()
     }
@@ -206,24 +233,12 @@ impl RefsView {
         }
     }
 
-    fn chevron(&self, open: bool, cx: &Context<Self>) -> impl IntoElement {
-        let chevron = if open {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
-        };
-        Icon::new(chevron)
-            .size(px(12.))
-            .flex_none()
-            .text_color(cx.palette().muted)
-    }
-
     fn section_row(
         &self,
         element: gpui::Stateful<gpui::Div>,
         section: Section,
         count: usize,
-        open: bool,
+        chevron: impl IntoElement,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let palette = cx.palette().clone();
@@ -267,17 +282,25 @@ impl RefsView {
                     Section::Submodules => operations.update_submodules(Vec::new(), window, cx),
                 }
             });
+        let group = SharedString::from(format!("section:{title}"));
         element
+            .group(group.clone())
             .text_color(palette.muted)
-            .child(self.chevron(open, cx))
+            .child(chevron)
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(12.))
+                    .text_size(rems(0.8))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
-            .child(div().flex_1().text_size(px(11.)).child(count.to_string()))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(rems(0.73))
+                    .font_features(theme::figures())
+                    .child(count.to_string()),
+            )
             .children(hidden.then(|| {
                 div()
                     .id("hidden")
@@ -285,13 +308,26 @@ impl RefsView {
                     .child(icon(IconName::EyeOff, palette.muted))
                     .tooltip(|window, cx| Tooltip::new("Hidden in the graph").build(window, cx))
             }))
-            .child(button)
+            .child(
+                // Quiet until the pointer is near. Where there is nothing yet, adding the first is
+                // what the row is for.
+                div()
+                    .flex_none()
+                    .when(count > 0, |button| {
+                        button
+                            .opacity(0.55)
+                            .group_hover(group, |button| button.opacity(1.))
+                    })
+                    .child(button),
+            )
     }
 
     fn ref_row(
         &self,
         element: gpui::Stateful<gpui::Div>,
         row: &Row,
+        needle: &str,
+        moves: Moves,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let Row::Ref {
@@ -331,7 +367,7 @@ impl RefsView {
                 div()
                     .debug_selector(|| selector)
                     .flex_none()
-                    .pr_1()
+                    .pr(px(PAD))
                     .child(icon(IconName::CloudOff, palette.muted))
                     .into_any_element(),
             )
@@ -345,14 +381,20 @@ impl RefsView {
                     .join(" ");
                 let selector = format!("sidebar:counts:{name}:{text}");
                 (!text.is_empty()).then(|| {
-                    div()
+                    h_flex()
                         .debug_selector(|| selector)
                         .flex_none()
-                        .px_1()
-                        .rounded_sm()
-                        .bg(palette.button)
-                        .text_size(px(11.))
-                        .text_color(palette.muted)
+                        .h(px(16.))
+                        .min_w(px(22.))
+                        .justify_center()
+                        .px(px(5.))
+                        .rounded(px(8.))
+                        // A tint, because the row behind it can be selected.
+                        .bg(palette.muted.opacity(0.14))
+                        .text_size(rems(0.73))
+                        .font_weight(FontWeight::NORMAL)
+                        .font_features(theme::figures())
+                        .text_color(palette.text.opacity(0.8))
                         .child(text)
                         .into_any_element()
                 })
@@ -360,12 +402,15 @@ impl RefsView {
         };
         let element = if *current {
             let marker = format!("sidebar:current:{name}");
+            let (left, top) = moves.mark;
             element
                 .text_color(palette.accent)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(
                     div()
                         .debug_selector(|| marker)
+                        .left(px(left))
+                        .top(px(top))
                         .child(icon(IconName::CircleDot, palette.accent)),
                 )
         } else {
@@ -379,6 +424,7 @@ impl RefsView {
             div()
                 .debug_selector(|| selector)
                 .flex_none()
+                .when(badge.is_none(), |mark| mark.pr(px(PAD)))
                 .child(icon(IconName::FolderTree, palette.muted))
         });
         let lines = [
@@ -388,7 +434,7 @@ impl RefsView {
             Some(format!("At {}", commit.short(10))),
         ];
         let element = element
-            .child(label_of(label.clone()))
+            .child(marked_label(label, name.short(), needle, cx))
             .children(mark)
             .children(badge)
             // Over an open menu it would cover the menu's items.
@@ -462,13 +508,70 @@ pub(super) fn described(lines: Vec<String>) -> impl Fn(&mut Window, &mut App) ->
     }
 }
 
+/// Points down while what it stands for is open. `turn` is how far it still has to turn there.
+fn chevron(open: bool, turn: Option<Radians>, cx: &App) -> Div {
+    let name = if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    };
+    let mut chevron = Icon::new(name).size(px(12.)).text_color(cx.palette().muted);
+    if let Some(turn) = turn {
+        chevron = chevron.rotate(turn);
+    }
+    // With the row's gap, one step.
+    div().flex_none().w(px(STEP - 6.)).child(chevron)
+}
+
+/// A number or a word at the end of a row. What is in a pill ends at the same place.
+pub(super) fn aside(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .pr(px(5.))
+        .text_size(rems(0.73))
+        .font_features(theme::figures())
+        .text_color(cx.palette().muted)
+        .child(text.into())
+}
+
+/// A folder's part of the names in it, as the filter sees them: `origin/claude/`.
+fn short_prefix(prefix: &str) -> &str {
+    ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .find_map(|root| prefix.strip_prefix(root))
+        .unwrap_or(prefix)
+}
+
 /// A name that gives way when the row is too narrow, in its middle: branches often differ
 /// only at the end.
-pub(super) fn label_of(text: impl Into<SharedString>) -> impl IntoElement {
+pub(super) fn label_of(text: impl IntoElement) -> impl IntoElement {
     div()
         .flex_1()
         .min_w_0()
         .truncate()
         .text_ellipsis_middle()
-        .child(text.into())
+        .child(text)
+}
+
+/// A name with the part marked that the filter found. `whole` is what the filter looked in, and
+/// `label` the end of it that the row shows.
+pub(super) fn marked_label(label: &str, whole: &str, needle: &str, cx: &App) -> AnyElement {
+    let text = SharedString::from(label.to_owned());
+    match matched(label, whole, needle) {
+        Some(found) => label_of(marked(text, found, cx)).into_any_element(),
+        None => label_of(text).into_any_element(),
+    }
+}
+
+/// `text` with a mark behind the part in `found`, no taller than the text needs.
+pub(super) fn marked(text: SharedString, found: Range<usize>, cx: &App) -> Div {
+    let palette = cx.palette();
+    let mark = HighlightStyle {
+        color: Some(palette.text),
+        background_color: Some(palette.accent.opacity(0.28)),
+        ..Default::default()
+    };
+    div()
+        .line_height(px(18.))
+        .child(StyledText::new(text).with_highlights([(found, mark)]))
 }

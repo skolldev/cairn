@@ -16,8 +16,8 @@ use gpui::{
 };
 use gpui_component::Sizable;
 use gpui_component::button::Button;
-use gpui_component::spinner::Spinner;
 
+use crate::jobs::signs;
 use crate::theme::ActivePalette;
 
 /// One tab of the window, for as long as the window is open. Never given out twice.
@@ -322,7 +322,7 @@ pub fn waiting_strip(message: &'static str, job: &JobSnapshot, cx: &App) -> gpui
         .bg(palette.panel)
         .border_b_1()
         .border_color(palette.border)
-        .child(Spinner::new().small().color(palette.accent))
+        .child(signs::running(px(14.), palette.accent))
         .child(div().flex_none().child(message))
         .child(
             div()

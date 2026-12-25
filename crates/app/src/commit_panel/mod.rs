@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cairn_repo::{
-    ChangeKind, ChangesSnapshot, CommitSnapshot, DiffBody, DiffRequest, DiffSource, InProgress,
-    Intent, JobKind, JobSnapshot, JobState, LocalWrite, PatchTarget, RepoPath, Side,
+    ChangeKind, ChangesSnapshot, CommitSnapshot, DiffBody, DiffRequest, DiffSource, Head,
+    InProgress, Intent, JobKind, JobSnapshot, JobState, LocalWrite, PatchTarget, RepoPath, Side,
     UntrackedDirectory, UntrackedInSnapshot, UntrackedSnapshot,
 };
 use gpui::{
@@ -31,9 +31,11 @@ use gpui_component::{
 
 use crate::actions;
 use crate::file_list::{self, FileItem, FileList, FileListEvent};
+use crate::icons::CAIRN;
 use crate::operations::Operations;
 use crate::repo_model::RepoModel;
 use crate::selection::{SaveFile, Selected, Selection, WorkOnFile};
+use crate::theme;
 use crate::theme::ActivePalette;
 use commit_box::{CommitBox, Counts};
 
@@ -246,6 +248,13 @@ impl CommitPanel {
             .update(cx, |commit_box, cx| commit_box.commit_read(commit, cx));
     }
 
+    /// Hears of a Job before the lists that came with it are shown.
+    pub fn expect_moves(&mut self, job: &JobSnapshot, cx: &App) {
+        if let JobKind::Write(write) = &job.kind {
+            self.note_part_staged(write, &job.state, cx);
+        }
+    }
+
     fn note_part_staged(&mut self, write: &LocalWrite, state: &JobState, cx: &App) {
         let LocalWrite::ApplyPart {
             request,
@@ -278,9 +287,8 @@ impl CommitPanel {
         let said = self
             .commit_box
             .update(cx, |commit_box, cx| commit_box.record_job(job, cx));
-        if let JobKind::Write(write) = &job.kind {
-            self.note_part_staged(write, &job.state, cx);
-        }
+        // Again, now that the lists that came with it are shown.
+        self.expect_moves(job, cx);
         if let (JobKind::Write(write), JobState::Done(result)) = (&job.kind, &job.state)
             && self.workdir.as_ref() == Some(&job.workdir)
         {
@@ -379,6 +387,9 @@ impl CommitPanel {
             self.expanded.clear();
             self.asked.clear();
             self.moving.clear();
+            for list in [&self.unstaged_list, &self.staged_list] {
+                list.update(cx, |list, _| list.forget());
+            }
             self.open_in = None;
             self.fill_lists(cx);
         }
@@ -615,6 +626,13 @@ impl CommitPanel {
     ) {
         self.moving
             .extend(paths.iter().cloned().map(|path| (path, false)));
+        let to = match list {
+            List::Staged => &self.unstaged_list,
+            _ => &self.staged_list,
+        };
+        // Taken back, a rename is two files again.
+        let come = self.list(list).read(cx).with_origins(&paths);
+        to.update(cx, |to, cx| to.expect(come, cx));
         let open = self.open_file(cx).map(|(_, file)| file);
         let leaves = open
             .as_ref()
@@ -649,11 +667,18 @@ impl CommitPanel {
             for (path, ended) in &mut self.moving {
                 *ended |= touched(path);
             }
+            // A file staged in part was there all along, so no new row says where the rest went.
+            for list in [&self.unstaged_list, &self.staged_list] {
+                list.update(cx, |list, cx| list.land(cx));
+            }
             return;
         }
         self.moving.retain(|path, _| !touched(path));
         for list in [&self.unstaged_list, &self.staged_list] {
-            list.update(cx, |list, cx| list.stay(touched, cx));
+            list.update(cx, |list, cx| {
+                list.stay(touched, cx);
+                list.forget();
+            });
         }
     }
 }
@@ -722,8 +747,7 @@ fn resolve_buttons(
         side,
     };
     h_flex()
-        .pl(px(28.))
-        .pr_1()
+        .pl(px(30.))
         .gap_1()
         .overflow_hidden()
         .child(button(
@@ -869,14 +893,16 @@ fn heading(title: &'static str, count: Option<usize>, cx: &App) -> gpui::Div {
     h_flex()
         .flex_none()
         .h(px(28.))
-        .pl(px(10.))
-        .pr_1()
-        .gap(px(6.))
+        .pl_3()
+        // A button's text ends where the rows do.
+        .pr_2()
+        .gap_2()
         .text_xs()
         .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
         .children(count.map(|count| {
             div()
                 .debug_selector(move || format!("count:{title}:{count}"))
+                .font_features(theme::figures())
                 .text_color(palette.muted)
                 .child(count.to_string())
         }))
@@ -889,7 +915,7 @@ fn unread(what: &'static str, error: &str, cx: &App) -> AnyElement {
     v_flex()
         .debug_selector(move || format!("unread:{what}"))
         .flex_none()
-        .px(px(10.))
+        .px_3()
         .py_1()
         .gap_1()
         .child(
@@ -905,13 +931,33 @@ fn unread(what: &'static str, error: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A line where a list has nothing to show.
-fn quiet(text: &'static str, cx: &App) -> AnyElement {
+/// Where a list hasn't been read yet.
+fn reading(cx: &App) -> AnyElement {
     div()
-        .px(px(10.))
+        .px_3()
         .py_1()
         .text_color(cx.palette().muted)
-        .child(text)
+        .child("Reading…")
+        .into_any_element()
+}
+
+/// Over a list that has nothing in it, which still takes drops and keeps the focus: why, and what
+/// to do about it.
+fn nothing(why: &'static str, what_to_do: Option<&'static str>, cx: &App) -> AnyElement {
+    let palette = cx.palette();
+    v_flex()
+        .absolute()
+        .inset_0()
+        // The eye takes the middle to be a little higher than it is.
+        .pb(px(20.))
+        .px_3()
+        .gap_1()
+        .items_center()
+        .justify_center()
+        .text_center()
+        .text_color(palette.muted)
+        .child(why)
+        .children(what_to_do.map(|hint| div().text_xs().child(hint)))
         .into_any_element()
 }
 
@@ -932,12 +978,12 @@ impl CommitPanel {
             ),
         ];
         let read = self.unstaged.is_some() && self.untracked.is_some();
-        let nothing = if !self.staged_list.read(cx).items().is_empty() {
-            "Everything is staged"
-        } else if !self.conflicts_list.read(cx).items().is_empty() {
-            "Nothing else has changed"
-        } else {
-            "Nothing has changed"
+        let conflicts = !self.conflicts_list.read(cx).items().is_empty();
+        let why = match (self.staged_list.read(cx).items().is_empty(), conflicts) {
+            (false, false) => "Everything is staged",
+            (false, true) => "Everything else is staged",
+            (true, true) => "Nothing else has changed",
+            (true, false) => "Nothing has changed",
         };
         let failed = errors.iter().any(Option::is_some);
         v_flex()
@@ -964,7 +1010,7 @@ impl CommitPanel {
                     .child(self.unstaged_list.clone())
                     .into_any_element()
             } else if !read {
-                quiet("Reading…", cx)
+                reading(cx)
             } else if failed {
                 div().into_any_element()
             } else {
@@ -974,7 +1020,7 @@ impl CommitPanel {
                     .min_h_0()
                     .relative()
                     .child(self.unstaged_list.clone())
-                    .child(div().absolute().top_0().child(quiet(nothing, cx)))
+                    .child(nothing(why, None, cx))
                     .into_any_element()
             })
     }
@@ -1005,15 +1051,16 @@ impl CommitPanel {
                     .min_h_0()
                     .relative()
                     .child(self.staged_list.clone())
-                    .when(count == 0 && !failed, |list| {
-                        list.child(div().absolute().top_0().child(quiet(
-                            if read {
-                                "Nothing is staged"
-                            } else {
-                                "Reading…"
-                            },
+                    .when(count == 0 && !read, |list| {
+                        list.child(div().absolute().top_0().child(reading(cx)))
+                    })
+                    .when(count == 0 && read && !failed, |list| {
+                        let files = self.unstaged_list.read(cx).count() > 0;
+                        list.child(nothing(
+                            "Nothing is staged",
+                            files.then_some("Space stages a file, or drop it here."),
                             cx,
-                        )))
+                        ))
                     }),
             )
     }
@@ -1056,25 +1103,49 @@ impl CommitPanel {
     }
 }
 
+impl CommitPanel {
+    /// Nothing is left to do here, which is good news.
+    fn clean(&self, cx: &App) -> AnyElement {
+        let palette = cx.palette();
+        let repo = self.operations.repo().read(cx);
+        let head = repo.refs().map(|refs| &refs.head);
+        let (title, more) = if matches!(repo.in_progress(), Some(InProgress::Merge)) {
+            // git makes this commit even so: it says that the other branch is merged.
+            (
+                "The merge is ready to commit",
+                "It leaves the files as in the last commit.",
+            )
+        } else if matches!(head, Some(Head::Branch { target: None, .. })) {
+            ("Nothing to commit", "There are no files here yet.")
+        } else {
+            ("Nothing to commit", "The files are as in the last commit.")
+        };
+        v_flex()
+            .debug_selector(|| "status:clean".to_owned())
+            .flex_1()
+            .min_h_0()
+            .px_3()
+            .items_center()
+            .justify_center()
+            .text_center()
+            .child(
+                gpui::svg()
+                    .path(CAIRN)
+                    .size(px(36.))
+                    .mb_3()
+                    .text_color(palette.muted.opacity(0.55)),
+            )
+            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(title))
+            .child(div().mt_1().text_xs().text_color(palette.muted).child(more))
+            .into_any_element()
+    }
+}
+
 impl Render for CommitPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
         let lists = if self.is_clean(cx) {
-            v_flex()
-                .debug_selector(|| "status:clean".to_owned())
-                .flex_1()
-                .min_h_0()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .child("Nothing to commit")
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(palette.muted)
-                        .child("The files are as in the last commit."),
-                )
-                .into_any_element()
+            self.clean(cx)
         } else {
             v_flex()
                 .flex_1()

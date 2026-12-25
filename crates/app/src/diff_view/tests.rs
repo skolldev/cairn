@@ -6,7 +6,7 @@ use cairn_repo::{JobState, RepoPath};
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px, size};
 
 use super::*;
-use crate::testing::{App, git, open, repo_with_commit};
+use crate::testing::{App, Release, block_until, git, hook, open, repo_with_commit, slash};
 
 /// Forty numbered lines.
 fn numbered() -> Vec<String> {
@@ -43,6 +43,14 @@ impl App<'_> {
         self.until_diff("the diff is there", |view| {
             view.is_current() && view.shown.is_some()
         });
+    }
+
+    /// How many untracked files are listed, once the lists have been read.
+    fn untracked(&mut self) -> Option<usize> {
+        self.workspace.read_with(self.cx, |workspace, cx| {
+            let changes = workspace.repo.read(cx).changes();
+            changes.map(|changes| changes.untracked)
+        })
     }
 
     fn view<R>(&mut self, read: impl FnOnce(&DiffView) -> R) -> R {
@@ -317,6 +325,56 @@ fn a_line_of_an_untracked_file_is_staged_and_the_rest_is_left_unstaged(cx: &mut 
     app.until_diff("another line or two are staged", |view| {
         view.document().is_none_or(|document| document.added < 2)
     });
+}
+
+#[gpui::test]
+fn an_untracked_file_stays_open_while_its_lines_are_staged(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo_with_commit(dir.path(), "slow");
+    std::fs::write(repo.join("new.txt"), "one\ntwo\nthree\n").unwrap();
+    // Once the line is in the index, git waits before the Job can end, and so does the read of the
+    // Unstaged list, which hashes the file. The untracked files are read meanwhile.
+    let (staged, release) = (dir.path().join("staged"), dir.path().join("release"));
+    let release = Release(release);
+    let wait = block_until(&release.0, dir.path());
+    let hooked = format!("touch '{}'\n{wait}", slash(&staged));
+    hook(&repo, "post-index-change", &hooked);
+    let filter = dir.path().join("filter.sh");
+    let index = slash(&repo.join(".git/index"));
+    let slow = format!("if grep -q new.txt '{index}'; then\n{wait}fi\ncat\n");
+    std::fs::write(&filter, slow).unwrap();
+    let command = format!("sh '{}'", slash(&filter));
+    git(&repo, &["config", "filter.slow.clean", &command]);
+    std::fs::write(repo.join(".git/info/attributes"), "new.txt filter=slow\n").unwrap();
+
+    let mut app = open(cx, Some(&repo));
+    app.until("the file is listed", |app| app.untracked() == Some(1));
+    app.open_diff(DiffSource::Untracked, "new.txt");
+    let row = app.row("two");
+    let at = app.gutter(row);
+    app.click_at(at, Modifiers::default());
+    // The window does nothing else until the untracked files have been read, so it hears of the
+    // Job and of them at once. Nothing says when that read has ended, and too short a wait only
+    // proves less.
+    app.cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !staged.exists() {
+        assert!(Instant::now() < deadline, "the line was never staged");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    app.until("it isn't untracked any more", |app| {
+        app.untracked() == Some(0)
+    });
+    assert!(app.view(|view| view.open.is_some()), "it was closed");
+
+    release.release();
+    app.until_diff("the rest is left", |view| {
+        view.document().is_some_and(|document| document.added == 2)
+    });
+    assert_eq!(app.changes(), ["+one", "+three"]);
 }
 
 #[gpui::test]
@@ -720,4 +778,144 @@ fn a_diff_too_large_to_show_can_be_shown_anyway(cx: &mut TestAppContext) {
     // The next file asks for no more than usual.
     app.open_diff(DiffSource::Unstaged, "file.txt");
     assert!(!app.view(|view| view.open.as_ref().unwrap().unlimited));
+}
+
+/// `file.txt` with a change every ten lines, and a hundred new lines before the last of them.
+fn many_changes(parent: &Path) -> PathBuf {
+    let repo = repo_with_commit(parent, "many");
+    let mut lines: Vec<String> = (1..=300).map(|line| format!("line {line}\n")).collect();
+    std::fs::write(repo.join("file.txt"), lines.concat()).unwrap();
+    git(&repo, &["commit", "--quiet", "-am", "many"]);
+    for at in (4..200).step_by(10) {
+        lines[at] = format!("changed {at}\n");
+    }
+    lines[290] = "last\n".to_owned();
+    let new = (0..100).map(|line| format!("new {line}\n"));
+    lines.splice(250..250, new);
+    std::fs::write(repo.join("file.txt"), lines.concat()).unwrap();
+    repo
+}
+
+/// Lets this much time pass, and draws the frame that was asked for.
+fn later(app: &mut App, ms: u64) {
+    let clock = app.cx.executor();
+    clock.advance_clock(Duration::from_millis(ms));
+    app.cx.update(|window, cx| window.simulate_next_frame(cx));
+    app.draw();
+}
+
+fn scrolled(app: &mut App) -> f64 {
+    app.view(|view| view.scroll.y())
+}
+
+fn wheel(app: &mut App, by: f32) {
+    let position = app.view(|view| view.scroll.viewport().center());
+    app.cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-by))),
+        ..Default::default()
+    });
+    app.draw();
+}
+
+/// Scrolls until the next change is just out of view, and goes there with the key. Gives its row.
+fn glide_to_the_next(app: &mut App) -> usize {
+    later(app, 300);
+    let down = app.view(|view| {
+        let row = view.cursor.expect("a current line");
+        let from_top = view.geometry.top(row) - view.scroll.y();
+        view.scroll.height() - 60. - from_top
+    });
+    wheel(app, -down as f32);
+    let next = app.view(|view| {
+        let changes = &view.document().expect("rows").changes;
+        let after = |change: &&document::Change| Some(change.rows.start) > view.cursor;
+        changes.iter().find(after).expect("one more").rows.start
+    });
+    app.press_keys("n");
+    assert!(is_gliding(app));
+    next
+}
+
+/// Whether the next frame will be scrolled further than this one, by no doing of the user.
+fn is_gliding(app: &mut App) -> bool {
+    app.view(|view| view.scroll.is_gliding())
+}
+
+#[gpui::test]
+fn the_next_change_is_glided_to_unless_it_is_far_or_the_key_is_held(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = many_changes(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let diff = app.workspace.read_with(app.cx, |w, _| w.diff.clone());
+    let focus = diff.read_with(app.cx, |diff, _| diff.focus.clone());
+    app.cx.update(|window, cx| window.focus(&focus, cx));
+    app.draw();
+    assert_eq!(scrolled(&mut app), 0.);
+    app.press_keys("n n n n n n n");
+    later(&mut app, 300);
+
+    let from_top = |app: &mut App, row| app.view(|v| v.geometry.top(row) - v.scroll.y());
+    let next = glide_to_the_next(&mut app);
+    let start = scrolled(&mut app);
+    later(&mut app, 40);
+    let midway = scrolled(&mut app);
+    later(&mut app, 200);
+    let end = scrolled(&mut app);
+    assert!(
+        start < midway && midway < end,
+        "{start}, {midway}, then {end}"
+    );
+    // Seen red: the current line going along with what is in view on the way there.
+    assert_eq!(app.view(|view| view.cursor), Some(next));
+    assert!(!is_gliding(&mut app), "it goes on when it is there");
+    let place = from_top(&mut app, next);
+
+    // While the key is held each press after the first is there at once. Seen red: `again` left out
+    // of `glide_to`.
+    glide_to_the_next(&mut app);
+    for _ in 0..4 {
+        later(&mut app, 30);
+        app.press_keys("n");
+        assert!(!is_gliding(&mut app), "a held key lags behind");
+    }
+
+    // The wheel scrolls on from there, however early it is turned. Seen red: `by` counting from
+    // where the view is just then.
+    let next = glide_to_the_next(&mut app);
+    later(&mut app, 20);
+    wheel(&mut app, 3.);
+    assert!(!is_gliding(&mut app));
+    assert_eq!(from_top(&mut app, next), place - 3.);
+
+    // Past the hundred new lines nothing on screen would be in view on both ends.
+    app.press_keys("end");
+    app.press_keys("p");
+    later(&mut app, 300);
+    let before = scrolled(&mut app);
+    app.press_keys("p");
+    // Seen red: any distance glided over.
+    assert!(!is_gliding(&mut app));
+    let by = before - scrolled(&mut app);
+    assert!(by >= app.view(|view| view.scroll.height()), "only {by}");
+}
+
+#[gpui::test]
+fn less_motion_goes_to_the_next_change_at_once(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = many_changes(dir.path());
+    let mut app = open(cx, Some(&repo));
+    app.cx.update(|_, cx| cx.set_reduce_motion(true));
+    app.open_diff(DiffSource::Unstaged, "file.txt");
+    let diff = app.workspace.read_with(app.cx, |w, _| w.diff.clone());
+    let focus = diff.read_with(app.cx, |diff, _| diff.focus.clone());
+    app.cx.update(|window, cx| window.focus(&focus, cx));
+    app.draw();
+    while scrolled(&mut app) == 0. {
+        later(&mut app, 300);
+        app.press_keys("n");
+        // Seen red: `still` left out of `glide_to`.
+        assert!(!is_gliding(&mut app));
+    }
 }

@@ -60,7 +60,13 @@ impl Item {
         menu: PopupMenu,
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> PopupMenu {
-        let icon = Icon::new(self.icon).small();
+        // Quieter than the words, which are what is read. What destroys something stays red.
+        let strength = match (&self.unless, self.danger) {
+            (Some(_), _) => 0.5,
+            (None, true) => 1.,
+            (None, false) => 0.65,
+        };
+        let icon = Icon::new(self.icon).small().opacity(strength);
         if let Some(reason) = self.unless {
             let label = self.label.clone();
             let named = format!("{label}: {reason}");

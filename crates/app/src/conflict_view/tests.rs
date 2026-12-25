@@ -538,3 +538,69 @@ fn the_next_step_of_a_rebase_starts_afresh(cx: &mut TestAppContext) {
     let log = git(&repo, &["log", "--format=%s", "-3"]);
     assert_eq!(log, "Second on topic\nOn topic\nOn main\n");
 }
+
+/// Lets this much time pass, and draws a frame.
+fn later(app: &mut App, ms: u64) {
+    let clock = app.cx.executor();
+    clock.advance_clock(std::time::Duration::from_millis(ms));
+    app.draw();
+}
+
+/// How far the sides are scrolled, and the result.
+fn scrolled(app: &mut App) -> (f64, f64) {
+    let editor = app.ready(|ready| ready.draft.editor.clone());
+    let result = editor.read_with(app.cx, |editor, _| -editor.scroll_y_f64());
+    (app.conflict(|view| view.scroll.y()), result)
+}
+
+#[gpui::test]
+fn the_next_conflict_is_glided_to_by_both_parts(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let side = |word: &str| {
+        let lines = (0..120).map(|line| match line {
+            20 | 30 | 80 => format!("{word} {line}\n"),
+            line => format!("{line}\n"),
+        });
+        lines.collect::<String>()
+    };
+    let (base, main, topic) = (side("base"), side("main"), side("topic"));
+    let repo = merging(
+        dir.path(),
+        &[("a.txt", &base)],
+        &[("a.txt", &main)],
+        &[("a.txt", &topic)],
+    );
+    let mut app = open(cx, Some(&repo));
+    app.open_conflict("a.txt");
+    // A file opens where it is to be read, and nothing is on its way there.
+    let start = scrolled(&mut app);
+    assert!(start.0 > 0. && start.1 > 0.);
+    later(&mut app, 60);
+    // Seen red: `show` gliding to the first conflict.
+    assert_eq!(scrolled(&mut app), start);
+
+    app.hit_keys("enter n");
+    // Seen red: the result there at once.
+    assert_eq!(scrolled(&mut app), start);
+    later(&mut app, 30);
+    let midway = scrolled(&mut app);
+    later(&mut app, 300);
+    let end = scrolled(&mut app);
+    assert!(
+        start.0 < midway.0 && midway.0 < end.0,
+        "the sides: {start:?}, {midway:?}, then {end:?}"
+    );
+    assert!(
+        start.1 < midway.1 && midway.1 < end.1,
+        "the result: {start:?}, {midway:?}, then {end:?}"
+    );
+    later(&mut app, 300);
+    assert_eq!(scrolled(&mut app), end);
+
+    // The last one is further than a screen away.
+    app.hit_keys("n");
+    let there = scrolled(&mut app);
+    assert!(there.0 > end.0 && there.1 > end.1);
+    later(&mut app, 60);
+    assert_eq!(scrolled(&mut app), there);
+}

@@ -2,6 +2,7 @@
 //! the tab on screen. Each tab is a [`Workspace`] with a Repo service of its own. A tab restored
 //! from the last session starts neither until the user first looks at it.
 
+mod highlight;
 #[cfg(test)]
 mod tests;
 
@@ -16,13 +17,14 @@ use gpui::{
     px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme, Sizable, WindowExt};
 
 use crate::actions;
 use crate::clone_dialog;
 use crate::command_palette::{self, Scope};
 use crate::icons::IconName;
+use crate::jobs::signs;
+use crate::motion;
 use crate::quit::{QuitView, TabClosing, TabId, TabQuit};
 use crate::recent::{
     OpenRecent, Opened, OpenedInside, RecentRepos, RecentView, parent_shown, repo_name,
@@ -33,6 +35,7 @@ use crate::settings_view::{Page, SettingsView};
 use crate::theme::{self, ActivePalette};
 use crate::toolbar;
 use crate::workspace::{Host, Workspace};
+use highlight::Highlight;
 
 /// How long the window rests after a move or resize before its place is saved.
 const SETTLED: Duration = Duration::from_millis(500);
@@ -67,6 +70,7 @@ pub struct Tabs {
     pub quit: Entity<QuitView>,
     pub recent: Entity<RecentView>,
     settings: Option<Entity<SettingsView>>,
+    highlight: Highlight,
     session: SessionFile,
     save_place: Option<Task<()>>,
     title: SharedString,
@@ -125,6 +129,7 @@ impl Tabs {
                 .detach();
             }),
             cx.observe_window_appearance(window, |_, _, cx| theme::follow_settings(cx)),
+            cx.observe_window_activation(window, |_, _, cx| motion::follow_settings(cx)),
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.save_place = Some(cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(SETTLED).await;
@@ -152,6 +157,7 @@ impl Tabs {
             quit,
             recent,
             settings: None,
+            highlight: Highlight::default(),
             session,
             save_place: None,
             title: SharedString::default(),
@@ -531,14 +537,22 @@ impl Tabs {
                 (None, None) => "New tab".into(),
             })
             .collect();
+        // A step under the panels: the active tab comes up to them.
+        let recess = if palette.dark {
+            palette.background
+        } else {
+            palette.panel.blend(palette.border.opacity(0.45))
+        };
         let mut strip = div()
             .debug_selector(|| "tabs".to_owned())
+            .relative()
             .flex()
             .flex_none()
             .h(px(30.))
-            .bg(palette.panel)
-            .border_b_1()
-            .border_color(palette.border);
+            .px_2()
+            .pt(px(4.))
+            .bg(recess)
+            .child(self.highlight.paint(self.tabs[self.active].id));
         for (ix, tab) in self.tabs.iter().enumerate() {
             let active = ix == self.active;
             let name = names[ix].clone();
@@ -550,11 +564,46 @@ impl Tabs {
                 .as_ref()
                 .is_some_and(|workspace| workspace.read(cx).jobs.read(cx).running(|_| true));
             let group = SharedString::from(format!("tab-{ix}"));
+            let close = Button::new(("close-tab", tab.id.0))
+                .debug_selector(|| format!("tab:close:{name}"))
+                .ghost()
+                .xsmall()
+                .icon(IconName::Close)
+                .tab_stop(false)
+                .tooltip_with_action("Close tab", &actions::CloseTab, None)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close(ix, window, cx);
+                }));
+            // The close button's place is always there, so that nothing moves when it shows. A
+            // Job of the tab turns in it meanwhile.
+            let end = div()
+                .relative()
+                .flex_none()
+                .children(busy.then(|| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(signs::running(px(12.), palette.accent))
+                        .group_hover(group.clone(), |style| style.opacity(0.))
+                }))
+                .child(
+                    div()
+                        .when(!active || busy, |this| {
+                            this.opacity(0.)
+                                .group_hover(group.clone(), |style| style.opacity(1.))
+                        })
+                        .child(close),
+                );
             strip = strip.child(
                 div()
                     .id(("tab", tab.id.0))
                     .debug_selector(|| format!("tab:{name}"))
                     .group(group.clone())
+                    .relative()
                     .flex()
                     .flex_initial()
                     // Room for the close button clear of a short name, or a click on the name closes it.
@@ -563,18 +612,37 @@ impl Tabs {
                     .items_center()
                     .gap_1()
                     .pl_3()
-                    .pr_1()
-                    .border_r_1()
-                    .border_color(palette.border)
+                    .pr(px(5.))
                     .cursor_pointer()
                     .map(|this| {
                         if active {
-                            this.bg(palette.background).text_color(palette.text)
-                        } else {
-                            this.text_color(palette.muted)
-                                .hover(|style| style.bg(palette.row_hover))
+                            return this
+                                .text_color(palette.text)
+                                .child(self.highlight.measure());
                         }
+                        this.text_color(palette.muted)
+                            .hover(|style| style.text_color(palette.text))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(1.))
+                                    .bottom(px(3.))
+                                    .left(px(2.))
+                                    .right(px(2.))
+                                    .rounded(px(6.))
+                                    .group_hover(group, |style| style.bg(palette.row_hover)),
+                            )
                     })
+                    // The active tab has edges of its own.
+                    .children((!active && ix > 0 && ix - 1 != self.active).then(|| {
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(6.))
+                            .w(px(1.))
+                            .h(px(12.))
+                            .bg(palette.border)
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| this.show(ix, window, cx)))
                     .on_aux_click(
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -583,8 +651,13 @@ impl Tabs {
                             }
                         }),
                     )
-                    .children(busy.then(|| Spinner::new().with_size(px(12.)).color(palette.accent)))
-                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(beside.is_none(), |this| this.flex_1())
+                            .child(name.clone()),
+                    )
                     .children(beside.map(|beside| {
                         div()
                             .flex_1()
@@ -594,32 +667,12 @@ impl Tabs {
                             .text_size(px(11.))
                             .child(beside)
                     }))
-                    .child(
-                        div()
-                            .flex_none()
-                            .when(!active, |this| {
-                                this.opacity(0.)
-                                    .group_hover(group, |style| style.opacity(1.))
-                            })
-                            .child(
-                                Button::new(("close-tab", tab.id.0))
-                                    .debug_selector(|| format!("tab:close:{name}"))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Close)
-                                    .tab_stop(false)
-                                    .tooltip_with_action("Close tab", &actions::CloseTab, None)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.close(ix, window, cx);
-                                    })),
-                            ),
-                    ),
+                    .child(end),
             );
         }
         strip
             .child(
-                div().flex().items_center().px_1().child(
+                div().flex().items_center().px_1().pb(px(3.)).child(
                     Button::new("new-tab")
                         .debug_selector(|| "tab:new".to_owned())
                         .ghost()

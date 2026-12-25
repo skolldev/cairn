@@ -709,7 +709,7 @@ checksum = "cd17eb909a8c6a894926bfcc3400a4bb0e732f5a57d37b1f14e8b29e329bace8"
 
 [[package]]
 name = "cairn-app"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-auth"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "cairn-write",
  "keyring",
@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-budget"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "cairn-repo",
  "cairn-write",
@@ -760,11 +760,11 @@ dependencies = [
 
 [[package]]
 name = "cairn-core"
-version = "0.0.1"
+version = "0.0.2"
 
 [[package]]
 name = "cairn-diff"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "cairn-core",
  "cairn-write",
@@ -777,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-graph"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "cairn-core",
  "cairn-read",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-read"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "cairn-core",
  "cairn-write",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-repo"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "cairn-auth",
  "cairn-core",
@@ -815,7 +815,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-write"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "cairn-core",
  "criterion",
@@ -3417,6 +3417,7 @@ dependencies = [
  "gpui_platform_macos",
  "gpui_platform_web",
  "gpui_platform_windows",
+ "gpui_renderer_wgpu",
 ]
 
 [[package]]
@@ -3628,6 +3629,7 @@ dependencies = [
  "find-msvc-tools",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "log",
  "parking_lot 0.12.5",
@@ -3646,6 +3648,7 @@ dependencies = [
  "etagere",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "js-sys",
  "log",

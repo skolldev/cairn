@@ -35,6 +35,7 @@ mod jobs;
 mod lfs_notice;
 #[cfg(feature = "measure")]
 mod measure;
+mod motion;
 mod open_file;
 mod operations;
 mod quit;
@@ -82,7 +83,9 @@ fn init_with(file: Option<PathBuf>, cx: &mut App) {
     );
     settings::init(file, cx);
     theme::follow_settings(cx);
+    motion::follow_settings(cx);
     actions::bind_keys(cx);
+    command_palette::bind_keys(cx);
     diff_view::keys::bind(cx);
     blame_view::keys::bind(cx);
     conflict_view::keys::bind(cx);

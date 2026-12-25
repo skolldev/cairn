@@ -17,11 +17,12 @@ pub mod states;
 mod tests;
 pub mod text;
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cairn_repo::{DiffAnswer, DiffBody, DiffRequest, DiffSnapshot, DiffSource, FileDiff, Sides};
 use gpui::{
@@ -101,6 +102,8 @@ pub struct DiffView {
     /// The row the keyboard is on.
     cursor: Option<usize>,
     picked: Option<Picked>,
+    /// Since when the bar for the lines chosen is up.
+    lines_since: Cell<Option<Instant>>,
     chars: Option<Chars>,
     drag: Option<Drag>,
     /// The line whose number the pointer is on.
@@ -173,6 +176,8 @@ enum Goal {
     },
     /// These rows are to be seen, with as little movement as possible.
     Reveal(Range<usize>),
+    /// The same, and if that isn't far, it glides there so that the eye keeps its place.
+    GlideTo(Range<usize>),
 }
 
 impl DiffView {
@@ -227,6 +232,7 @@ impl DiffView {
             marks: Vec::new(),
             cursor: None,
             picked: None,
+            lines_since: Cell::new(None),
             chars: None,
             drag: None,
             hovered: None,
@@ -629,7 +635,9 @@ impl DiffView {
         let (Some(cursor), Some(document)) = (self.cursor, self.document()) else {
             return;
         };
-        if self.goal.is_some() || !self.geometry.is_ready() || cursor >= document.rows.len() {
+        // On the way to the current line it is still out of sight.
+        let on_its_way = self.goal.is_some() || self.scroll.is_gliding();
+        if on_its_way || !self.geometry.is_ready() || cursor >= document.rows.len() {
             return;
         }
         let (y, height) = (self.scroll.y(), self.scroll.height());
@@ -715,7 +723,7 @@ impl DiffView {
             return;
         };
         self.cursor = Some(rows.start);
-        self.goal = Some(Goal::Reveal(rows));
+        self.goal = Some(Goal::GlideTo(rows));
         cx.notify();
     }
 

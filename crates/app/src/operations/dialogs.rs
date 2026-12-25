@@ -6,15 +6,16 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable as _, IntoElement,
-    KeyDownEvent, ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription,
-    Window, div, prelude::*, px,
+    AnyElement, App, BoxShadow, ClipboardItem, Context, ElementId, Entity, FocusHandle,
+    Focusable as _, Hsla, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Render,
+    SharedString, Styled, Subscription, Window, div, point, prelude::*, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::dialog::DialogEntrance;
+use gpui_component::dialog::{AlertDialog, Dialog, DialogEntrance};
 use gpui_component::input::{
     IndentInline, Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState,
 };
@@ -26,11 +27,127 @@ use gpui_component::{
 
 use crate::actions::Commit;
 use crate::icons::IconName;
+use crate::motion::{SETTLE, ease_out};
 use crate::repo_model::RepoModel;
-use crate::theme::ActivePalette;
+use crate::theme::{ActivePalette, Palette};
 
 /// How many names a dialog lists before it only counts the rest.
 const LISTED: usize = 8;
+
+/// How far a dialog rises as it opens, in logical pixels.
+const RISE: f32 = 8.;
+/// How far below the top of the window a dialog is.
+const FROM_TOP: f32 = 96.;
+
+/// What every dialog of Cairn's own has in common: where it is, its surface, and how it opens. It
+/// is there to be read and answered in the first frame, and only rises the last few pixels. It
+/// closes at once.
+#[derive(Default)]
+pub struct Opening(Cell<Option<Instant>>);
+
+impl Opening {
+    /// Whether the dialog hasn't been drawn yet, which is when to focus something in it.
+    pub fn is_first(&self) -> bool {
+        self.0.get().is_none()
+    }
+
+    pub fn frame(&self, dialog: Dialog, window: &Window, cx: &App) -> Dialog {
+        let dialog = dialog
+            .margin_top(px(FROM_TOP))
+            .entrance(DialogEntrance::None)
+            .close_button(false);
+        self.surface(dialog, window, cx)
+    }
+
+    /// The same for a question that is only answered yes or no.
+    pub fn question(
+        &self,
+        alert: AlertDialog,
+        heading: impl Into<SharedString>,
+        detail: &'static str,
+        window: &Window,
+        cx: &App,
+    ) -> AlertDialog {
+        let heading: SharedString = heading.into();
+        let alert = alert
+            .margin_top(px(FROM_TOP))
+            .entrance(DialogEntrance::None)
+            .title(title(heading))
+            .description(div().pt(px(8.)).pb(px(4.)).child(detail));
+        self.surface(alert, window, cx)
+    }
+
+    fn surface<D: Styled>(&self, dialog: D, window: &Window, cx: &App) -> D {
+        let now = Instant::now();
+        let since = self.0.get().unwrap_or(now);
+        self.0.set(Some(since));
+        let left = if cx.reduce_motion() {
+            0.
+        } else {
+            left_to_rise(now - since)
+        };
+        if left > 0. {
+            window.request_animation_frame();
+        }
+        let palette = cx.palette();
+        dialog
+            .p(px(20.))
+            .top(px(left))
+            .bg(palette.raised)
+            .shadow(vec![BoxShadow {
+                color: gpui::black().opacity(if palette.dark { 0.4 } else { 0.16 }),
+                offset: point(px(0.), px(12.)),
+                blur_radius: px(36.),
+                spread_radius: px(-8.),
+                inset: false,
+            }])
+            .text_sm()
+    }
+}
+
+/// How far below its place a dialog still is, `after` it opened.
+fn left_to_rise(after: Duration) -> f32 {
+    RISE * (1. - ease_out(after.as_secs_f32() / SETTLE.as_secs_f32()))
+}
+
+/// What a dialog is about, above everything else in it.
+pub fn title(title: impl Into<SharedString>) -> impl IntoElement {
+    div().text_size(rems(1.)).child(title.into())
+}
+
+/// One of the buttons at the end of a dialog, a little larger than those in a panel.
+pub fn answer(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).label(label).small().h(px(28.)).px(px(12.))
+}
+
+/// The buttons at the end of a dialog, the one that does it last.
+pub fn answers() -> gpui::Div {
+    h_flex().justify_end().gap_2()
+}
+
+/// A field under its name.
+pub fn field(label: &'static str, cx: &App) -> gpui::Div {
+    v_flex()
+        .gap(px(6.))
+        .child(div().text_color(cx.palette().muted).child(label))
+}
+
+/// What is typed into a dialog's field, on a ground that shows where the field is.
+pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
+    Input::new(state)
+        .small()
+        .min_h(px(28.))
+        .bg(cx.palette().background)
+}
+
+/// Behind what git is told and what is listed, a step into the dialog's surface.
+fn well(palette: &Palette) -> Hsla {
+    if palette.dark {
+        palette.background
+    } else {
+        palette.panel
+    }
+}
 
 type Check = Rc<dyn Fn(&Answers, &App) -> Verdict>;
 type Submit = Rc<dyn Fn(&Answers, &mut Window, &mut App)>;
@@ -313,7 +430,7 @@ impl Form {
         cx: &mut App,
         submit: impl Fn(&Answers, &mut Window, &mut App) + 'static,
     ) {
-        let title = self.title.clone();
+        let heading = self.title.clone();
         let has_text = (self.fields.iter()).any(|field| matches!(field, Field::Text { .. }));
         // Wide enough for the 72 characters of a message's lines.
         let width = match self.fields.first() {
@@ -325,22 +442,18 @@ impl Form {
         };
         let submit: Submit = Rc::new(submit);
         let view = cx.new(|cx| FormView::new(self, repo, submit, window, cx));
-        let first = Cell::new(true);
+        let opening = Opening::default();
         window.open_dialog(cx, move |dialog, window, cx| {
-            if first.replace(false) {
+            if opening.is_first() {
                 view.update(cx, |view, cx| view.focus_first(window, cx));
             }
             let footer = view.update(cx, |view, cx| view.footer(cx));
-            dialog
-                .title(div().text_size(px(15.)).child(title.clone()))
+            opening
+                .frame(dialog, window, cx)
+                .title(title(heading.clone()))
                 .w(width)
-                .margin_top(px(96.))
-                .entrance(DialogEntrance::None)
-                .close_button(false)
                 // What was typed shouldn't go with a stray click.
                 .overlay_closable(!has_text)
-                .bg(cx.palette().raised)
-                .text_size(px(13.))
                 .child(view.clone())
                 .footer(footer)
                 .on_ok({
@@ -555,21 +668,15 @@ impl FormView {
 
     fn footer(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let verdict = self.verdict(cx);
-        let submit = Button::new("submit")
+        let submit = answer("submit", verdict.button.clone())
             .debug_selector(|| "dialog:submit".to_owned())
-            .label(verdict.button.clone())
-            .small()
             .track_focus(&self.submit_focus)
             .disabled(verdict.problem.is_some())
             .on_click(cx.listener(|view, _, window, cx| view.submit(window, cx)));
-        h_flex()
-            .justify_end()
-            .gap_2()
+        answers()
             .child(
-                Button::new("cancel")
+                answer("cancel", "Cancel")
                     .debug_selector(|| "dialog:cancel".to_owned())
-                    .label("Cancel")
-                    .small()
                     .track_focus(&self.cancel_focus)
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )
@@ -614,36 +721,34 @@ impl FormView {
                     let done = names.len() == 1 && names[0] == self.answers.text(key);
                     if done { Vec::new() } else { names }
                 });
-                v_flex()
-                    .gap_1()
-                    .child(div().text_color(palette.muted).child(*label))
+                self::field(label, cx)
                     .child(
                         h_flex()
-                            .gap_1()
+                            .gap_2()
                             .debug_selector(move || format!("dialog:field:{key}"))
                             .map(|this| match self.areas.get(key) {
-                                Some(area) => this.child(Textarea::new(area).small()),
+                                Some(area) => {
+                                    this.child(Textarea::new(area).small().bg(palette.background))
+                                }
                                 None => this.child(
-                                    Input::new(&self.inputs[key])
-                                        .small()
+                                    self::input(&self.inputs[key], cx)
                                         .when(wrong.is_some(), |input| {
                                             input.border_color(palette.danger)
                                         }),
                                 ),
                             })
                             .children(folder.then(|| {
-                                Button::new((key, 0_usize))
-                                    .small()
-                                    .label("Choose…")
-                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                answer((key, 0_usize), "Choose…").on_click(cx.listener(
+                                    move |view, _, window, cx| {
                                         view.choose_folder(key, window, cx);
-                                    }))
+                                    },
+                                ))
                             })),
                     )
                     .children(wrong.map(|text| {
                         div()
                             .debug_selector(|| "dialog:problem".to_owned())
-                            .text_size(px(12.))
+                            .text_size(rems(0.8))
                             .text_color(palette.danger)
                             .child(text)
                     }))
@@ -653,9 +758,9 @@ impl FormView {
                             h_flex()
                                 .id(("suggestion", ix))
                                 .debug_selector(move || selector)
-                                .h(px(22.))
+                                .h(px(24.))
                                 .px_2()
-                                .rounded_sm()
+                                .rounded(px(6.))
                                 .cursor_pointer()
                                 .text_color(palette.muted)
                                 .hover(|row| row.bg(palette.row_hover).text_color(palette.text))
@@ -700,7 +805,7 @@ impl FormView {
                         Radio::new((key, ix)).small().label(label.clone()).child(
                             div()
                                 .debug_selector(move || format!("dialog:choice:{key}:{ix}"))
-                                .text_size(px(12.))
+                                .text_size(rems(0.8))
                                 .text_color(palette.muted)
                                 .child(does.clone()),
                         )
@@ -755,15 +860,13 @@ impl Render for FormView {
         let list = (!verdict.list.is_empty()).then(|| {
             v_flex()
                 .debug_selector(|| "dialog:list".to_owned())
-                .rounded_sm()
-                .border_1()
-                .border_color(palette.border)
-                .bg(palette.background)
-                .px_2()
-                .py_1()
+                .rounded(px(6.))
+                .bg(well(&palette))
+                .px_3()
+                .py_2()
                 .children(verdict.list.iter().take(LISTED).map(|name| {
                     div()
-                        .h(px(20.))
+                        .h(px(22.))
                         .truncate()
                         .text_ellipsis_middle()
                         .child(name.clone())
@@ -785,7 +888,12 @@ impl Render for FormView {
                 h_flex()
                     .id("command")
                     .debug_selector(|| "dialog:command".to_owned())
-                    .gap_2()
+                    .justify_between()
+                    .gap_3()
+                    .h(px(28.))
+                    .px_3()
+                    .rounded(px(6.))
+                    .bg(well(&palette))
                     .cursor_pointer()
                     .text_color(palette.muted)
                     .hover(|row| row.text_color(palette.text))
@@ -798,11 +906,11 @@ impl Render for FormView {
                             .min_w_0()
                             .truncate()
                             .font_family(mono)
-                            .text_size(px(12.))
+                            .text_size(rems(0.8))
                             // On one line, as it is only there to be recognised.
                             .child(command.replace('\n', "↵ ")),
                     )
-                    .child(Icon::new(IconName::Copy).size(px(12.)))
+                    .child(Icon::new(IconName::Copy).size(px(12.)).flex_none())
             });
         v_flex()
             // Where Enter starts a line, this gives the answers.
@@ -827,8 +935,13 @@ impl Render for FormView {
                     view.enter(window, cx);
                 }
             }))
-            .gap_3()
-            .children(self.form.about.iter().map(|line| div().child(line.clone())))
+            .gap_4()
+            // Words belong to the title above them. A field is something new.
+            .when(self.form.about.is_empty(), |form| form.pt_2())
+            .children(
+                (self.form.about.iter())
+                    .map(|line| div().text_color(palette.muted).child(line.clone())),
+            )
             .children(fields)
             .children(list)
             .children(notes)
@@ -839,5 +952,24 @@ impl Render for FormView {
                     .child(reason)
             }))
             .children(command)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dialog_only_rises_and_is_in_its_place_when_the_time_is_up() {
+        let mut last = left_to_rise(Duration::ZERO);
+        assert_eq!(last, RISE);
+        for ms in (10..180).step_by(10) {
+            let left = left_to_rise(Duration::from_millis(ms));
+            assert!(left > 0. && left < last);
+            last = left;
+        }
+        // Seen red: without `ease_out`'s clamp it would go on rising.
+        assert_eq!(left_to_rise(SETTLE), 0.);
+        assert_eq!(left_to_rise(SETTLE * 3), 0.);
     }
 }

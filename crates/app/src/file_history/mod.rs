@@ -22,7 +22,6 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::label::Label;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Icon, Sizable as _, h_flex, h_resizable, resizable_panel, v_flex, v_resizable,
@@ -32,6 +31,7 @@ use crate::actions::{self, CloseFile};
 use crate::diff_view::DiffView;
 use crate::graph_view::date;
 use crate::icons::IconName;
+use crate::jobs::signs;
 use crate::operations::Operations;
 use crate::selection::{Selected, Selection};
 use crate::settings::Settings;
@@ -300,7 +300,7 @@ impl HistoryView {
                     .text_color(palette.muted)
                     .child(count)
             }))
-            .children(reading.then(|| Spinner::new().with_size(px(12.)).color(palette.accent)))
+            .children(reading.then(|| signs::running(px(12.), palette.accent)))
             .child(div().flex_1())
             .children(from.map(|from| {
                 let path = asked.path.clone();
@@ -387,7 +387,7 @@ impl HistoryView {
             v_flex()
                 .justify_center()
                 .gap(px(1.))
-                .px(px(10.))
+                .px(px(8.))
                 .child(
                     h_flex()
                         .gap_2()
@@ -411,7 +411,7 @@ impl HistoryView {
         } else {
             h_flex()
                 .gap_3()
-                .px(px(10.))
+                .px(px(8.))
                 .child(
                     h_flex()
                         .flex_1()
@@ -427,19 +427,21 @@ impl HistoryView {
                 })
                 .child(quiet().w(px(80.)).child(time))
         };
+        // Highlighted as an object in the list, and pressed anywhere on its line.
+        let line = line.size_full().rounded(px(6.));
+        let line = line.map(|line| match (selected, focused) {
+            (true, true) => line.bg(palette.row_selected),
+            (true, false) => line.bg(palette.row_selected.opacity(0.55)),
+            (false, _) => line.group_hover("version", |style| style.bg(palette.row_hover)),
+        });
         div()
             .id(("version", ix))
+            .group("version")
             .debug_selector(|| format!("history:row:{ix}"))
             .w_full()
             .h(if tall { TALL_ROW } else { ROW })
-            .map(|row| match (selected, focused) {
-                (true, true) => row.bg(palette.row_selected),
-                (true, false) => row.bg(palette.row_selected.opacity(0.55)),
-                (false, _) => row.hover(|style| style.bg(palette.row_hover)),
-            })
-            .when(tall && ix > 0, |row| {
-                row.border_t_1().border_color(palette.border.opacity(0.5))
-            })
+            .px(px(4.))
+            .when(tall, |row| row.py(px(1.)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |view, _, _, cx| view.show(ix, true, cx)),
@@ -450,7 +452,7 @@ impl HistoryView {
             )
             .tooltip(quiet_tooltip(exact))
             .tooltip_show_delay(Duration::from_millis(900))
-            .child(line.size_full())
+            .child(line)
             .into_any_element()
     }
 

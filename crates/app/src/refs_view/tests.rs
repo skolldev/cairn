@@ -1,12 +1,16 @@
 //! The sidebar in the real window, with the real Repo service and git behind it: its
 //! sections, folders and remote groups, the filter box, and how HEAD shows.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext, point, px,
 };
 
+use super::rows::matched;
+use crate::motion::SETTLE;
 use crate::selection::Selected;
 use crate::settings::Settings;
 use crate::testing::{
@@ -683,4 +687,153 @@ fn a_branch_dropped_on_the_current_one_offers_to_bring_it_up(cx: &mut TestAppCon
     app.until("main is there", |_| {
         rev(&f.repo, "main") == rev(&f.repo, "feature/a")
     });
+}
+
+/// Lets time pass for what moves, and draws the frame after it.
+fn after(app: &mut App, time: std::time::Duration) {
+    app.cx.executor().advance_clock(time);
+    app.draw();
+}
+
+/// Whether the sidebar has asked, in the last frame, to be drawn again in the next one. A Snapshot
+/// that comes in with the next frame has it drawn too, so a no can take a few tries.
+fn asks_for_a_frame(app: &mut App) -> bool {
+    let refs = app
+        .workspace
+        .read_with(app.cx, |workspace, _| workspace.refs.clone());
+    let asked = Rc::new(Cell::new(false));
+    let told = asked.clone();
+    app.cx.update(|window, cx| {
+        let watching = cx.observe(&refs, move |_, _| told.set(true));
+        window.simulate_next_frame(cx);
+        // Observers are told when this update ends, so the subscription goes after it.
+        cx.defer(move |_| drop(watching));
+    });
+    asked.get()
+}
+
+#[gpui::test]
+fn the_rows_under_a_folder_settle_into_place_and_then_no_frame_is_asked_for(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture();
+    let mut app = open_sidebar(cx, &f.repo);
+    let folder = top(&mut app, "sidebar:refs/heads/feature/");
+    let place = top(&mut app, "sidebar:refs/heads/feature/a");
+    let main = top(&mut app, "sidebar:refs/heads/main");
+
+    // Closed, the rows under it come up the last few pixels.
+    app.click("sidebar:refs/heads/feature/");
+    let first = top(&mut app, "sidebar:refs/heads/main");
+    // Seen red: `Moves::shift` always 0.
+    assert!(place < first && first < main, "{place} {first} {main}");
+    assert!(asks_for_a_frame(&mut app));
+    after(&mut app, SETTLE);
+    assert_eq!(top(&mut app, "sidebar:refs/heads/main"), place);
+
+    // Open, they come down, and what was asked for is there in the first frame.
+    app.click("sidebar:refs/heads/feature/");
+    let first = top(&mut app, "sidebar:refs/heads/feature/a");
+    assert!(folder < first && first < place, "{folder} {first} {place}");
+    after(&mut app, SETTLE / 3);
+    let midway = top(&mut app, "sidebar:refs/heads/feature/a");
+    assert!(first < midway && midway < place);
+    assert_eq!(top(&mut app, "sidebar:refs/heads/feature/"), folder);
+    after(&mut app, SETTLE);
+    assert_eq!(top(&mut app, "sidebar:refs/heads/feature/a"), place);
+    assert_eq!(top(&mut app, "sidebar:refs/heads/main"), main);
+    // Seen red: `moves` keeping a fold that has ended times out here.
+    app.until("the sidebar asks for no more frames", |app| {
+        app.draw();
+        !asks_for_a_frame(app)
+    });
+}
+
+#[gpui::test]
+fn a_folder_pressed_again_on_the_way_turns_back_from_where_it_is(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open_sidebar(cx, &f.repo);
+    let place = top(&mut app, "sidebar:refs/heads/feature/a");
+
+    // No time passes between the two, so it is still as good as open.
+    app.click("sidebar:refs/heads/feature/");
+    app.click("sidebar:refs/heads/feature/");
+    // Seen red: `Fold::turn` starting every time from closed.
+    assert_eq!(top(&mut app, "sidebar:refs/heads/feature/a"), place);
+}
+
+#[gpui::test]
+fn with_less_motion_the_rows_under_a_folder_are_in_place_at_once(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = open_sidebar(cx, &f.repo);
+    app.cx.update(|_, cx| cx.set_reduce_motion(true));
+    let place = top(&mut app, "sidebar:refs/heads/feature/a");
+
+    // The test above is the control: with motion the first frame shows it off its place.
+    app.click("sidebar:refs/heads/feature/");
+    // Seen red: `toggle` starting a fold with less motion too.
+    assert_eq!(top(&mut app, "sidebar:refs/heads/main"), place);
+}
+
+#[gpui::test]
+fn the_mark_goes_from_the_last_current_branch_to_the_new_one(cx: &mut TestAppContext) {
+    let f = fixture();
+    git(&f.repo, &["restore", "."]);
+    let mut app = open_sidebar(cx, &f.repo);
+    let marker = |app: &mut App, branch: &str| {
+        let at = app
+            .bounds(&format!("sidebar:current:refs/heads/{branch}"))
+            .unwrap();
+        (f32::from(at.left()), f32::from(at.center().y))
+    };
+    let main = marker(&mut app, "main");
+    let row = app.bounds("sidebar:refs/heads/feature/a").unwrap();
+
+    app.double_click("sidebar:refs/heads/feature/a");
+    app.until("feature/a is current", |app| {
+        app.draw();
+        app.shown("sidebar:current:refs/heads/feature/a")
+    });
+    let (x, y) = marker(&mut app, "feature/a");
+    let place = f32::from(row.center().y);
+    // Seen red: no `move_mark` call in `build_tree`.
+    assert!(y > place && y <= main.1, "{place} {y} {}", main.1);
+    after(&mut app, SETTLE);
+    let there = marker(&mut app, "feature/a");
+    assert_eq!(there.1, place);
+    // It stands one step further in than main's.
+    assert!(main.0 <= x && x < there.0, "{} {x} {}", main.0, there.0);
+
+    // Another repository's current branch is not the next one, even with a branch of that name.
+    let other = repo_with_commit(f._dir.path(), "other");
+    git(&other, &["branch", "feature/a"]);
+    app.open_repo(&other);
+    app.until("the other's main is current", |app| {
+        app.draw();
+        app.shown("sidebar:current:refs/heads/main")
+    });
+    let row = app.bounds("sidebar:refs/heads/main").unwrap();
+    // Seen red: `show_repository` keeping the last repository's tree.
+    assert_eq!(marker(&mut app, "main").1, f32::from(row.center().y));
+}
+
+#[test]
+fn the_filter_marks_the_part_of_a_name_it_found() {
+    let found = |label: &str, whole: &str, needle: &str| {
+        matched(label, whole, needle).map(|found| label[found].to_owned())
+    };
+    assert_eq!(found("main", "main", "AI").as_deref(), Some("ai"));
+    assert_eq!(found("main", "main", ""), None);
+    // A match in a folder is marked there, not in the names under it.
+    assert_eq!(found("feature", "feature/", "fe").as_deref(), Some("fe"));
+    assert_eq!(found("graph", "feature/graph", "fe"), None);
+    // One that goes on into the name is marked in both.
+    assert_eq!(found("feature", "feature/", "e/"), Some("e".to_owned()));
+    assert_eq!(found("graph", "feature/graph", "e/g"), Some("g".to_owned()));
+    // One in the name counts, even after one in the folder.
+    // Seen red: `matched` looking at the first match only.
+    assert_eq!(found("a-fix", "fix/a-fix", "fix"), Some("fix".to_owned()));
+    // Lowercase is longer here, and the places in it are not the name's.
+    // Seen red: `matched` without the check of the lengths marks the y.
+    assert_eq!(found("İxy", "İxy", "x"), None);
 }

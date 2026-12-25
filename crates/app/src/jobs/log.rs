@@ -3,22 +3,22 @@
 
 use std::time::{Duration, UNIX_EPOCH};
 
-use cairn_repo::{JobId, JobState};
+use cairn_repo::{JobId, JobSnapshot, JobState};
 use gpui::{
-    Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
-    prelude::*, px, uniform_list,
+    App, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
+    Svg, Window, div, prelude::*, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::clipboard::Clipboard;
 use gpui_component::label::Label;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::spinner::Spinner;
-use gpui_component::{ActiveTheme, Icon, Sizable};
+use gpui_component::{ActiveTheme, Sizable};
 use jiff::{Timestamp, tz::TimeZone};
 
-use super::{JobsView, Seen, readable, title};
+use super::{JobsView, Seen, readable, signs, title};
 use crate::actions::ToggleGitLog;
 use crate::icons::IconName;
+use crate::theme;
 use crate::theme::{ActivePalette, Palette};
 
 const ROW_HEIGHT: f32 = 22.;
@@ -41,73 +41,70 @@ impl LogPanel {
     fn row(&self, seen: &Seen, selected: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let palette = cx.palette();
         let id = seen.job.id;
-        div()
-            .id(("job", id.get()))
-            .debug_selector(|| format!("log:{}", title(&seen.job.kind)))
+        let beside = || div().flex_none().text_color(palette.muted);
+        let row = div()
             .flex()
             .items_center()
             .gap_2()
-            .w_full()
-            .h(px(ROW_HEIGHT))
-            .px_3()
-            .cursor_pointer()
+            .size_full()
+            .px_2()
+            .rounded(px(6.))
             .map(|row| {
                 if selected {
                     row.bg(palette.row_selected)
                 } else {
-                    row.hover(|style| style.bg(palette.row_hover))
+                    row.group_hover("log-row", |style| style.bg(palette.row_hover))
                 }
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(id);
-                cx.notify();
-            }))
-            .child(state_icon(&seen.job.state, palette))
+            .child(state_icon(&seen.job, palette))
+            .child(beside().child(clock(seen)))
             .child(
-                div()
-                    .flex_none()
-                    .text_color(palette.muted)
-                    .child(clock(seen)),
-            )
-            .child(
-                div()
+                git_text(cx)
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .child(title(&seen.job.kind)),
             )
-            .children(seen.job.automatic.then(|| {
-                div()
-                    .flex_none()
-                    .text_color(palette.muted)
-                    .child("automatic")
+            .children(seen.job.automatic.then(|| beside().child("automatic")))
+            .children(seen.took.map(|took| beside().child(duration(took))));
+        // The whole row takes the click, and its highlight stays clear of the panel's edges.
+        div()
+            .id(("job", id.get()))
+            .debug_selector(|| format!("log:{}", title(&seen.job.kind)))
+            .group("log-row")
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .px_1()
+            .cursor_pointer()
+            // So that the times line up from row to row.
+            .font_features(theme::figures())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected = Some(id);
+                cx.notify();
             }))
-            .children(seen.took.map(|took| {
-                div()
-                    .flex_none()
-                    .text_color(palette.muted)
-                    .child(duration(took))
-            }))
+            .child(row)
     }
 }
 
-fn state_icon(state: &JobState, palette: &Palette) -> gpui::AnyElement {
-    let (name, color) = match state {
+fn state_icon(job: &JobSnapshot, palette: &Palette) -> Svg {
+    let (name, color) = match &job.state {
         JobState::Queued => (IconName::Clock, palette.muted),
-        JobState::Running => {
-            return Spinner::new()
-                .with_size(px(13.))
-                .color(palette.accent)
-                .into_any_element();
-        }
+        JobState::Running => return signs::running(px(13.), palette.accent),
         JobState::Done(Ok(())) => (IconName::Check, palette.success),
+        JobState::Done(Err(_)) if job.stopped_in_conflicts() => {
+            (IconName::TriangleAlert, palette.conflicted)
+        }
         JobState::Done(Err(_)) => (IconName::CircleAlert, palette.danger),
         JobState::Stopped => (IconName::CircleStop, palette.muted),
     };
-    Icon::new(name)
-        .size(px(13.))
-        .text_color(color)
-        .into_any_element()
+    signs::picture(name, px(13.), color)
+}
+
+/// What git reads or writes, in the font it has in a terminal.
+fn git_text(cx: &App) -> gpui::Div {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_size(cx.theme().mono_font_size)
 }
 
 /// When the Job was asked for, by the user's clock.
@@ -180,6 +177,7 @@ impl Render for LogPanel {
                     this.jobs.update(cx, |jobs, cx| jobs.take_undo(undos, cx));
                 }))
         });
+        let shown_state = shown.map(|seen| state_icon(&seen.job, &palette));
         let shown_title = shown.map(|seen| title(&seen.job.kind)).unwrap_or_default();
         let head = div()
             .flex()
@@ -191,7 +189,7 @@ impl Render for LogPanel {
             .pr_1()
             .border_b_1()
             .border_color(palette.border)
-            .child("Git log")
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Git log"))
             .child(
                 div()
                     .flex_1()
@@ -253,15 +251,24 @@ impl Render for LogPanel {
                     .items_center()
                     .gap_2()
                     .h(px(28.))
-                    .px_3()
+                    .pl_3()
+                    .pr_1()
+                    .children(shown_state)
                     .child(
-                        div()
+                        git_text(cx)
                             .min_w_0()
                             .truncate()
-                            .font_family(cx.theme().mono_font_family.clone())
+                            .font_weight(FontWeight::SEMIBOLD)
                             .child(shown_title),
                     )
-                    .child(div().flex_1().text_color(palette.muted).child(status))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(palette.muted)
+                            .child(status),
+                    )
                     .children(undo)
                     .child(
                         Clipboard::new("copy-output")
@@ -272,11 +279,9 @@ impl Render for LogPanel {
             .child(
                 div().flex_1().min_h_0().child(
                     div().size_full().overflow_y_scrollbar().child(
-                        div()
+                        git_text(cx)
                             .px_3()
                             .pb_2()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_size(cx.theme().mono_font_size)
                             .line_height(gpui::relative(1.45))
                             .children(shown_links)
                             .child(if words.is_empty() {
@@ -298,6 +303,7 @@ impl Render for LogPanel {
                         .flex_none()
                         .border_r_1()
                         .border_color(palette.border)
+                        .py_1()
                         .child(list),
                 )
                 .child(output),

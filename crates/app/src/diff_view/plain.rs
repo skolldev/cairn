@@ -245,7 +245,7 @@ impl DiffView {
     /// Puts the keyboard on a line, and scrolls as little as it takes to show it.
     pub fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
         self.cursor = Some(line);
-        self.goal = Some(Goal::Reveal(line..line + 1));
+        self.goal = Some(Goal::GlideTo(line..line + 1));
         cx.notify();
     }
 

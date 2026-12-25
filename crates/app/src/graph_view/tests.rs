@@ -192,6 +192,49 @@ fn a_new_commit_comes_into_view_at_the_top(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_rows_make_room_for_a_commit_made_here_and_jump_for_any_other(cx: &mut TestAppContext) {
+    let f = long_history(300);
+    let mut app = open_graph(cx, &f.repo, "commit 300");
+    git(&f.repo, &["config", "user.name", "Cairn Test"]);
+    git(&f.repo, &["config", "user.email", "test@cairn.invalid"]);
+    let places = |app: &mut App| {
+        let [new, old] = ["graph-row:1", "graph-row:2"].map(|row| top(app, row));
+        old - new
+    };
+    // The control: the same change to the graph, made in a terminal.
+    git(
+        &f.repo,
+        &["commit", "--quiet", "--allow-empty", "-m", "outside"],
+    );
+    until_drawn(&mut app, &drawn("outside"));
+    assert_eq!(places(&mut app), ROW, "it is in its place at once");
+
+    std::fs::write(f.repo.join("file.txt"), "a stone\n").unwrap();
+    git(&f.repo, &["add", "file.txt"]);
+    app.send(cairn_repo::Intent::Write(LocalWrite::Commit(
+        cairn_repo::CommitRequest {
+            message: "Place a stone".to_owned(),
+            ..Default::default()
+        },
+    )));
+    // Whichever frame comes first: the text is there before the commit has been read.
+    app.until("the new commit has its row", |app| {
+        app.draw();
+        app.workspace.read_with(app.cx, |workspace, cx| {
+            let graph = workspace.graph.read(cx);
+            graph.graph.as_ref().map_or(0, |graph| graph.layout.len()) == 303
+        })
+    });
+    assert!(!app.shown("graph-placeholder:1"));
+    // Seen red: `with_fall` left out of the grid.
+    assert!(places(&mut app) < ROW, "the rows below are on their way");
+    app.cx.executor().advance_clock(crate::motion::PLACE);
+    app.draw();
+    assert_eq!(places(&mut app), ROW);
+    assert!(app.shown(&drawn("Place a stone")));
+}
+
+#[gpui::test]
 fn a_commit_selected_elsewhere_scrolls_into_view(cx: &mut TestAppContext) {
     let f = long_history(300);
     let mut app = open_graph(cx, &f.repo, "commit 300");

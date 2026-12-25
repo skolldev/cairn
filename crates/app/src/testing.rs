@@ -109,7 +109,12 @@ pub fn block_until(release: &Path, dir: &Path) -> String {
 
 /// Installs `body` as the repository's `post-checkout` hook, a real one that git runs.
 pub fn post_checkout_hook(repo: &Path, body: &str) {
-    let hook = repo.join(".git/hooks/post-checkout");
+    hook(repo, "post-checkout", body);
+}
+
+/// Installs `body` as the repository's hook of this name.
+pub fn hook(repo: &Path, name: &str, body: &str) {
+    let hook = repo.join(".git/hooks").join(name);
     std::fs::write(&hook, format!("#!/bin/sh\n{body}")).unwrap();
     #[cfg(unix)]
     {

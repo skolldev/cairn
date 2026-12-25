@@ -6,15 +6,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cairn_repo::{
     CommitRequest, CommitSnapshot, Head, InProgress, Intent, JobId, JobKind, JobSnapshot, JobState,
     LocalWrite, Oid,
 };
 use gpui::{
-    Anchor, AnyElement, App, Context, Entity, Focusable as _, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Task, Window, div, prelude::*, px,
+    Anchor, AnyElement, App, Context, Entity, Focusable as _, Hsla, IntoElement, ParentElement,
+    Render, Rgba, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -28,9 +28,11 @@ use gpui_component::{ActiveTheme as _, Disableable, Icon, IconName, Sizable, h_f
 use super::identity::IdentityForm;
 use crate::actions;
 use crate::drafts::{self, DraftFile, Saved};
-use crate::file_list::files;
+use crate::file_list::{CopyButton, files};
+use crate::motion::Glide;
 use crate::operations::{self, Operations};
-use crate::theme::ActivePalette;
+use crate::theme;
+use crate::theme::{ActivePalette, Palette};
 
 /// The longest subject that `git log --oneline` and web hosts show whole.
 const SUBJECT_LIMIT: usize = 72;
@@ -40,6 +42,10 @@ const SAVED_EVERY: Duration = Duration::from_millis(500);
 
 /// How long the Staged list may take to be read after something was staged.
 const READ_AGAIN: Duration = Duration::from_secs(1);
+
+/// How long a commit may take before the box says that it is on its way. Most are there sooner,
+/// and the word would only flicker.
+const PATIENCE: Duration = Duration::from_millis(200);
 
 /// Why a commit that waited for a staging wasn't made. It stays until the user goes on.
 const NOT_ALL_STAGED: &str = "Not everything could be staged, so nothing was committed.";
@@ -115,12 +121,92 @@ impl Sent {
 }
 
 /// What the button does if pressed now.
+#[derive(Clone)]
 struct Offer {
     label: String,
     /// Why it can't be pressed.
     blocked: Option<String>,
     /// Nothing is staged, so it stages everything first.
     stage_all: bool,
+}
+
+/// How much the button asks to be pressed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Strength {
+    /// It can't be.
+    Blocked,
+    /// It does more than its usual work, so the user should read it first.
+    StageAll,
+    Ready,
+}
+
+#[derive(Clone, Copy)]
+struct Look {
+    behind: Rgba,
+    text: Rgba,
+    border: Rgba,
+}
+
+impl Strength {
+    fn look(self, palette: &Palette) -> Look {
+        // All of them opaque, so that a colour on its way to another is never seen through.
+        let on_panel = |color: Hsla| palette.panel.blend(color);
+        let (behind, text, border) = match self {
+            Self::Blocked => (palette.button, palette.muted, palette.button),
+            Self::StageAll => (
+                on_panel(palette.accent.opacity(0.12)),
+                palette.accent,
+                on_panel(palette.accent.opacity(0.4)),
+            ),
+            Self::Ready => (palette.accent, palette.on_accent, palette.accent),
+        };
+        Look {
+            behind: behind.into(),
+            text: text.into(),
+            border: border.into(),
+        }
+    }
+}
+
+impl Look {
+    fn towards(self, to: Self, part: f32) -> Self {
+        let mix = |from: Rgba, to: Rgba| {
+            let between = |from: f32, to: f32| from + (to - from) * part;
+            Rgba {
+                r: between(from.r, to.r),
+                g: between(from.g, to.g),
+                b: between(from.b, to.b),
+                a: between(from.a, to.a),
+            }
+        };
+        Self {
+            behind: mix(self.behind, to.behind),
+            // Halfway between the two it could be read on neither.
+            text: if part < 0.5 { self.text } else { to.text },
+            border: mix(self.border, to.border),
+        }
+    }
+}
+
+/// The button's colours on their way from those of one strength to those of another.
+struct Settling {
+    from: Look,
+    to: Strength,
+    part: Glide,
+}
+
+impl Settling {
+    fn look(&self, now: Instant, palette: &Palette) -> Look {
+        self.from
+            .towards(self.to.look(palette), self.part.value(now))
+    }
+}
+
+/// The button as it was pressed, which it stays until [`PATIENCE`] is over.
+struct Pressed {
+    offer: Offer,
+    at: Instant,
+    _over: Task<()>,
 }
 
 pub struct CommitBox {
@@ -147,6 +233,9 @@ pub struct CommitBox {
     /// can come before the news that the Job has ended.
     out_of_date: Option<Task<()>>,
     save_soon: Option<Task<()>>,
+    pressed: Option<Pressed>,
+    /// `None` until the button is first drawn.
+    settling: Option<Settling>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -191,6 +280,8 @@ impl CommitBox {
             last_staged: None,
             out_of_date: None,
             save_soon: None,
+            pressed: None,
+            settling: None,
             _subscriptions: subscriptions,
         }
     }
@@ -732,7 +823,7 @@ impl CommitBox {
             return;
         }
         let offer = self.offer(cx);
-        self.hint = offer.blocked;
+        self.hint = offer.blocked.clone();
         if self.hint.is_none() {
             let request = CommitRequest {
                 message: self.message(cx),
@@ -746,8 +837,40 @@ impl CommitBox {
             } else {
                 self.send(request, offer.stage_all, cx);
             }
+            self.pressed = Some(Pressed {
+                offer,
+                at: cx.background_executor().now(),
+                _over: cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(PATIENCE).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }),
+            });
         }
         cx.notify();
+    }
+
+    /// The button's colours in this frame.
+    fn look(&mut self, strength: Strength, window: &Window, cx: &App) -> Look {
+        let now = cx.background_executor().now();
+        let palette = cx.palette();
+        let settling = self.settling.get_or_insert_with(|| Settling {
+            from: strength.look(palette),
+            to: strength,
+            part: Glide::at(1.),
+        });
+        if settling.to != strength {
+            settling.from = settling.look(now, palette);
+            settling.to = strength;
+            settling.part = Glide::at(0.);
+            settling.part.go(1., now);
+            if cx.reduce_motion() {
+                settling.part.jump(1.);
+            }
+        }
+        if settling.part.moving(now) {
+            window.request_animation_frame();
+        }
+        settling.look(now, palette)
     }
 
     /// What git or a hook said when it refused, until the next try or until it is dismissed.
@@ -758,9 +881,10 @@ impl CommitBox {
         Some(
             v_flex()
                 .debug_selector(|| "commit:failure".to_owned())
-                .rounded_sm()
+                .rounded(px(6.))
                 .border_1()
-                .border_color(palette.danger.opacity(0.5))
+                .border_color(palette.danger.opacity(0.35))
+                .bg(palette.danger.opacity(0.06))
                 .child(
                     h_flex()
                         .pl_2()
@@ -770,24 +894,15 @@ impl CommitBox {
                         .child(
                             div()
                                 .flex_1()
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(palette.danger)
                                 .child(failure.title),
                         )
-                        .child(
-                            Button::new("copy-failure")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Copy)
-                                .tooltip("Copy the message")
-                                .on_click({
-                                    let said = said.to_string();
-                                    move |_, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            said.clone(),
-                                        ));
-                                    }
-                                }),
-                        )
+                        .child(CopyButton::new(
+                            "copy-failure",
+                            "Copy the message",
+                            said.clone(),
+                        ))
                         .child(
                             Button::new("dismiss-failure")
                                 .debug_selector(|| "commit:failure:dismiss".to_owned())
@@ -845,6 +960,8 @@ impl CommitBox {
             (self.draft.no_verify, "Skips hooks"),
         ];
         h_flex()
+            // As high as the subject's length makes it, so that the first letter moves nothing.
+            .min_h(rems(1.25))
             .gap_2()
             .text_xs()
             .text_color(palette.muted)
@@ -866,7 +983,7 @@ impl CommitBox {
             .children(set.into_iter().filter(|(on, _)| *on).map(|(_, label)| {
                 div()
                     .px_1()
-                    .rounded_sm()
+                    .rounded(px(4.))
                     .bg(palette.button)
                     .whitespace_nowrap()
                     .child(label)
@@ -878,6 +995,7 @@ impl CommitBox {
                         .debug_selector(move || {
                             format!("commit:subject:{}", if long { "long" } else { "fits" })
                         })
+                        .font_features(theme::figures())
                         .when(long, |count| count.text_color(palette.warning))
                         .tooltip(|window, cx| {
                             gpui_component::tooltip::Tooltip::new(
@@ -993,17 +1111,35 @@ impl Render for CommitBox {
                 .update(cx, |identity, cx| identity.show(window, cx));
         }
         let palette = cx.palette().clone();
-        let offer = self.offer(cx);
-        let sent = self.draft.sent.as_ref();
+        let busy = self.draft.sent.is_some() || self.draft.waiting.is_some();
+        let pressed = self
+            .pressed
+            .as_ref()
+            .filter(|pressed| busy && cx.background_executor().now() - pressed.at < PATIENCE);
+        let held = pressed.map(|pressed| pressed.offer.clone());
+        let slow = busy && held.is_none();
+        let offer = held.unwrap_or_else(|| self.offer(cx));
+        let strength = if slow {
+            self.settling
+                .as_ref()
+                .map_or(Strength::Ready, |settling| settling.to)
+        } else if offer.blocked.is_some() {
+            Strength::Blocked
+        } else if offer.stage_all {
+            Strength::StageAll
+        } else {
+            Strength::Ready
+        };
+        let look = self.look(strength, window, cx);
+        let sent = self.draft.sent.as_ref().filter(|_| slow);
         let field = self.field.clone();
         let label = match sent {
             Some(sent) if sent.staging => "Staging everything…".to_owned(),
             Some(sent) if sent.request.amend => "Amending…".to_owned(),
             Some(_) => "Committing…".to_owned(),
-            None if self.draft.waiting.is_some() => "Staging first…".to_owned(),
+            None if slow => "Staging first…".to_owned(),
             None => offer.label,
         };
-        let busy = sent.is_some() || self.draft.waiting.is_some();
         let output = sent.map(|sent| {
             sent.output
                 .clone()
@@ -1078,23 +1214,34 @@ impl Render for CommitBox {
             }))
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap_2()
                     .child({
                         let selector = format!("commit:button:{label}");
                         let blocked = offer.blocked.is_some();
                         let button = Button::new("commit")
                             .debug_selector(move || selector)
+                            .primary()
+                            .when(strength == Strength::StageAll, |button| button.outline())
                             .flex_1()
                             .min_w_0()
+                            // A border of its own colour would hide the one that shows the focus.
+                            .when(strength == Strength::StageAll, |button| {
+                                button.border_1().border_color(look.border)
+                            })
+                            .bg(look.behind)
+                            .text_color(look.text)
+                            // The spinner takes its place, so the label moves no more than it must.
+                            .icon(if self.draft.amend.is_some() {
+                                crate::icons::IconName::Pencil
+                            } else if offer.stage_all {
+                                crate::icons::IconName::Plus
+                            } else {
+                                crate::icons::IconName::GitCommitHorizontal
+                            })
                             .label(label)
-                            .loading(busy)
-                            .disabled(blocked && !busy)
+                            .loading(slow)
+                            .disabled(blocked && !slow)
                             .on_click(cx.listener(|this, _, _, cx| this.press(cx)));
-                        let button = if offer.stage_all {
-                            button.outline()
-                        } else {
-                            button.primary()
-                        };
                         match offer.blocked {
                             Some(reason) => button.tooltip(reason),
                             None if offer.stage_all => button.tooltip(format!(

@@ -1,5 +1,6 @@
 //! The bar above the diff, the heading of each hunk, and what floats beside chosen lines.
 
+use crate::file_list;
 use crate::icons::IconName;
 use cairn_repo::{DiffRequest, DiffSource, FileDiff};
 use gpui::{
@@ -16,6 +17,7 @@ use super::keys::{self, CONTEXT};
 use super::staging::{Act, Staging, Target, count};
 use super::{CONTEXTS, DiffView, WHOLE_FILE};
 use crate::actions::{BlameFile, CloseFile, FileHistory, ToggleDiffLayout, ToggleWhitespace};
+use crate::motion;
 use crate::settings::DiffLayout;
 use crate::theme::{ActivePalette, Palette};
 
@@ -99,17 +101,11 @@ impl DiffView {
             .items_center()
             .gap_2()
             .child(
-                div()
+                file_list::status_mark(letter, color, palette)
                     .id("diff-status")
-                    .flex_none()
-                    .w(px(14.))
-                    .text_center()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(color)
                     .tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(word).build(window, cx)
-                    })
-                    .child(letter),
+                    }),
             )
             .child(
                 div()
@@ -183,6 +179,8 @@ impl DiffView {
             Some(current) => format!("{}/{changes}", current + 1),
             None => changes.to_string(),
         };
+        // As wide as the last one's will be, so that no button moves on the way there.
+        let widest = 2 * changes.to_string().len() + 1;
         div()
             .flex_none()
             .flex()
@@ -196,7 +194,7 @@ impl DiffView {
             .child(
                 div()
                     .debug_selector(|| format!("diff-change:{place}"))
-                    .min_w(px(28.))
+                    .min_w(px((7 * widest + 7).max(28) as f32))
                     .text_center()
                     .text_size(px(12.))
                     .text_color(palette.muted)
@@ -313,13 +311,11 @@ impl DiffView {
             .items_center()
             .overflow_hidden()
             .bg(palette.panel)
-            .when(index > 0, |this| this.border_t_1())
-            .border_b_1()
-            .border_color(palette.border)
             .child(
                 div()
                     .flex_none()
-                    .w(self.geometry.gutter)
+                    .min_w(self.geometry.gutter)
+                    .px(px(4.))
                     .flex()
                     .justify_center()
                     .children(gap.map(|gap| self.expanders(index, gap, cx))),
@@ -336,12 +332,7 @@ impl DiffView {
                     .font_family(mono)
                     .text_size(small)
                     .text_color(palette.muted)
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(palette.renamed.opacity(0.85))
-                            .child(ranges),
-                    )
+                    .child(div().flex_none().child(ranges))
                     .when(!part.section.is_empty(), |this| {
                         this.child(
                             div()
@@ -353,13 +344,14 @@ impl DiffView {
                     })
                     .children(hidden.map(|hidden| div().flex_none().child(hidden))),
             )
-            .children(buttons)
+            .children(buttons.map(|buttons| div().flex_none().pr(px(8.)).child(buttons)))
             .into_any_element()
     }
 
     /// Shows the lines above a hunk: a few from either end, or all of them.
     fn expanders(&self, index: usize, gap: Gap, cx: &mut Context<Self>) -> AnyElement {
         let lines = gap.lines.clone();
+        let muted = cx.palette().muted;
         let button = |name: &'static str, icon, tooltip: String, part: std::ops::Range<u32>| {
             let context = gap.context_for(&part);
             Button::new((name, index))
@@ -367,6 +359,7 @@ impl DiffView {
                 .ghost()
                 .xsmall()
                 .icon(icon)
+                .text_color(muted)
                 .tab_stop(false)
                 .tooltip(tooltip)
                 .on_click(cx.listener(move |view, _, _, cx| {
@@ -416,9 +409,6 @@ impl DiffView {
             .flex()
             .items_center()
             .bg(palette.panel)
-            .border_t_1()
-            .border_b_1()
-            .border_color(palette.border)
             .child(
                 div()
                     .flex_none()
@@ -431,6 +421,7 @@ impl DiffView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::ArrowDown)
+                            .text_color(palette.muted)
                             .tab_stop(false)
                             .tooltip(format!("Show {STEP} more lines"))
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -480,11 +471,25 @@ impl DiffView {
         acts.into_iter().flatten()
     }
 
-    /// "Stage 3 lines", and what else can be done to them, below the last one touched.
+    /// The bar for the lines that are chosen, and the row it is below. It comes up with the first of
+    /// them, and stays the same one for more, and while they are being chosen.
     pub(super) fn floating(&self, cx: &mut Context<Self>) -> Option<(AnyElement, usize)> {
         if self.drag.is_some() {
             return None;
         }
+        let Some((bar, row)) = self.line_actions(cx) else {
+            self.lines_since.set(None);
+            return None;
+        };
+        let now = cx.background_executor().now();
+        let since = self.lines_since.get().unwrap_or(now);
+        self.lines_since.set(Some(since));
+        let bar = div().child(motion::rises(bar, Some(since)));
+        Some((bar.into_any_element(), row))
+    }
+
+    /// "Stage 3 lines", and what else can be done to them, below the last one touched.
+    fn line_actions(&self, cx: &mut Context<Self>) -> Option<(gpui::Div, usize)> {
         self.staging().as_ref()?;
         let Some(target @ Target::Lines(_)) = self.target() else {
             return None;
@@ -503,14 +508,14 @@ impl DiffView {
         let bar = div()
             .debug_selector(|| "line-actions".to_owned())
             .occlude()
-            .rounded(px(6.))
+            .rounded(px(10.))
             .border_1()
             .border_color(palette.border)
             .bg(palette.raised)
             .shadow_md()
-            .p(px(3.))
+            .p(px(4.))
             .child(buttons);
-        Some((bar.into_any_element(), row))
+        Some((bar, row))
     }
 
     /// The buttons for a hunk or some lines. Of the `current` one, they show the keys.
@@ -523,7 +528,7 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = cx.palette().clone();
-        let row = div().flex_none().flex().items_center().gap_1().pr(px(3.));
+        let row = div().flex_none().flex().items_center().gap_1();
         let Some(staging) = self.staging() else {
             return row.into_any_element();
         };

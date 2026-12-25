@@ -6,6 +6,7 @@
 //! can be selected at once, to act on together.
 
 mod keys;
+mod moves;
 mod places;
 mod row;
 mod rows;
@@ -18,9 +19,10 @@ use std::sync::Arc;
 
 use cairn_repo::{CountsSnapshot, Generation, Head, RefName, RefsSnapshot, Submodule, Worktree};
 use gpui::{
-    Anchor, AnyElement, Context, DismissEvent, Entity, EventEmitter, FocusHandle, IntoElement,
-    ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Styled, Subscription,
-    UniformListScrollHandle, Window, anchored, deferred, div, prelude::*, px, uniform_list,
+    Anchor, AnyElement, Context, DismissEvent, Entity, EventEmitter, FocusHandle, FontWeight,
+    IntoElement, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString, Styled,
+    Subscription, UniformListScrollHandle, Window, anchored, canvas, deferred, div, fill,
+    prelude::*, px, uniform_list,
 };
 use gpui_component::input::{Input, InputEvent, InputState, MoveDown};
 use gpui_component::menu::PopupMenu;
@@ -33,12 +35,18 @@ use crate::repo_model::RepoModel;
 use crate::selection::Selection;
 use crate::settings::Settings;
 use crate::theme::ActivePalette;
+use moves::{Fold, Mark};
+use row::icon;
 
 pub use keys::{Activate, Delete, Rename, bind_keys};
 pub use rows::Section;
 use rows::{Row, Tree};
 
 const ROW_HEIGHT: f32 = 24.;
+
+/// From the panel's edge to the highlight of a row, and to everything else in the panel that has
+/// an edge of its own.
+const INSET: f32 = 6.;
 
 /// A section of refs with more than this many starts closed: it would push those under it out
 /// of reach.
@@ -100,6 +108,10 @@ pub struct RefsView {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     menu: Option<OpenMenu>,
+    /// The folder the user just opened or closed, and the mark of the current branch after a
+    /// switch, while they still move.
+    fold: Option<Fold>,
+    mark: Option<Mark>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -152,6 +164,8 @@ impl RefsView {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             menu: None,
+            fold: None,
+            mark: None,
             _subscriptions: subscriptions,
         }
     }
@@ -198,6 +212,9 @@ impl RefsView {
             }
         }
         self.clear_selection();
+        // Its current branch isn't the next one after the last repository's.
+        self.tree = None;
+        self.mark = None;
     }
 
     fn build_tree(&mut self, cx: &mut Context<Self>) {
@@ -205,6 +222,7 @@ impl RefsView {
         self.remotes = repo.remotes();
         self.worktrees = repo.worktrees().to_vec();
         self.submodules = repo.submodules().to_vec();
+        let before = self.tree.as_ref().and_then(Tree::current).cloned();
         let refs = self.snapshot.as_ref().map(|snapshot| &snapshot.result);
         self.tree = match refs {
             Some(Ok(refs)) => Some(Tree::new(
@@ -217,6 +235,9 @@ impl RefsView {
         };
         let at = self.cursor.as_deref().and_then(|id| self.row_of(id));
         self.update_rows(cx);
+        if let Some(before) = before {
+            self.move_mark(&before, cx);
+        }
         self.selected
             .retain(|id| self.rows.iter().any(|row| row.id() == *id));
         // When its row is gone, as after a deletion, the cursor takes the one now in its place.
@@ -308,10 +329,17 @@ impl RefsView {
         if self.filtering(cx) {
             return;
         }
-        if !self.closed.remove(id) {
+        let opens = self.closed.remove(id);
+        if !opens {
             self.closed.insert(id.to_owned());
         }
+        let before = self.rows.len();
         self.update_rows(cx);
+        if !cx.reduce_motion() {
+            let shifts = self.rows.len() != before;
+            let now = cx.background_executor().now();
+            self.fold = Some(Fold::turn(self.fold.take(), id, opens, shifts, now));
+        }
         cx.notify();
     }
 
@@ -516,7 +544,9 @@ impl RefsView {
         let focus = self.focus.clone();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             // Its items show the keys that work in the sidebar, and it gives focus back there.
-            build(menu.action_context(focus), window, cx)
+            // All of it, as long as the window has the room.
+            let most = window.viewport_size().height - px(16.);
+            build(menu.action_context(focus).max_h(most), window, cx)
         });
         if menu.read(cx).is_empty() {
             return;
@@ -558,7 +588,7 @@ impl EventEmitter<SwitchToRemote> for RefsView {}
 impl EventEmitter<ShowCounts> for RefsView {}
 
 impl Render for RefsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
         let filter = Input::new(&self.filter).small().cleanable(true).prefix(
             Icon::new(IconName::Search)
@@ -568,7 +598,9 @@ impl Render for RefsView {
         let sidebar = div().size_full().flex().flex_col().bg(palette.panel).child(
             div()
                 .debug_selector(|| "sidebar:filter".to_owned())
-                .p_2()
+                .px(px(INSET))
+                .pt_2()
+                .pb_1()
                 .capture_action(cx.listener(|view, _: &MoveDown, window, cx| {
                     view.go_to_first_match(window, cx);
                     cx.stop_propagation();
@@ -593,23 +625,48 @@ impl Render for RefsView {
             div()
                 .debug_selector(|| "sidebar:nothing".to_owned())
                 .px_3()
-                .py_1()
+                .pt(px(48.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .text_center()
                 .text_color(palette.muted)
-                .child(format!("No ref has “{}” in its name.", filter.trim()))
+                .child(format!("Nothing here has “{}” in its name", filter.trim()))
+                .child(div().text_xs().child("Esc clears the filter."))
         });
+        let moves = self.moves(window, cx);
+        // What the filter looks for, for the rows to mark.
+        let needle = self.filter.read(cx).value().trim().to_owned();
         let list = uniform_list(
             "sidebar-rows",
             self.rows.len(),
-            cx.processor(|view, range: std::ops::Range<usize>, window, cx| {
+            cx.processor(move |view, range: std::ops::Range<usize>, window, cx| {
                 view.drawn = range.clone();
                 cx.defer_in(window, |view, _, cx| view.report_visible(cx));
                 range
-                    .map(|ix| view.render_row(ix, window, cx))
+                    .map(|ix| view.render_row(ix, &needle, moves, window, cx))
                     .collect::<Vec<_>>()
             }),
         )
         .track_scroll(&self.scroll)
         .size_full();
+        // A line where rows go under the filter. It is painted, because a key scrolls the list only
+        // after this view has rendered.
+        let scroll = self.scroll.0.borrow().base_handle.clone();
+        let edge = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                if scroll.offset().y < px(0.) {
+                    window.paint_quad(fill(bounds, cx.palette().border));
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(1.));
         let menu = self.menu.as_ref().map(|open| {
             deferred(
                 anchored()
@@ -629,7 +686,9 @@ impl Render for RefsView {
                     .flex_1()
                     .min_h_0()
                     .pb_2()
-                    .child(list),
+                    .relative()
+                    .child(list)
+                    .child(edge),
             )
             .children(menu)
     }
@@ -680,14 +739,13 @@ impl RefsView {
             h_flex()
                 .id("sidebar-head")
                 .h(px(ROW_HEIGHT))
-                .px_3()
-                .gap_2()
+                .mx(px(INSET))
+                .px_1()
+                .gap(px(6.))
+                .rounded(px(6.))
                 .text_color(palette.accent)
-                .child(
-                    Icon::new(IconName::CircleDot)
-                        .size(px(14.))
-                        .text_color(palette.accent),
-                )
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(icon(IconName::CircleDot, palette.accent))
                 .child(div().min_w_0().truncate().child(text))
         };
         match head {
@@ -739,24 +797,19 @@ impl RefsView {
             h_flex()
                 .id("graph-only")
                 .debug_selector(|| "sidebar:graph-only".to_owned())
-                .mx_2()
-                .mb_1()
+                .mx(px(INSET))
+                .my_1()
                 .h(px(ROW_HEIGHT))
-                .pl_2()
-                .pr_1()
-                .gap_2()
-                .rounded_sm()
+                .px_1()
+                .gap(px(6.))
+                .rounded(px(6.))
                 .bg(palette.row_selected)
                 .tooltip({
                     let names: Vec<&str> = only.iter().map(RefName::short).collect();
                     let text = format!("The graph shows only {} and HEAD", names.join(", "));
                     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
                 })
-                .child(
-                    Icon::new(IconName::ListFilter)
-                        .size(px(13.))
-                        .text_color(palette.accent),
-                )
+                .child(icon(IconName::ListFilter, palette.accent))
                 .child(
                     div()
                         .flex_1()
@@ -769,7 +822,7 @@ impl RefsView {
                         .id("graph-show-all")
                         .debug_selector(|| "sidebar:graph-all".to_owned())
                         .px_1()
-                        .rounded_sm()
+                        .rounded(px(4.))
                         .cursor_pointer()
                         .text_color(palette.accent)
                         .hover(|all| all.bg(palette.row_hover))

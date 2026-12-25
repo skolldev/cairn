@@ -455,3 +455,55 @@ fn the_buttons_that_open_something_open_it(cx: &mut TestAppContext) {
     app.click_unfocused("settings:close");
     assert!(!app.shown("settings"));
 }
+
+#[gpui::test]
+fn a_fetch_that_ends_well_shows_a_check_for_a_moment_and_one_that_fails_never_does(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture();
+    let mut app = open_with_remote(cx, &f.repo);
+    app.click("toolbar:fetch");
+    app.wait_for("toolbar:fetch:landed");
+    assert_eq!(app.jobs_seen(), [(JobKind::Fetch, JobState::Done(Ok(())))]);
+    app.cx.executor().advance_clock(Duration::from_secs(1));
+    app.cx.run_until_parked();
+    app.draw();
+    assert!(!app.shown("toolbar:fetch:landed"));
+
+    let missing = f.dir.path().join("missing");
+    git(
+        &f.repo,
+        &["remote", "set-url", "origin", missing.to_str().unwrap()],
+    );
+    app.click("toolbar:fetch");
+    app.until("the fetch fails", |app| {
+        app.draw();
+        // Seen red: `record_job` that lands every Job that has ended.
+        assert!(!app.shown("toolbar:fetch:landed"));
+        app.shown("job:failed")
+    });
+}
+
+#[gpui::test]
+fn a_push_moves_no_button_while_it_runs_or_when_it_is_done(cx: &mut TestAppContext) {
+    let f = fixture();
+    let release = Release(f.dir.path().join("release"));
+    slow_remote(
+        &f.repo,
+        f.dir.path(),
+        &block_until(&release.0, f.dir.path()),
+    );
+    let mut app = open_with_remote(cx, &f.repo);
+    let places = |app: &mut App| {
+        ["toolbar:push", "toolbar:branch", "toolbar:undo-more"].map(|id| app.bounds(id).unwrap())
+    };
+    let before = places(&mut app);
+
+    app.click("toolbar:push");
+    app.wait_for("job:running");
+    // Seen red: a sign of its own beside the icon, not in its place.
+    assert_eq!(places(&mut app), before);
+    release.release();
+    app.wait_for("toolbar:push:landed");
+    assert_eq!(places(&mut app), before);
+}

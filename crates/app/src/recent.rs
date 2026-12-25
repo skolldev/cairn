@@ -12,11 +12,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use cairn_repo::{RefsSnapshot, repository_around};
 use gpui::{
     Context, EventEmitter, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
+    rems,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{IconName, Sizable};
+use gpui_component::{Icon, Sizable};
 
 use crate::app_data;
+use crate::icons::IconName;
 use crate::quit::TabId;
 use crate::theme::ActivePalette;
 use crate::when;
@@ -208,6 +210,9 @@ pub struct OpenedInside {
     pub root: PathBuf,
 }
 
+/// How wide the column is that says when each was open, so that what stands before it lines up.
+const OPENED_WIDTH: f32 = 7.5;
+
 /// The list as the user sees it: on the welcome page, and under the repository's name.
 pub struct RecentView {
     repos: RecentRepos,
@@ -231,6 +236,15 @@ impl Place {
         match self {
             Place::Empty => "recent:empty",
             Place::Menu => "recent:menu",
+        }
+    }
+
+    /// How high a row is, how far in it starts and how large its icon is: as the rows beside the
+    /// list have it.
+    fn row(self) -> (f32, f32, f32) {
+        match self {
+            Place::Empty => (32., 10., 15.),
+            Place::Menu => (26., 8., 14.),
         }
     }
 }
@@ -333,11 +347,12 @@ impl RecentView {
         let prefix = place.prefix();
         let palette = cx.palette().clone();
         let now = when::now();
+        let (height, inset, icon) = place.row();
         let mut list = div().flex().flex_col();
         if self.repos.entries().is_empty() {
             return list.child(
                 div()
-                    .px_2()
+                    .px(px(inset))
                     .py_1()
                     .text_color(palette.muted)
                     .child("No recent repositories yet."),
@@ -369,17 +384,23 @@ impl RecentView {
                             .tab_index(0)
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .h(px(26.))
-                            .pl_2()
-                            .pr(px(30.))
-                            .rounded_sm()
+                            .gap(px(inset))
+                            .h(px(height))
+                            .px(px(inset))
+                            .rounded(px(6.))
                             .cursor_pointer()
                             .hover(|style| style.bg(palette.row_hover))
                             .focus_visible(|style| style.bg(palette.row_selected))
                             .active(|style| style.bg(palette.row_selected))
                             .on_click(
                                 cx.listener(move |view, _, _, cx| view.choose(open.clone(), cx)),
+                            )
+                            .child(
+                                Icon::new(IconName::FolderGit2)
+                                    .size(px(icon))
+                                    .flex_none()
+                                    .text_color(palette.muted)
+                                    .when(missing, |icon| icon.opacity(0.6)),
                             )
                             .child(
                                 div()
@@ -393,6 +414,8 @@ impl RecentView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
+                                    // Where the button that removes it appears.
+                                    .pr(px(24.))
                                     .truncate()
                                     .text_color(palette.muted)
                                     .child(parent_shown(&entry.path)),
@@ -400,6 +423,9 @@ impl RecentView {
                             .child(
                                 div()
                                     .flex_none()
+                                    .w(rems(OPENED_WIDTH))
+                                    .whitespace_nowrap()
+                                    .text_right()
                                     .text_color(if missing {
                                         palette.warning
                                     } else {
@@ -411,8 +437,12 @@ impl RecentView {
                     .child(
                         div()
                             .absolute()
-                            .top(px(3.))
-                            .right(px(4.))
+                            .top_0()
+                            .bottom_0()
+                            .right(rems(OPENED_WIDTH))
+                            .mr(px(inset + 4.))
+                            .flex()
+                            .items_center()
                             .opacity(0.)
                             .group_hover(group, |style| style.opacity(1.))
                             .child(

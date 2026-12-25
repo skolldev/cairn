@@ -6,6 +6,10 @@
 //! `click X Y [COUNT]`, `ctrl X Y` (a click with Ctrl, or with Cmd on macOS), `right X Y`, `move X Y`, `drag X1 Y1 X2 Y2`, `scroll X Y LINES`,
 //! `key KEYSTROKE`, `type TEXT`, `size W H`, `quit`. `flick X Y PIXELS FRAMES` scrolls by that much
 //! in each frame, and prints what the frames cost to build and paint: see `frame_overlay`.
+//!
+//! With the `pictures` feature, `picture FILE` writes what the window shows as a PNG in physical
+//! pixels, and frames are drawn on a timer. Neither needs the window to be in view, where macOS
+//! stops drawing it.
 
 use gpui::{
     AnyWindowHandle, App, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -25,6 +29,8 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
         }
         let _ = send.send_blocking("quit".to_owned());
     });
+    #[cfg(feature = "pictures")]
+    draw_unseen(window, cx);
     cx.spawn(async move |cx| {
         while let Ok(line) = commands.recv().await {
             let run = window.update(cx, |_, window, cx| {
@@ -33,6 +39,25 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
             });
             // The script waits for this, so that a command never races the one before.
             println!("drive: {}", if run.is_ok() { "ok" } else { "no window" });
+        }
+    })
+    .detach();
+}
+
+/// Draws the frames that a covered window is never asked for.
+#[cfg(feature = "pictures")]
+fn draw_unseen(window: AnyWindowHandle, cx: &mut App) {
+    const FRAME: std::time::Duration = std::time::Duration::from_millis(16);
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(FRAME).await;
+            let drawn = window.update(cx, |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+            if drawn.is_err() {
+                break;
+            }
         }
     })
     .detach();
@@ -107,6 +132,16 @@ fn run(line: &str, window: &mut Window, cx: &mut App) {
             flick(at(0), distance, frames, window);
         }
         "size" => window.resize(size(at(0).x, at(0).y)),
+        #[cfg(feature = "pictures")]
+        "picture" => {
+            window.draw(cx).clear(cx);
+            let written = window
+                .render_to_image()
+                .and_then(|picture| Ok(picture.save(rest)?));
+            if let Err(e) = written {
+                eprintln!("drive: no picture: {e}");
+            }
+        }
         "quit" => crate::exit(cx),
         _ => eprintln!("drive: unknown command {command}"),
     }

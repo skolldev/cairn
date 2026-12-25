@@ -7,6 +7,7 @@ use gpui_component::kbd::Kbd;
 use crate::actions::{COMMANDS, Command, Section};
 use crate::diff_view::keys;
 use crate::rebase_view;
+use crate::settings_view::group;
 use crate::theme::ActivePalette;
 use crate::{blame_view, conflict_view};
 
@@ -16,16 +17,71 @@ pub fn written(keys: &str, cx: &App) -> Option<SharedString> {
     Some(Kbd::format(&stroke).into())
 }
 
-/// The keys shown for a command, muted, if it has any.
+/// Each key of `stroke` as the platform writes it, those that are held down first, in its order.
+fn caps(stroke: &Keystroke) -> Vec<String> {
+    let held = &stroke.modifiers;
+    [
+        (held.control, "ctrl"),
+        (held.alt, "alt"),
+        (held.shift, "shift"),
+        (held.platform, "cmd"),
+    ]
+    .into_iter()
+    .filter_map(|(held, key)| held.then_some(key))
+    .chain([stroke.key.as_str()])
+    .map(cap)
+    .collect()
+}
+
+/// One key as the platform writes it.
+fn cap(key: &str) -> String {
+    Kbd::format(&Keystroke {
+        key: key.to_owned(),
+        ..Keystroke::default()
+    })
+}
+
+/// `keys` as a row of small keycaps, one for each key that is held or pressed.
+pub fn keycaps(keys: &str, cx: &App) -> Option<impl IntoElement + use<>> {
+    let stroke = Keystroke::parse_with_os(keys, cx.platform_info().os).ok()?;
+    Some(row_of(caps(&stroke), cx))
+}
+
+/// The same for keys that are no single stroke, such as either of two arrows.
+pub fn keycaps_of(keys: &[&str], cx: &App) -> impl IntoElement + use<> {
+    row_of(keys.iter().map(|key| cap(key)).collect(), cx)
+}
+
+/// The one way Cairn draws keys.
+fn row_of(caps: Vec<String>, cx: &App) -> impl IntoElement + use<> {
+    let palette = cx.palette();
+    let text = palette.quiet();
+    let (cap, edge) = (palette.text.opacity(0.05), palette.text.opacity(0.1));
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(3.))
+        .children(caps.into_iter().map(move |key| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(18.))
+                .min_w(px(18.))
+                .px(px(4.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(edge)
+                .bg(cap)
+                .text_size(px(11.))
+                .text_color(text)
+                .child(key)
+        }))
+}
+
+/// The keys shown for a command, if it has any.
 pub fn keys_of(command: &Command, cx: &App) -> Option<impl IntoElement + use<>> {
-    let keys = written(command.keys.first()?, cx)?;
-    Some(
-        div()
-            .flex_none()
-            .text_size(px(11.))
-            .text_color(cx.palette().muted)
-            .child(keys),
-    )
+    keycaps(command.keys.first()?, cx)
 }
 
 type Listed = (&'static str, &'static [&'static str]);
@@ -92,51 +148,39 @@ fn sections() -> Vec<(&'static str, Vec<Entry>)> {
 
 /// The same as a page.
 pub fn list(cx: &App) -> impl IntoElement + use<> {
-    let palette = cx.palette().clone();
     let sections = sections().into_iter().map(|(name, entries)| {
-        let rows = entries
-            .into_iter()
-            .map(|(title, keys)| {
-                let keys = keys.iter().filter_map(|keys| written(keys, cx));
-                div()
-                    .debug_selector(move || format!("shortcut:{name}:{title}"))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .h(px(26.))
-                    .child(title)
-                    .child(div().flex().gap_1().children(keys.map(|keys| {
-                        div()
-                            .px(px(6.))
-                            .rounded_sm()
-                            .bg(palette.button)
-                            .text_size(px(11.))
-                            .line_height(px(18.))
-                            .child(keys)
-                    })))
-            })
-            .collect::<Vec<_>>();
-        div()
-            .pb_4()
-            .child(
-                div()
-                    .pb_1()
-                    .mb_1()
-                    .border_b_1()
-                    .border_color(palette.border)
-                    .text_color(palette.muted)
-                    .child(name),
-            )
-            .children(rows)
+        let rows = entries.into_iter().map(|(title, keys)| {
+            div()
+                .debug_selector(move || format!("shortcut:{name}:{title}"))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .h(px(32.))
+                .child(div().min_w_0().truncate().child(title))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        // Farther apart than the keys of one shortcut, which are pressed together.
+                        .gap_3()
+                        .children(keys.iter().filter_map(|keys| keycaps(keys, cx))),
+                )
+                .into_any_element()
+        });
+        group(Some(name), rows, cx)
     });
     div()
         .flex()
         .flex_col()
+        .gap_6()
         .children(sections.collect::<Vec<_>>())
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui::OperatingSystem;
+
     use super::*;
 
     /// `keys` in words, as a README has them for a platform that isn't the one it is read on.
@@ -183,6 +227,25 @@ mod tests {
             }
         }
         table
+    }
+
+    #[test]
+    fn each_key_of_a_shortcut_has_a_cap_of_its_own() {
+        let os = if cfg!(target_os = "macos") {
+            OperatingSystem::Mac
+        } else {
+            OperatingSystem::Windows
+        };
+        let caps = |keys| caps(&Keystroke::parse_with_os(keys, os).unwrap());
+        let (chord, plus, enter): (&[&str], &[&str], &[&str]) = if cfg!(target_os = "macos") {
+            (&["⇧", "⌘", "P"], &["⌘", "+"], &["⏎"])
+        } else {
+            (&["Ctrl", "Shift", "P"], &["Ctrl", "+"], &["Enter"])
+        };
+        // Seen red: `caps` splitting what `written` gives at each `+`.
+        assert_eq!(caps("secondary-shift-p"), chord);
+        assert_eq!(caps("secondary-+"), plus);
+        assert_eq!(caps("enter"), enter);
     }
 
     /// Seen red: with no table in the README yet. When this fails after a key changed, paste the

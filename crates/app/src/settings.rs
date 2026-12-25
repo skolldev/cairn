@@ -13,12 +13,13 @@ use std::path::PathBuf;
 use cairn_repo::{GraphOptions, PullMode};
 use gpui::{App, Global, SharedString};
 
-use crate::{app_data, theme};
+use crate::{app_data, motion, theme};
 use file::{Lines, Value};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: ThemeChoice,
+    pub motion: MotionChoice,
     /// The size of Cairn's text, in logical pixels.
     pub font_size: f32,
     /// The family diffs and git's own words are set in, or `None` for the platform's. Views take
@@ -47,6 +48,15 @@ pub enum ThemeChoice {
     Light,
 }
 
+/// How much Cairn moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MotionChoice {
+    #[default]
+    System,
+    Full,
+    Reduced,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DiffLayout {
     #[default]
@@ -61,6 +71,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::default(),
+            motion: MotionChoice::default(),
             font_size: 13.,
             mono_font: None,
             diff_layout: DiffLayout::default(),
@@ -112,6 +123,14 @@ impl Named for ThemeChoice {
     ];
 }
 
+impl Named for MotionChoice {
+    const NAMES: &'static [(Self, &'static str)] = &[
+        (MotionChoice::System, "system"),
+        (MotionChoice::Full, "full"),
+        (MotionChoice::Reduced, "reduced"),
+    ];
+}
+
 impl Named for DiffLayout {
     const NAMES: &'static [(Self, &'static str)] = &[
         (DiffLayout::Unified, "unified"),
@@ -145,6 +164,9 @@ impl Settings {
         if looks(&settings) != looks(&before) {
             theme::follow_settings(cx);
         }
+        if settings.motion != before.motion {
+            motion::follow_settings(cx);
+        }
         let saved = cx.global_mut::<Saved>();
         settings.print_into(&mut saved.lines);
         if let Some(file) = &saved.file {
@@ -168,6 +190,7 @@ impl Settings {
         let files_as_tree = on("files.as_tree", default.files_as_tree);
         Self {
             theme: lines.read("theme", Named::named).unwrap_or(default.theme),
+            motion: lines.read("motion", Named::named).unwrap_or(default.motion),
             font_size: lines
                 .read("font.size", |value| value.number(sizes.0, sizes.1))
                 .unwrap_or(default.font_size),
@@ -209,6 +232,7 @@ impl Settings {
         };
         let number = |number: f32| Value::Number(f64::from(number.round()));
         set("theme", self.theme.name(), default.theme.name());
+        set("motion", self.motion.name(), default.motion.name());
         set(
             "font.size",
             number(self.font_size),

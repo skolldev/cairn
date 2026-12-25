@@ -18,8 +18,14 @@ fn conflicted(dir: &Path, command: &str) -> PathBuf {
     git(&repo, &["switch", "--quiet", "main"]);
     std::fs::write(repo.join("file.txt"), "ours\n").unwrap();
     git(&repo, &["commit", "--quiet", "-am", "ours"]);
-    // It fails, which is the point.
-    let stopped = Invocation::new(JobClass::LocalWrite, &repo).args([
+    stops_at_a_conflict(&repo, command);
+    repo
+}
+
+/// git `command` with `other`, which fails, and that is the point.
+fn stops_at_a_conflict(repo: &Path, command: &str) {
+    // Without a name git refuses a merge before it begins, where it can't guess one.
+    let stopped = Invocation::new(JobClass::LocalWrite, repo).args([
         "-c",
         "user.name=Cairn Test",
         "-c",
@@ -28,8 +34,8 @@ fn conflicted(dir: &Path, command: &str) -> PathBuf {
         "other",
     ]);
     let stopped = Git::shared().unwrap().run(&stopped).unwrap();
-    assert!(!stopped.status.success(), "it didn't conflict");
-    repo
+    let said = String::from_utf8_lossy(&stopped.stdout);
+    assert!(said.contains("CONFLICT"), "it didn't conflict: {said}");
 }
 
 impl App<'_> {
@@ -169,4 +175,26 @@ fn a_double_click_skips_one_step_of_a_rebase(cx: &mut TestAppContext) {
     let skips = skips.filter(|(kind, _)| *kind == JobKind::Write(LocalWrite::Skip));
     // Seen red: both clicks skipped, and the second one the step after.
     assert_eq!(skips.count(), 1);
+}
+
+#[gpui::test]
+fn the_strip_comes_up_only_for_what_begins_while_the_window_looks_on(cx: &mut TestAppContext) {
+    hermetic();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = conflicted(dir.path(), "merge");
+    let mut app = open(cx, Some(&repo));
+    app.stopped_with_a_conflict();
+    let began = |app: &mut App| {
+        app.workspace.read_with(app.cx, |workspace, cx| {
+            workspace.jobs.read(cx).stopped_midway_at().is_some()
+        })
+    };
+    // Seen red: the first reading of the repository taken for news.
+    assert!(!began(&mut app));
+
+    git(&repo, &["merge", "--abort"]);
+    app.strip_goes();
+    stops_at_a_conflict(&repo, "merge");
+    app.stopped_with_a_conflict();
+    assert!(began(&mut app));
 }

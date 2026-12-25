@@ -361,24 +361,26 @@ impl Plan {
     /// Moves these commits into a gap of the stretch that `held` is in, keeping their order. Those
     /// of other stretches stay.
     pub fn move_to(&mut self, rows: &[usize], held: usize, gap: usize) {
+        let order = self.order_after(rows, held, gap);
+        self.changing(|plan| {
+            plan.rows = order
+                .into_iter()
+                .map(|row| plan.rows[row].clone())
+                .collect();
+        });
+    }
+
+    /// The rows as [`move_to`](Self::move_to) would order them, each by where it is now.
+    pub fn order_after(&self, rows: &[usize], held: usize, gap: usize) -> Vec<usize> {
         let stretch = self.stretch(held);
         let gap = self.gap_for(held, gap);
-        let moves = |row: usize| rows.contains(&row) || row == held;
-        self.changing(|plan| {
-            let (mut below, mut moved, mut above) = (Vec::new(), Vec::new(), Vec::new());
-            for row in stretch.clone() {
-                let side = match (moves(row), row < gap) {
-                    (true, _) => &mut moved,
-                    (false, true) => &mut below,
-                    (false, false) => &mut above,
-                };
-                side.push(plan.rows[row].clone());
-            }
-            let ordered = below.into_iter().chain(moved).chain(above);
-            for (row, new) in stretch.zip(ordered) {
-                plan.rows[row] = new;
-            }
-        });
+        let moves = |row: &usize| rows.contains(row) || *row == held;
+        let (moved, stay): (Vec<usize>, Vec<usize>) = stretch.clone().partition(moves);
+        let above = stay.partition_point(|row| *row < gap);
+        let mut order: Vec<usize> = (0..stretch.start).chain(stay).collect();
+        order.splice(stretch.start + above..stretch.start + above, moved);
+        order.extend(stretch.end..self.len());
+        order
     }
 
     /// Makes a change. A message the user has typed for several commits stays, and the message of

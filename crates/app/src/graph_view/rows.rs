@@ -1,13 +1,11 @@
 //! The rows on screen, drawn afresh each frame from the scroll position.
 
-use std::time::Instant;
-
 use cairn_graph::Layout;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, Empty, GlobalElementId,
     HighlightStyle, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, ParentElement, Pixels, ScrollDelta, ScrollEvent, SharedString, Size, Style,
-    Styled, StyledText, Window, canvas, div, fill, point, prelude::*, px, relative, size,
+    Styled, StyledText, Window, canvas, div, fill, point, prelude::*, px, relative, size, svg,
 };
 use gpui_component::scroll::Scrollbar;
 use gpui_component::tooltip::Tooltip;
@@ -15,10 +13,10 @@ use gpui_component::{ActiveTheme as _, Icon};
 
 use super::badges::{Badge, Kind, fit};
 use super::commits::{Key, Text};
-use super::lanes::{Colors, Grid, Node, Picture, Shape, columns, paint, width};
+use super::lanes::{Backdrop, Colors, Grid, Node, Picture, Shape, columns, paint, width};
 use super::scroll::ROW;
-use super::{GraphView, date, search};
-use crate::icons::IconName;
+use super::{GraphView, date, search, stone};
+use crate::icons::{CAIRN, IconName};
 use crate::settings::Settings;
 use crate::theme::{ActivePalette, Palette};
 use crate::when;
@@ -29,6 +27,8 @@ const WHEEL_LINE: f32 = ROW;
 const BADGE: f32 = 220.;
 const BADGE_ICON: f32 = 12.;
 const BADGE_GAP: f32 = 4.;
+/// What the count of the badges that don't fit takes.
+const MORE: f32 = 36.;
 /// Inside a badge, on both sides.
 const BADGE_PAD: f32 = 5.;
 /// The space for the scrollbar.
@@ -217,10 +217,13 @@ impl GraphView {
                 if cx.reduce_motion() {
                     self.scroll.by(distance);
                 } else if distance != 0. {
-                    self.scroll.glide_by(distance, Instant::now());
+                    let now = cx.background_executor().now();
+                    self.scroll.glide_by(distance, now);
                 }
             }
         }
+        // What the user moves themselves is all that moves.
+        self.stones.stop();
         self.pointer = Some(event.position);
         let _ = window;
         cx.stop_propagation();
@@ -279,7 +282,7 @@ impl GraphView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         self.scroll.set_viewport(bounds);
         let gliding = self.scroll.advance(now);
         self.ask_for_commits();
@@ -292,15 +295,29 @@ impl GraphView {
         };
         let palette = cx.palette().clone();
         let layout = graph.layout.clone();
-        let visible = self.scroll.visible();
+        let ease = !cx.reduce_motion();
+        if !ease || !self.scroll.is_at_top() {
+            self.stones.stop();
+        }
+        let fall = self.stones.fall(now, |row| {
+            let own = stone::newest_write(self.jobs.read(cx).seen())?;
+            stone::subject_if_made_by(own, &layout.id(row))
+        });
+        let mut visible = self.scroll.visible();
         let view_width = f32::from(bounds.size.width);
 
         // The rows a page away count too, so that the column is wide enough before they come.
         let page = visible.len();
         let near = visible.start.saturating_sub(page)..visible.end + page;
-        let ease = !cx.reduce_motion();
         let (lanes_width, easing) = self.lanes.follow(layout.width(near), view_width, now, ease);
-        if gliding || easing {
+        if fall.is_some() {
+            // The rows still on their way down leave room for one more.
+            visible.end = (visible.end + 1).min(layout.len());
+        }
+        let (selected, compared) = (self.selected_row(), self.compared_row());
+        let (away, settling) =
+            (self.highlight).follow(selected, compared.is_none(), &self.scroll, now, ease);
+        if gliding || easing || settling || fall.is_some() {
             window.request_animation_frame();
         }
 
@@ -309,7 +326,8 @@ impl GraphView {
             bounds.origin,
             self.scroll.top(),
             self.lanes.pan(),
-        );
+        )
+        .with_fall(fall);
         let cap = self.lanes.first_column() + columns(lanes_width);
         let picture = Picture::new(
             &layout.rows_capped(visible.clone(), cap),
@@ -323,21 +341,21 @@ impl GraphView {
         let nodes = picture.nodes.clone();
 
         let hovered = self.pointer.and_then(|at| self.row_under(at.y));
-        let selected = self.selected_row();
-        let compared = self.compared_row();
         let focused = self.focus.is_focused(window) || self.search.is_some() || self.menu.is_some();
-        let tint = {
-            let palette = palette.clone();
-            move |row: usize| {
-                if Some(row) == selected || Some(row) == compared {
-                    let strength = if focused { 1. } else { 0.55 };
-                    Some(palette.row_selected.opacity(strength))
-                } else if Some(row) == hovered {
-                    Some(palette.row_hover)
-                } else {
-                    None
-                }
-            }
+        let strength = if focused { 1. } else { 0.55 };
+        let selection = palette.row_selected.opacity(strength);
+        let backdrop = Backdrop {
+            background: palette.background,
+            tints: [
+                compared.map(|row| (grid.row(row), selection)),
+                selected.map(|row| (grid.beside(row, away), selection)),
+                hovered.map(|row| {
+                    // On a selected row the quiet text needs what contrast there is.
+                    let is_selected = Some(row) == selected || Some(row) == compared;
+                    let strength = if is_selected { 0.5 } else { 1. };
+                    (grid.row(row), palette.row_hover.opacity(strength))
+                }),
+            ],
         };
 
         let changes = self.operations.repo().read(cx).changes();
@@ -345,17 +363,13 @@ impl GraphView {
         // With more lanes than fit, most of those in view belong to commits far away.
         let passing = if self.lanes.reach() > 0. { 0.35 } else { 1. };
         let lanes = {
-            let (palette, tint) = (palette.clone(), tint);
+            let palette = palette.clone();
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, _| {
-                    let behind = |row| match tint(row) {
-                        Some(tint) => palette.background.blend(tint),
-                        None => palette.background,
-                    };
                     let colors = Colors {
                         lane: &|color| palette.lane(color),
-                        behind: &behind,
+                        behind: &backdrop,
                         quiet: palette.muted,
                         passing,
                     };
@@ -388,28 +402,52 @@ impl GraphView {
             .clone()
             .map(|row| commits.get(&Key::new(layout.id_bytes(row))))
             .collect();
-        let rows: Vec<AnyElement> = visible
+        // The rows on their way down come out from under the new one, whose text is there to read.
+        let covered = fall.map(|fall| {
+            let top = grid.row_in_viewport(fall.row) + px(ROW);
+            (fall.row + 1, top)
+        });
+        let mut rows: Vec<AnyElement> = visible
             .clone()
             .zip(texts.into_iter().zip(nodes))
             .map(|(row, (text, node))| {
+                let cover = covered.filter(|(first, _)| row >= *first);
                 let element = div()
                     .debug_selector(|| format!("graph-row:{row}"))
                     .absolute()
-                    .top(grid.row_in_viewport(row))
+                    .top(grid.row_in_viewport(row) - cover.map_or(px(0.), |(_, top)| top))
                     .left_0()
                     .w_full()
-                    .h(px(ROW))
-                    .when_some(tint(row), |element, tint| element.bg(tint));
+                    .h(px(ROW));
                 match row {
                     0 => self.working_tree_row(element, &frame, cx),
                     _ => self.commit_row(element, node, text.as_deref(), &frame, window, cx),
                 }
             })
             .collect();
+        let uncovered = covered.map(|(first, top)| {
+            div()
+                .absolute()
+                .top(top)
+                .bottom_0()
+                .left_0()
+                .w_full()
+                .overflow_hidden()
+                .children(rows.drain((first - visible.start).min(rows.len())..))
+        });
 
         div()
             .size_full()
             .relative()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| backdrop.paint(bounds, window),
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(uncovered)
             .children(rows)
             .child(lanes)
             .child(self.lanes_handle(lanes_width, &palette, cx))
@@ -564,9 +602,17 @@ impl GraphView {
             .bottom_0()
             .w_full()
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
+            .gap_3()
             .text_color(palette.muted)
+            .child(
+                svg()
+                    .path(CAIRN)
+                    .size(px(40.))
+                    .text_color(palette.muted.opacity(0.5)),
+            )
             .child(text)
     }
 
@@ -649,7 +695,11 @@ impl GraphView {
                 self.badge_strip(badges, at, lane, room, frame, window, cx)
             }));
         let Some(text) = text else {
-            return row.child(placeholder(at, palette)).into_any_element();
+            return match self.stones.subject(at) {
+                Some(subject) => row.child(div().flex_1().truncate().child(subject.clone())),
+                None => row.child(placeholder(at, palette)),
+            }
+            .into_any_element();
         };
         // While a search is on, everything else steps back.
         let is_hit = self.search.as_ref().is_some_and(|search| search.is_hit(at));
@@ -733,7 +783,13 @@ impl GraphView {
                 width.min(BADGE) + BADGE_GAP
             })
             .collect();
-        let shown = fit(&widths, 36., room);
+        let shown = fit(&widths, MORE, room);
+        // Only the first can be longer than what there is room for.
+        let most = if shown < badges.len() {
+            (room - MORE).max(0.)
+        } else {
+            room
+        };
         // A tooltip would cover the menu a click opened.
         let menu_open = self.menu.is_some();
         let mut strip = div()
@@ -748,6 +804,7 @@ impl GraphView {
             let (pressed, menu) = (badge.clone(), badge.clone());
             strip = strip.child(
                 pill(badge, lane, frame, font_size)
+                    .max_w(px(most.min(BADGE)))
                     .id(("graph-badge", at * 64 + index))
                     .debug_selector(|| format!("graph-badge:{}", badge.label))
                     .when(!menu_open, |badge| {
@@ -782,7 +839,7 @@ impl GraphView {
             strip = strip.child(
                 pill_shape(font_size)
                     .bg(neutral(frame.palette))
-                    .text_color(frame.palette.muted)
+                    .text_color(frame.palette.quiet())
                     .child(format!("+{}", rest.len()))
                     .id(("graph-badges", at))
                     .debug_selector(|| format!("graph-badges:{at}"))
@@ -816,21 +873,26 @@ fn pill_shape(font_size: Pixels) -> gpui::Div {
         .items_center()
         .gap(px(3.))
         .h(px(18.))
-        .max_w(px(BADGE))
         .px(px(BADGE_PAD))
         .rounded(px(4.))
         .text_size(font_size)
 }
 
+/// What a badge has behind it, its text and its icon, by the colour of its commit's line: the same
+/// wherever the ref is shown. Where no line is, `line` is the muted colour.
+pub fn badge_colors(kind: Kind, line: Hsla, palette: &Palette) -> (Hsla, Hsla, Hsla) {
+    match kind {
+        Kind::Current => (line, palette.on_accent, palette.on_accent),
+        Kind::Local => (line.opacity(0.22), palette.text, line),
+        Kind::Remote => (line.opacity(0.1), palette.quiet(), line),
+        Kind::Tag | Kind::Stash => (neutral(palette), palette.text, palette.muted),
+    }
+}
+
 /// One ref: in the colour of its line, filled for the branch HEAD is on.
 fn pill(badge: &Badge, lane: Hsla, frame: &Frame, font_size: Pixels) -> gpui::Div {
     let palette = frame.palette;
-    let (behind, text, icon_color) = match badge.kind {
-        Kind::Current => (lane, palette.on_accent, palette.on_accent),
-        Kind::Local => (lane.opacity(0.22), palette.text, lane),
-        Kind::Remote => (lane.opacity(0.1), palette.muted, lane),
-        Kind::Tag | Kind::Stash => (neutral(palette), palette.text, palette.muted),
-    };
+    let (behind, text, icon_color) = badge_colors(badge.kind, lane, palette);
     let icon = |name: IconName| {
         Icon::new(name)
             .size(px(BADGE_ICON))
@@ -847,7 +909,14 @@ fn pill(badge: &Badge, lane: Hsla, frame: &Frame, font_size: Pixels) -> gpui::Di
             Kind::Tag => IconName::Tag,
             Kind::Stash => IconName::Archive,
         }))
-        .child(div().min_w_0().truncate().child(badge.label.clone()))
+        .child(
+            // Both ends tell branches apart: the remote, and what its last part is.
+            div()
+                .min_w_0()
+                .truncate()
+                .text_ellipsis_middle()
+                .child(badge.label.clone()),
+        )
         .children((!badge.level_with.is_empty()).then(|| icon(IconName::Cloud)))
 }
 
