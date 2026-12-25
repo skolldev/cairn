@@ -6,17 +6,18 @@ pub mod accounts;
 mod tests;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render,
-    SharedString, Styled, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, IntoElement,
+    ParentElement, Render, ScrollHandle, SharedString, Styled, Window, div, point, prelude::*, px,
+    rems,
 };
-use gpui_component::button::{Button, ButtonGroup, ButtonVariants};
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable};
+use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 
 use crate::actions::CloseFile;
 use crate::icons::IconName;
-use crate::settings::{self, DiffLayout, FONT_SIZES, Settings, ThemeChoice};
+use crate::settings::{self, DiffLayout, FONT_SIZES, MotionChoice, Settings, ThemeChoice};
 use crate::shortcuts;
 use crate::theme::ActivePalette;
 use crate::toolbar::PULL_MODES;
@@ -54,6 +55,17 @@ impl Page {
             Page::Keyboard => "Keyboard shortcuts",
         }
     }
+
+    fn icon(self) -> IconName {
+        match self {
+            Page::General => IconName::SunMoon,
+            Page::Diffs => IconName::FileDiff,
+            Page::Graph => IconName::GitBranch,
+            Page::Git => IconName::CloudDownload,
+            Page::Accounts => IconName::KeyRound,
+            Page::Keyboard => IconName::Keyboard,
+        }
+    }
 }
 
 /// The monospace families offered, of those installed.
@@ -88,6 +100,7 @@ pub struct SettingsView {
     accounts: Entity<AccountsPage>,
     /// Those of [`MONO_FONTS`] this machine has, once it has said.
     fonts: Vec<SharedString>,
+    scroll: ScrollHandle,
     focus: FocusHandle,
 }
 
@@ -119,11 +132,16 @@ impl SettingsView {
             page,
             accounts: cx.new(|cx| AccountsPage::new(workspace, window, cx)),
             fonts: Vec::new(),
+            scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
         }
     }
 
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page != self.page {
+            // Every page starts at its top, wherever the one before was scrolled to.
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        }
         self.page = page;
         cx.notify();
     }
@@ -143,7 +161,7 @@ impl SettingsView {
         let sizes = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1()
             .child(
                 Button::new("smaller")
                     .debug_selector(|| "settings:smaller".to_owned())
@@ -157,7 +175,7 @@ impl SettingsView {
             )
             .child(
                 div()
-                    .w(px(40.))
+                    .w(px(48.))
                     .flex()
                     .justify_center()
                     .child(format!("{size} px")),
@@ -211,6 +229,23 @@ impl SettingsView {
                     ],
                     settings.theme,
                     |settings, theme| settings.theme = theme,
+                    cx,
+                ),
+                cx,
+            ),
+            row(
+                "Motion",
+                "System follows the OS's own setting. Reduced keeps everything still.",
+                choices(
+                    "motion",
+                    &[
+                        (MotionChoice::System, "System"),
+                        (MotionChoice::Full, "Full"),
+                        (MotionChoice::Reduced, "Reduced"),
+                    ],
+                    settings.motion,
+                    |settings, motion| settings.motion = motion,
+                    cx,
                 ),
                 cx,
             ),
@@ -238,6 +273,7 @@ impl SettingsView {
                     ],
                     settings.diff_layout,
                     |settings, layout| settings.diff_layout = layout,
+                    cx,
                 ),
                 cx,
             ),
@@ -323,6 +359,7 @@ impl SettingsView {
                     &PULL_MODES,
                     settings.pull_mode,
                     |settings, mode| settings.pull_mode = mode,
+                    cx,
                 ),
                 cx,
             ),
@@ -346,6 +383,38 @@ fn every_shown(minutes: Option<u32>) -> SharedString {
     }
 }
 
+/// What belongs together, on a surface of its own with a line between its rows.
+pub fn group(
+    name: Option<&'static str>,
+    rows: impl IntoIterator<Item = AnyElement>,
+    cx: &App,
+) -> gpui::Div {
+    let palette = cx.palette().clone();
+    let rows = rows.into_iter().enumerate().map(|(ix, row)| {
+        div()
+            .when(ix > 0, |row| {
+                row.border_t_1().border_color(palette.border.opacity(0.7))
+            })
+            .child(row)
+    });
+    div()
+        .children(name.map(|name| {
+            div()
+                .px_4()
+                .pb_2()
+                .text_color(palette.muted)
+                .font_weight(FontWeight::MEDIUM)
+                .child(name)
+        }))
+        .child(
+            div()
+                .px_4()
+                .rounded(px(10.))
+                .bg(palette.panel)
+                .children(rows),
+        )
+}
+
 /// One setting: its name, what it means where the name doesn't say, and its control.
 fn row(
     name: &'static str,
@@ -359,9 +428,8 @@ fn row(
         .items_center()
         .justify_between()
         .gap_6()
+        .min_h(px(52.))
         .py(px(10.))
-        .border_b_1()
-        .border_color(palette.border)
         .child(
             div()
                 .flex_1()
@@ -369,7 +437,8 @@ fn row(
                 .child(name)
                 .children((!detail.is_empty()).then(|| {
                     div()
-                        .text_size(px(12.))
+                        .pt(px(2.))
+                        .text_size(rems(0.8))
                         .text_color(palette.muted)
                         .child(detail)
                 })),
@@ -384,21 +453,45 @@ fn choices<T: Copy + PartialEq + 'static>(
     values: &[(T, &'static str)],
     chosen: T,
     set: fn(&mut Settings, T),
+    cx: &App,
 ) -> impl IntoElement + use<T> {
-    values
-        .iter()
-        .fold(ButtonGroup::new(id).small(), |group, (value, label)| {
+    let palette = cx.palette();
+    // The one chosen is a step above the others, which lie in a groove.
+    let (groove, raised) = if palette.dark {
+        (palette.background, palette.button_hover)
+    } else {
+        (palette.button, palette.raised)
+    };
+    let muted = palette.muted;
+    div()
+        .id(id)
+        .flex()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(8.))
+        .bg(groove)
+        .children(values.iter().map(|(value, label)| {
             let (value, label) = (*value, *label);
-            group.child(
-                Button::new(label)
-                    .debug_selector(move || format!("settings:{id}:{label}"))
-                    .label(label)
-                    .selected(value == chosen)
-                    .on_click(move |_, _, cx| {
-                        Settings::update(cx, |settings| set(settings, value));
-                    }),
-            )
-        })
+            let is_chosen = value == chosen;
+            Button::new(label)
+                .debug_selector(move || format!("settings:{id}:{label}"))
+                .ghost()
+                .small()
+                .px(px(10.))
+                .label(label)
+                .selected(is_chosen)
+                .toggled(is_chosen)
+                .map(|button| {
+                    if is_chosen {
+                        button.bg(raised)
+                    } else {
+                        button.text_color(muted)
+                    }
+                })
+                .on_click(move |_, _, cx| {
+                    Settings::update(cx, |settings| set(settings, value));
+                })
+        }))
 }
 
 fn switch(id: &'static str, on: bool, set: fn(&mut Settings, bool)) -> impl IntoElement {
@@ -423,26 +516,39 @@ impl Render for SettingsView {
                 .tab_index(0)
                 .flex()
                 .items_center()
-                .h(px(26.))
+                .gap_2()
+                .h(px(30.))
                 .px_2()
-                .rounded_sm()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(gpui::transparent_black())
                 .cursor_pointer()
                 .map(|item| {
                     if page == self.page {
                         item.bg(palette.row_selected)
                     } else {
                         item.hover(|style| style.bg(palette.row_hover))
+                            .active(|style| style.bg(palette.row_selected))
                     }
                 })
-                .focus_visible(|style| style.border_1().border_color(palette.accent))
+                .focus_visible(|style| style.border_color(palette.accent))
                 .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
+                .child(
+                    Icon::new(page.icon())
+                        .size(px(14.))
+                        .text_color(if page == self.page {
+                            palette.accent
+                        } else {
+                            palette.muted
+                        }),
+                )
                 .child(title)
         });
         let nav = div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(190.))
+            .w(px(200.))
             .p_2()
             .gap(px(2.))
             .bg(palette.panel)
@@ -455,7 +561,7 @@ impl Render for SettingsView {
                     .justify_between()
                     .pl_2()
                     .pb_2()
-                    .child("Settings")
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Settings"))
                     .child(
                         Button::new("close-settings")
                             .debug_selector(|| "settings:close".to_owned())
@@ -470,19 +576,20 @@ impl Render for SettingsView {
                     ),
             )
             .children(pages);
-        let content: Vec<AnyElement> = match self.page {
-            Page::General => self.general(cx),
-            Page::Diffs => self.diffs(cx),
-            Page::Graph => self.graph(cx),
-            Page::Git => self.git(cx),
-            Page::Accounts => vec![self.accounts.clone().into_any_element()],
-            Page::Keyboard => vec![shortcuts::list(cx).into_any_element()],
+        let content: AnyElement = match self.page {
+            Page::General => group(None, self.general(cx), cx).into_any_element(),
+            Page::Diffs => group(None, self.diffs(cx), cx).into_any_element(),
+            Page::Graph => group(None, self.graph(cx), cx).into_any_element(),
+            Page::Git => group(None, self.git(cx), cx).into_any_element(),
+            Page::Accounts => self.accounts.clone().into_any_element(),
+            Page::Keyboard => shortcuts::list(cx).into_any_element(),
         };
         let in_file = !matches!(self.page, Page::Accounts | Page::Keyboard);
         let file = settings::saved_in(cx).filter(|_| in_file).map(|file| {
             div()
-                .pt_4()
-                .text_size(px(12.))
+                .px_4()
+                .pt_3()
+                .text_size(rems(0.8))
                 .text_color(palette.muted)
                 .child(format!("Saved in {}", file.display()))
         });
@@ -499,13 +606,22 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_w_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .child(
                         div()
                             .max_w(px(720.))
                             .px_6()
-                            .py_4()
-                            .child(div().pb_2().text_size(px(16.)).child(self.page.title()))
-                            .children(content)
+                            .pt_5()
+                            .pb_8()
+                            .child(
+                                div()
+                                    .px_4()
+                                    .pb_4()
+                                    .text_size(rems(1.15))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(self.page.title()),
+                            )
+                            .child(content)
                             .children(file),
                     ),
             )

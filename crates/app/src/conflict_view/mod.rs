@@ -39,6 +39,7 @@ use gpui_component::{resizable_panel, v_resizable};
 
 use crate::diff_view::body::Drawn;
 use crate::diff_view::geometry::{Metrics, Scroll};
+use crate::motion::Glide;
 use crate::operations::Operations;
 use crate::selection::{SaveFile, Selected, Selection, WorkOnFile};
 use crate::theme::{ActivePalette, Palette};
@@ -71,6 +72,8 @@ pub struct ConflictView {
     scroll: Scroll,
     drawn: HashMap<Pick, Rc<Drawn>>,
     goal: Option<Goal>,
+    /// Where the result was and where it goes, while the sides glide to another conflict.
+    result_way: Option<(f64, f64)>,
     /// The part the user scrolls, which the other follows, and where it was then.
     driver: Pane,
     synced: f64,
@@ -79,6 +82,10 @@ pub struct ConflictView {
     hovered: Option<Hit>,
     /// The side a press started on, and whether it takes lines or leaves them out.
     drag: Option<(usize, bool)>,
+    /// How much of which file is resolved, under its name.
+    progress: Option<(RepoPath, Glide)>,
+    /// The conflicts that have just been resolved, whose colour still settles.
+    settling: Option<(Vec<usize>, Glide)>,
 
     /// The last conflict that was resolved here, to go back on.
     undo: Option<Arc<ReopenConflict>>,
@@ -149,6 +156,8 @@ enum Goal {
     Reveal(usize),
     /// This conflict near the top of both parts.
     Conflict(usize),
+    /// The same, and if that isn't far, it glides there so that the eye keeps its place.
+    GlideTo(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,11 +230,14 @@ impl ConflictView {
             scroll: Scroll::default(),
             drawn: HashMap::new(),
             goal: None,
+            result_way: None,
             driver: Pane::Sides,
             synced: 0.,
             cursor: None,
             hovered: None,
             drag: None,
+            progress: None,
+            settling: None,
             undo: None,
             reopening: None,
             settled: 0,
@@ -345,7 +357,7 @@ impl ConflictView {
             preparing: None,
         });
         if let Some(current) = self.current() {
-            self.go_to(current, cx);
+            self.go_to(current, false, cx);
         }
         cx.notify();
     }
@@ -370,6 +382,8 @@ impl ConflictView {
         self.layouts += 1;
         self.drawn.clear();
         self.goal = Some(Goal::Row(0));
+        self.result_way = None;
+        self.settling = None;
         self.driver = Pane::Sides;
         self.synced = -1.;
         self.cursor = None;
@@ -540,7 +554,7 @@ impl ConflictView {
                 self.goal = None;
                 self.scroll.to(0., y);
             }
-            (None, Some(current)) => self.go_to(current, cx),
+            (None, Some(current)) => self.go_to(current, false, cx),
             (None, None) => {}
         }
         self.colour_sides(cx);
@@ -879,8 +893,9 @@ impl ConflictView {
 }
 
 impl Render for ConflictView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
+        self.follow_progress(window, cx);
         if let Some(ready) = self.draft_mut() {
             let current = ready.current;
             ready.draft.set_current(current, cx);

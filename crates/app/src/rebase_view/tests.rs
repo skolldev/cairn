@@ -346,7 +346,7 @@ fn a_commit_can_be_dragged_but_not_past_a_merge(cx: &mut TestAppContext) {
         ("same", "two"),
     ]);
     // Far below the merge is as far as it can go: right above it, where it came from. Seen red:
-    // the line at the pointer, where nothing would be dropped.
+    // the whole list taken for one stretch, in `drag_over` and `order_after`.
     app.drag(&six, &row(&f, "HEAD~6"), true, false);
     let (gap, merge) = (app.bounds("rebase:gap"), app.bounds(&row(&f, "HEAD~2")));
     assert!(gap.unwrap().bottom() <= merge.unwrap().top());
@@ -585,4 +585,94 @@ fn an_edit_stops_and_says_what_to_do(cx: &mut TestAppContext) {
         f.subjects().len() == 6 && !app.shown("in-progress")
     });
     assert_eq!(git(&f.repo, &["show", "HEAD~2:three.txt"]), "changed\n");
+}
+
+/// Lets this much time pass, and draws a frame.
+fn later(app: &mut App, ms: u64) {
+    let clock = app.cx.executor();
+    clock.advance_clock(std::time::Duration::from_millis(ms));
+    app.draw();
+}
+
+/// The rows from the top, each by the commit's name in `names`, by where they are drawn now.
+fn on_screen(app: &mut App, f: &Fixture, names: &[&'static str]) -> Vec<&'static str> {
+    let mut rows: Vec<_> = names
+        .iter()
+        .map(|name| (app.bounds(&row(f, name)).unwrap().top(), *name))
+        .collect();
+    rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    rows.into_iter().map(|(_, name)| name).collect()
+}
+
+const FIVE: [&str; 5] = ["HEAD", "HEAD~1", "HEAD~2", "HEAD~3", "HEAD~4"];
+
+#[gpui::test]
+fn the_other_commits_make_room_for_the_one_that_is_dragged(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = f.plan(cx, "HEAD~4");
+    let (five, three) = (row(&f, "HEAD"), row(&f, "HEAD~2"));
+    let place = app.bounds(&three).unwrap();
+    app.drag(&five, &three, true, false);
+    later(&mut app, 300);
+    // Seen red: `row_at` never asking for the order.
+    let moved = ["HEAD~1", "HEAD~2", "HEAD", "HEAD~3", "HEAD~4"];
+    assert_eq!(on_screen(&mut app, &f, &FIVE), moved);
+    let gap = app.bounds("rebase:gap").unwrap();
+    assert_eq!(gap.top(), place.top(), "it is marked where it will be");
+
+    // Let go outside the list, everything is back.
+    let release = MouseUpEvent {
+        position: gpui::point(gpui::px(2.), gpui::px(2.)),
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        click_count: 1,
+    };
+    app.cx.simulate_event(MouseMoveEvent {
+        position: release.position,
+        modifiers: release.modifiers,
+        pressed_button: Some(MouseButton::Left),
+    });
+    app.cx.simulate_event(release);
+    app.draw();
+    later(&mut app, 300);
+    // Seen red: `over` kept once nothing is dragged.
+    assert_eq!(on_screen(&mut app, &f, &FIVE), FIVE);
+    assert!(!app.shown("rebase:gap"));
+
+    // Dropped, it stays where it was shown.
+    app.drag(&five, &three, true, true);
+    later(&mut app, 300);
+    assert_eq!(on_screen(&mut app, &f, &FIVE), moved);
+    assert_eq!(app.bounds(&five).unwrap().top(), place.top());
+}
+
+#[gpui::test]
+fn a_commit_moved_by_a_key_goes_there_and_lags_behind_no_key_that_is_held(cx: &mut TestAppContext) {
+    let f = fixture();
+    let mut app = f.plan(cx, "HEAD~4");
+    app.press("home");
+    later(&mut app, 300);
+    let line = |app: &mut App, name: &str| app.bounds(&row(&f, name)).unwrap().top();
+    let (first, second) = (line(&mut app, "HEAD"), line(&mut app, "HEAD~1"));
+    let third = line(&mut app, "HEAD~2");
+    app.press("alt-down");
+    later(&mut app, 30);
+    let midway = line(&mut app, "HEAD");
+    assert!(first < midway && midway < second, "it is at {midway}");
+    later(&mut app, 300);
+    assert_eq!(line(&mut app, "HEAD"), second);
+    assert_eq!(line(&mut app, "HEAD~1"), first);
+
+    app.press("alt-down");
+    later(&mut app, 30);
+    app.press("alt-down");
+    app.draw();
+    // Seen red: `settle` never told of a key pressed again.
+    assert!(line(&mut app, "HEAD") > third, "a held key lags behind");
+    // Less motion has none at all.
+    later(&mut app, 300);
+    app.cx.update(|_, cx| cx.set_reduce_motion(true));
+    app.press("home alt-down");
+    app.draw();
+    assert_eq!(line(&mut app, "HEAD~1"), second);
 }

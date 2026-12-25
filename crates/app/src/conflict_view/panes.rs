@@ -3,6 +3,7 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Instant;
 
 use cairn_repo::merge::{ChunkKind, Pick, Source};
 use gpui::{
@@ -17,7 +18,7 @@ use gpui_component::ActiveTheme as _;
 use super::draft::{Draft, source_color};
 use super::sides::{Row, Sides};
 use super::{ConflictView, Goal, Pane};
-use crate::diff_view::body::Drawn;
+use crate::diff_view::body::{Drawn, MARKS};
 use crate::diff_view::geometry::Metrics;
 use crate::icons::IconName;
 use crate::theme::{ActivePalette, Palette};
@@ -283,6 +284,7 @@ struct Cell<'a> {
     row: usize,
     draft: &'a Draft,
     sides: &'a Sides,
+    now: Instant,
 }
 
 impl ConflictView {
@@ -324,17 +326,31 @@ impl ConflictView {
         if let Some(goal) = goal {
             self.go(goal, line, cx);
         }
+        let now = cx.background_executor().now();
+        let left = self.scroll.go_on(now);
+        self.glide_result(left.unwrap_or(0.), cx);
         self.follow_sides(cx);
+        self.settling.take_if(|(_, left)| !left.moving(now));
+        if self.scroll.is_gliding() || self.settling.is_some() {
+            window.request_animation_frame();
+        }
 
         let palette = cx.palette().clone();
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let (side, gutter) = (self.placed.side, self.placed.gutter);
         let slots = if sides.split { 2 } else { 1 };
+        // The marks beside the scrollbar stand clear of the code.
+        let marks = if self.placed.height() > self.scroll.height() {
+            px(MARKS)
+        } else {
+            px(0.)
+        };
         let clips = (0..slots).map(|slot| {
             let left = bounds.left() + side * slot as f32 + gutter;
+            let end = if slot + 1 == slots { marks } else { px(0.) };
             let clip = Bounds::new(
                 point(left, bounds.top()),
-                size(side - gutter, bounds.size.height),
+                size(side - gutter - end, bounds.size.height),
             );
             (clip, Vec::new(), Vec::new())
         });
@@ -391,6 +407,7 @@ impl ConflictView {
                             row: index,
                             draft: &self.open.as_ref()?.draft()?.draft,
                             sides: &sides,
+                            now,
                         };
                         self.paint_line(
                             &cell, drawn, focused, &palette, &metrics, &mut frame, window,
@@ -464,12 +481,15 @@ impl ConflictView {
         let left_out = state.is_some_and(|state| !state.open) && !taken;
         let strength = if palette.dark { 1. } else { 0.85 };
 
+        // More of its colour for a moment, when it has just been taken.
+        let settling = conflict.map_or(0., |index| self.settling(index, cell.now));
+
         // What the line is, behind it.
         match kind {
             ChunkKind::Same => {}
             ChunkKind::Conflict => {
                 let alpha = match (taken, left_out) {
-                    (true, _) => 0.2,
+                    (true, _) => 0.2 + 0.2 * settling,
                     (_, true) => 0.04,
                     _ => 0.11,
                 };
@@ -541,7 +561,7 @@ impl ConflictView {
             // Over the text, so that what isn't taken steps back.
             frame
                 .above
-                .push(fill(bounds, palette.background.opacity(0.45)));
+                .push(fill(bounds, palette.background.opacity(0.35)));
         }
 
         let hovered = self.hovered
@@ -609,10 +629,11 @@ impl ConflictView {
                 palette.success
             };
             let mark = Bounds::new(
-                point(bounds.right() - px(4.), bounds.top() + px(top)),
+                point(bounds.right() - px(5.), bounds.top() + px(top)),
                 size(px(3.), px((bottom - top).max(3.))),
             );
-            frame.above.push(fill(mark, color.opacity(0.85)));
+            let mark = fill(mark, color.opacity(0.85)).corner_radii(px(1.5));
+            frame.above.push(mark);
         }
     }
 
@@ -634,7 +655,7 @@ impl ConflictView {
                 };
                 self.scroll.to(self.scroll.x(), to);
             }
-            Goal::Conflict(index) => {
+            Goal::Conflict(index) | Goal::GlideTo(index) => {
                 let Some(open) = self.open.as_ref().and_then(|open| open.draft()) else {
                     return;
                 };
@@ -644,18 +665,20 @@ impl ConflictView {
                 // All of it if it fits, with a few lines of what is around it above.
                 let (top, bottom) = (self.placed.top(rows.start), self.placed.top(rows.end));
                 let above = (height - (bottom - top)).clamp(2. * line, 5. * line);
-                self.scroll
-                    .to(self.scroll.x(), top - above.min(height / 4.));
-                self.synced = self.scroll.y();
+                let y = top - above.min(height / 4.);
                 let start = open.draft.rows(index, cx).start;
-                let editor = open.draft.editor.clone();
-                editor.update(cx, |editor, cx| {
-                    let line = editor
-                        .line_height()
-                        .map_or(line, |line| f32::from(line).into());
-                    let to = (start as f64 * line - 2. * line).max(0.);
-                    editor.set_scroll_y_f64(-to, cx);
-                });
+                let editor = open.draft.editor.read(cx);
+                let line = editor
+                    .line_height()
+                    .map_or(line, |line| f32::from(line).into());
+                let to = (start as f64 * line - 2. * line).max(0.);
+                self.result_way = Some((-editor.scroll_y_f64(), to));
+                if matches!(goal, Goal::GlideTo(_)) {
+                    let now = cx.background_executor().now();
+                    self.scroll.glide_to(y, now, cx.reduce_motion());
+                } else {
+                    self.scroll.to(self.scroll.x(), y);
+                }
                 self.driver = Pane::Sides;
             }
         }
@@ -692,6 +715,7 @@ impl ConflictView {
         self.driver = Pane::Sides;
         if self.scroll.by(by(delta.x), by(delta.y)) {
             self.goal = None;
+            self.result_way = None;
             cx.notify();
         }
     }

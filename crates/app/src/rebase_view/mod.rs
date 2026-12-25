@@ -11,6 +11,7 @@ mod tests;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Instant;
 
 use cairn_repo::{
     Intent, JobKind, JobSnapshot, JobState, LocalWrite, RebaseFrom, RebaseRange, RebaseSnapshot,
@@ -33,6 +34,7 @@ pub use quick::{Asked, Quick};
 
 use crate::details_panel::DetailsPanel;
 use crate::icons::IconName;
+use crate::motion::{Glide, SETTLE};
 use crate::operations::{Form, Operations, Verdict, count, shown};
 use crate::selection::{Selected, Selection};
 use crate::settings::Settings;
@@ -72,14 +74,27 @@ struct Open {
     anchor: usize,
     selected: BTreeSet<usize>,
     writing: Option<Writing>,
-    /// The gap that what is dragged would go into.
-    gap: Option<usize>,
+    /// What is dragged, by the row that was picked up, and where it would go.
+    over: Option<Over>,
+    /// Where each commit is drawn, by its key, in lines from the top: on its way to its place.
+    lines: Vec<Glide>,
+    /// When commits were last moved by a key.
+    shifted: Option<Instant>,
     /// Stash uncommitted changes, if there are any.
     stash: bool,
     /// Take other branches along, if any point here.
     along: bool,
     /// The Job that carries it out.
     sent: Option<Sent>,
+}
+
+/// Commits held over the list.
+struct Over {
+    key: usize,
+    gap: usize,
+    /// The rows as they would be if they were let go here, each by where it is now. The list shows
+    /// this already.
+    order: Vec<usize>,
 }
 
 /// The message being written.
@@ -115,6 +130,37 @@ impl Open {
         let rows = 0..self.plan.len();
         rows.filter(|row| self.selected.contains(&self.plan.key(*row)))
             .collect()
+    }
+
+    /// The rows that go where the one with this key is dragged to.
+    fn held(&self, key: usize) -> Vec<usize> {
+        if self.selected.contains(&key) {
+            self.selected()
+        } else {
+            self.plan.row_of(key).into_iter().collect()
+        }
+    }
+
+    /// The row to draw where `place`, counted from below, is.
+    fn row_at(&self, place: usize) -> usize {
+        self.over.as_ref().map_or(place, |over| over.order[place])
+    }
+
+    /// Sends each commit to the line it belongs on now. Says whether any is still on its way.
+    fn settle(&mut self, now: Instant, still: bool) -> bool {
+        let last = self.plan.len() - 1;
+        let mut moving = false;
+        for place in 0..=last {
+            let key = self.plan.key(self.row_at(place));
+            let glide = &mut self.lines[key];
+            let line = (last - place) as f32;
+            if still {
+                glide.jump(line);
+            }
+            glide.go(line, now);
+            moving |= glide.moving(now);
+        }
+        moving
     }
 
     fn cursor_row(&self) -> usize {
@@ -217,7 +263,13 @@ impl RebaseView {
             anchor: key,
             selected: BTreeSet::from([key]),
             writing: None,
-            gap: None,
+            over: None,
+            // The newest one, which has the last key, is on the first line.
+            lines: (0..plan.len())
+                .rev()
+                .map(|line| Glide::at(line as f32))
+                .collect(),
+            shifted: None,
             stash: true,
             along: range.update_refs.unwrap_or(false),
             sent: None,
@@ -333,6 +385,13 @@ impl RebaseView {
                 plan.shift(&rows, up);
             });
         });
+        // A key held down leaves no row behind.
+        let now = cx.background_executor().now();
+        if let Some(open) = &mut self.open {
+            let again = open.shifted.is_some_and(|last| now - last < SETTLE);
+            open.settle(now, again);
+            open.shifted = Some(now);
+        }
         self.reveal_cursor();
     }
 
@@ -492,9 +551,14 @@ impl RebaseView {
         if let Some(open) = &mut self.open
             && let Some(row) = open.plan.row_of(held)
         {
-            let gap = Some(open.plan.gap_for(row, gap));
-            if open.gap != gap {
-                open.gap = gap;
+            let gap = open.plan.gap_for(row, gap);
+            if (open.over.as_ref()).is_none_or(|over| (over.key, over.gap) != (held, gap)) {
+                let order = open.plan.order_after(&open.held(held), row, gap);
+                open.over = Some(Over {
+                    key: held,
+                    gap,
+                    order,
+                });
                 cx.notify();
             }
         }
@@ -502,15 +566,11 @@ impl RebaseView {
 
     fn drop_at_gap(&mut self, held: usize, cx: &mut Context<Self>) {
         self.change(cx, |open| {
-            let (Some(gap), Some(row)) = (open.gap.take(), open.plan.row_of(held)) else {
+            let (Some(over), Some(row)) = (open.over.take(), open.plan.row_of(held)) else {
                 return;
             };
-            let rows = if open.selected.contains(&held) {
-                open.selected()
-            } else {
-                vec![row]
-            };
-            open.change(|plan| plan.move_to(&rows, row, gap));
+            let rows = open.held(held);
+            open.change(|plan| plan.move_to(&rows, row, over.gap));
         });
     }
 
@@ -890,6 +950,15 @@ impl Render for RebaseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Not while the list draws its rows, when it is busy with itself.
         self.wide = self.list.viewport_bounds().size.width >= rows::WIDE;
+        if let Some(open) = &mut self.open {
+            // Let go outside the list, or given up.
+            if !cx.has_active_drag() {
+                open.over = None;
+            }
+            if open.settle(cx.background_executor().now(), cx.reduce_motion()) {
+                window.request_animation_frame();
+            }
+        }
         let Some(open) = &self.open else {
             return div().into_any_element();
         };

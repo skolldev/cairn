@@ -38,7 +38,7 @@ use crate::selection::Selection;
 use crate::tabs::Tabs;
 use follow_up::FollowUps;
 
-pub use dialogs::{Answers, Form, Verdict};
+pub use dialogs::{Answers, Form, Opening, Verdict, answer, answers, field, input, title};
 pub use submodules::standing;
 pub use worktrees::checked_out;
 

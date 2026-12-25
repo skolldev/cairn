@@ -2,13 +2,14 @@
 //! them all day, and on the right the command palette and the settings. Labels give way to icons
 //! in a narrow window.
 
+mod face;
 #[cfg(test)]
 mod tests;
 
-use cairn_repo::{Head, JobKind, LocalWrite, PullMode};
+use cairn_repo::{Head, PullMode};
 use gpui::{
-    Anchor, AnyElement, App, Context, IntoElement, ParentElement, SharedString, Styled, Window,
-    div, prelude::*, px, svg,
+    Anchor, AnyElement, App, ClickEvent, Context, FontWeight, IntoElement, ParentElement,
+    SharedString, Styled, Window, div, prelude::*, px, svg,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
@@ -19,6 +20,7 @@ use crate::actions::{self, Command, Needs};
 use crate::command_palette::Scope;
 use crate::icons::IconName;
 use crate::jobs::undo::TakeBack;
+use crate::jobs::{Errand, Standing};
 use crate::recent::{Place, RecentView, repo_name};
 use crate::settings_view::Page;
 use crate::tabs::Tabs;
@@ -38,32 +40,49 @@ struct Tool {
     /// What it does. Its title and keys in the tooltip come from here.
     command: &'static Command,
     label: &'static str,
-    /// A Job it started is still running.
-    busy: bool,
-    /// A number to show beside it.
-    count: Option<(char, usize)>,
+    /// The Jobs it starts, which its icon follows.
+    errand: Option<Errand>,
+    /// A number to show beside it, if it isn't 0. `None` in it until it has been counted.
+    count: Option<(char, Option<usize>)>,
 }
 
 impl Tool {
-    fn button(self, workspace: &Workspace, labels: bool, cx: &App) -> Button {
+    fn button(
+        self,
+        workspace: &Workspace,
+        labels: bool,
+        run: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        cx: &App,
+    ) -> Button {
         let refused = workspace.refuses(self.command.needs, cx);
-        let id = self.id;
-        let count = self.count.filter(|(_, count)| *count > 0);
-        let text = match (labels, count) {
-            (true, Some((arrow, count))) => Some(format!("{} {arrow}{count}", self.label)),
-            (true, None) => Some(self.label.to_owned()),
-            (false, Some((arrow, count))) => Some(format!("{arrow}{count}")),
-            (false, None) => None,
-        };
+        let (id, tab) = (self.id, workspace.host.tab);
+        let standing = self.errand.map_or(Standing::Idle, |errand| {
+            workspace.jobs.read(cx).standing(errand, cx)
+        });
+        let only_icon = !labels && self.count.is_none_or(|(_, count)| count.unwrap_or(0) == 0);
         let button = Button::new(id)
             .debug_selector(move || format!("toolbar:{id}"))
             .ghost()
             .small()
-            .icon(Icon::new(self.icon))
-            .when_some(text, |button, text| button.label(text))
+            // As square as a button with an icon of its own.
+            .when(only_icon, |button| button.px(px(5.)))
             .accessibility_label(self.label)
-            .loading(self.busy)
-            .disabled(refused.is_some());
+            .child(face::Face {
+                id,
+                tab,
+                icon: self.icon,
+                standing,
+            })
+            .when(labels, |button| button.child(self.label))
+            .children(self.count.map(|(arrow, count)| face::Count {
+                id,
+                tab,
+                arrow,
+                count,
+            }))
+            .disabled(refused.is_some())
+            // Another would only wait for the one that runs.
+            .when(standing != Standing::Busy, |button| button.on_click(run));
         match refused {
             Some(reason) => button.tooltip(format!("{}: {reason}", self.command.title)),
             None => {
@@ -109,8 +128,8 @@ pub fn render(tabs: &Tabs, window: &Window, cx: &mut Context<Tabs>) -> impl Into
                         .child(
                             div()
                                 .w(px(1.))
-                                .h(px(18.))
-                                .mx_1()
+                                .h(px(16.))
+                                .mx_2()
                                 .flex_none()
                                 .bg(palette.border),
                         )
@@ -194,6 +213,8 @@ fn repository(tabs: &Tabs, labels: bool, cx: &mut Context<Tabs>) -> impl IntoEle
                 .ghost()
                 .small()
                 .max_w(px(if labels { 220. } else { 150. }))
+                // Where the user is reads before what they can do there.
+                .font_weight(FontWeight::SEMIBOLD)
                 .label(name)
                 .dropdown_caret(true)
                 .tooltip_with_action("Switch repository", &actions::SwitchRepository, None),
@@ -286,7 +307,7 @@ fn branch(
             .ghost()
             .small()
             .max_w(px(if labels { 240. } else { 170. }))
-            .icon(Icon::new(icon))
+            .icon(Icon::new(icon).text_color(cx.palette().accent))
             .label(name)
             .tooltip("Switch branch")
             .on_click(cx.listener(|this, _, window, cx| {
@@ -297,11 +318,11 @@ fn branch(
 
 fn tools(workspace: &Workspace, labels: bool, cx: &Context<Tabs>) -> Vec<AnyElement> {
     let repo = workspace.repo.read(cx);
-    let jobs = workspace.jobs.read(cx);
     let (ahead, behind) = repo
         .head_entry()
         .and_then(|head| repo.count(head))
-        .map_or((0, 0), |count| (count.ahead, count.behind));
+        .map(|count| (count.ahead, count.behind))
+        .unzip();
     let on = |run: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| {
         cx.listener(move |this, _, window, cx| {
             this.active()
@@ -309,106 +330,107 @@ fn tools(workspace: &Workspace, labels: bool, cx: &Context<Tabs>) -> Vec<AnyElem
                 .update(cx, |workspace, cx| run(workspace, window, cx));
         })
     };
-    let pulling = jobs.running(|kind| match kind {
-        JobKind::PullFetch => true,
-        JobKind::Write(write) => matches!(write.plain(), LocalWrite::IntegrateUpstream(_)),
-        _ => false,
-    });
-    let pull = Tool {
-        id: "pull",
-        icon: IconName::ArrowDownToLine,
-        command: command(actions::Pull),
-        label: "Pull",
-        busy: pulling,
-        count: Some(('↓', behind)),
-    };
-    let cannot_pull = workspace.refuses(Needs::Branch, cx).is_some();
-    let tool = |id, icon, command, label, busy| Tool {
+    let tool = |id, icon, command, label, errand| Tool {
         id,
         icon,
         command,
         label,
-        busy,
+        errand,
         count: None,
     };
-    vec![
-        tool(
-            "fetch",
-            IconName::RefreshCw,
-            command(actions::Fetch),
-            "Fetch",
-            jobs.fetching(),
+    let fetch = tool(
+        "fetch",
+        IconName::RefreshCw,
+        command(actions::Fetch),
+        "Fetch",
+        Some(Errand::Fetch),
+    )
+    .button(
+        workspace,
+        labels,
+        on(|workspace, _, cx| workspace.fetch(cx)),
+        cx,
+    );
+    let pull = Tool {
+        count: Some(('↓', behind)),
+        ..tool(
+            "pull",
+            IconName::ArrowDownToLine,
+            command(actions::Pull),
+            "Pull",
+            Some(Errand::Pull),
         )
-        .button(workspace, labels, cx)
-        .on_click(on(|workspace, _, cx| workspace.fetch(cx)))
-        .into_any_element(),
+    }
+    .button(workspace, labels, on(Workspace::pull), cx);
+    let push = Tool {
+        count: Some(('↑', ahead)),
+        ..tool(
+            "push",
+            IconName::ArrowUpFromLine,
+            command(actions::Push),
+            "Push",
+            Some(Errand::Push),
+        )
+    }
+    .button(workspace, labels, on(Workspace::push), cx);
+    let branch = tool(
+        "branch",
+        IconName::GitBranchPlus,
+        command(actions::CreateBranch),
+        "Branch",
+        None,
+    )
+    .button(workspace, labels, on(Workspace::create_branch), cx);
+    let stash = tool(
+        "stash",
+        IconName::Archive,
+        command(actions::StashChanges),
+        "Stash",
+        Some(Errand::Stash),
+    )
+    .button(workspace, labels, on(Workspace::stash), cx);
+    let pop = tool(
+        "pop",
+        IconName::ArchiveRestore,
+        command(actions::PopStash),
+        "Pop",
+        Some(Errand::Pop),
+    )
+    .button(workspace, labels, on(Workspace::pop_stash), cx);
+    let cannot_pull = workspace.refuses(Needs::Branch, cx).is_some();
+    let cannot_undo = workspace.refuses(Needs::Repository, cx).is_some();
+    let hover = cx.palette().row_hover;
+    // A button and the menu that belongs to it: the pointer on one lights both, and it more.
+    let split = |disabled: bool| {
         div()
             .flex()
             .items_center()
+            .rounded(px(6.))
+            .when(!disabled, |split| split.hover(|style| style.bg(hover)))
+    };
+    let group = || div().flex().flex_none().items_center().gap_0p5();
+    [
+        // To and from the remote.
+        group()
+            .child(fetch)
             .child(
-                pull.button(workspace, labels, cx)
-                    .on_click(on(Workspace::pull)),
+                split(cannot_pull)
+                    .child(pull)
+                    .child(pull_menu(workspace, cannot_pull)),
             )
-            .child(pull_menu(workspace, cannot_pull))
-            .into_any_element(),
-        Tool {
-            id: "push",
-            icon: IconName::ArrowUpFromLine,
-            command: command(actions::Push),
-            label: "Push",
-            busy: jobs.running(|kind| matches!(kind, JobKind::Push(_))),
-            count: Some(('↑', ahead)),
-        }
-        .button(workspace, labels, cx)
-        .on_click(on(Workspace::push))
-        .into_any_element(),
-        tool(
-            "branch",
-            IconName::GitBranchPlus,
-            command(actions::CreateBranch),
-            "Branch",
-            false,
-        )
-        .button(workspace, labels, cx)
-        .on_click(on(Workspace::create_branch))
-        .into_any_element(),
-        tool(
-            "stash",
-            IconName::Archive,
-            command(actions::StashChanges),
-            "Stash",
-            jobs.running(|kind| {
-                matches!(
-                    kind,
-                    JobKind::Stash { .. } | JobKind::Write(LocalWrite::StashPush { .. })
-                )
-            }),
-        )
-        .button(workspace, labels, cx)
-        .on_click(on(Workspace::stash))
-        .into_any_element(),
-        tool(
-            "pop",
-            IconName::ArchiveRestore,
-            command(actions::PopStash),
-            "Pop",
-            jobs.running(|kind| {
-                matches!(
-                    kind,
-                    JobKind::Write(LocalWrite::StashApply { pop: true, .. })
-                )
-            }),
-        )
-        .button(workspace, labels, cx)
-        .on_click(on(Workspace::pop_stash))
-        .into_any_element(),
-        div()
-            .flex()
-            .items_center()
-            .child(undo_button(workspace, labels, cx).on_click(on(Workspace::undo)))
-            .child(undo_menu(workspace, cx))
-            .into_any_element(),
+            .child(push),
+        // Here.
+        group().child(branch).child(stash).child(pop),
+        group().child(
+            split(cannot_undo)
+                .child(undo_button(workspace, labels, cx).on_click(on(Workspace::undo)))
+                .child(undo_menu(workspace, cx)),
+        ),
     ]
+    .into_iter()
+    .enumerate()
+    .map(|(ix, group)| group.when(ix > 0, |group| group.ml_2()).into_any_element())
+    .collect()
 }
 
 /// Undo, whose tooltip says what it would undo.

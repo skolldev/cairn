@@ -212,6 +212,30 @@ fn folder_end(item: &FileItem, prefix: usize) -> Option<usize> {
     (end < bytes.len()).then_some(end)
 }
 
+/// Where `path` is among `items`, which are sorted: the file itself, all that is in it if it is a
+/// directory, or the untracked directory it is in.
+pub(super) fn places(items: &[FileItem], path: &RepoPath) -> Range<usize> {
+    let bytes = path.as_bytes();
+    let from = |path: &[u8]| items.partition_point(|item| item.path.as_bytes() < path);
+    let start = from(bytes);
+    let own = |item: &&FileItem| {
+        item.path == *path || bytes.ends_with(b"/") && item.path.as_bytes().starts_with(bytes)
+    };
+    let count = items[start..].iter().take_while(own).count();
+    if count > 0 {
+        return start..start + count;
+    }
+    let slashes = (0..bytes.len()).filter(|at| bytes[*at] == b'/');
+    slashes
+        .map(|slash| &bytes[..=slash])
+        .find_map(|directory| {
+            let at = from(directory);
+            let found = items.get(at)?.path.as_bytes() == directory;
+            found.then_some(at..at + 1)
+        })
+        .unwrap_or(start..start)
+}
+
 /// A path's folder, without its last `/`, and the name in it.
 pub(super) fn split(path: &RepoPath) -> (String, String) {
     let bytes = path.as_bytes();

@@ -2,6 +2,7 @@
 //! flattened through the collapse state and the filter into the rows a list draws.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use cairn_repo::{Head, Oid, RefEntry, RefName, Refs, StashRef, Submodule, Upstream, Worktree};
 
@@ -161,6 +162,28 @@ impl Row {
     pub fn toggles(&self) -> bool {
         matches!(self, Row::Section { .. } | Row::Folder { .. })
     }
+}
+
+/// The part of `label` that the filter `needle` found. `label` is the end of `whole`, the name that
+/// the filter looks in, but for the `/` after a folder's: a match can lie outside it, or only
+/// partly in it.
+pub fn matched(label: &str, whole: &str, needle: &str) -> Option<Range<usize>> {
+    if needle.is_empty() {
+        return None;
+    }
+    let (lower, needle) = (whole.to_lowercase(), needle.to_lowercase());
+    // Some letters are longer in lowercase, and then the places are no longer the same.
+    if lower.len() != whole.len() {
+        return None;
+    }
+    let end = whole.strip_suffix('/').unwrap_or(whole).len();
+    let start = end.checked_sub(label.len())?;
+    let found = lower
+        .match_indices(&needle)
+        .map(|(at, _)| at.max(start)..(at + needle.len()).min(end))
+        .find(|found| found.start < found.end)?;
+    let found = found.start - start..found.end - start;
+    label.get(found.clone()).map(|_| found)
 }
 
 fn stash_name(index: usize) -> String {

@@ -10,7 +10,7 @@ use super::sides::Sides;
 use super::{ConflictView, Goal, Pane};
 
 impl ConflictView {
-    pub(super) fn go_to(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn go_to(&mut self, index: usize, glide: bool, cx: &mut Context<Self>) {
         let Some(ready) = self.draft_mut() else {
             return;
         };
@@ -19,7 +19,11 @@ impl ConflictView {
         let slot = self.cursor.map_or(0, |(_, slot)| slot);
         let row = self.draft().and_then(|ready| ready.sides.first_line(index));
         self.cursor = row.map(|row| (row, slot));
-        self.goal = Some(Goal::Conflict(index));
+        self.goal = Some(if glide {
+            Goal::GlideTo(index)
+        } else {
+            Goal::Conflict(index)
+        });
         cx.notify();
     }
 
@@ -34,7 +38,7 @@ impl ConflictView {
             (Some(current), Some(last)) if next => (current + 1).min(last),
             (Some(current), _) => current.saturating_sub(1),
         };
-        self.go_to(to, cx);
+        self.go_to(to, true, cx);
     }
 
     /// To the next conflict with markers left, round the end if need be.
@@ -46,7 +50,7 @@ impl ConflictView {
         let from = ready.current.map_or(0, |current| current + 1);
         let order = (from..states.len()).chain(0..from.min(states.len()));
         if let Some(index) = order.into_iter().find(|index| states[*index].open) {
-            self.go_to(index, cx);
+            self.go_to(index, true, cx);
         }
     }
 
@@ -132,6 +136,22 @@ impl ConflictView {
         self.layouts += 1;
         self.cursor = None;
         self.hovered = None;
+    }
+
+    /// Takes the result along while the sides glide to another conflict, `left` of the way from it.
+    pub(super) fn glide_result(&mut self, left: f64, cx: &mut Context<Self>) {
+        let Some((from, to)) = self.result_way else {
+            return;
+        };
+        if left == 0. {
+            self.result_way = None;
+        }
+        if let Some(ready) = self.draft() {
+            let y = (to + (from - to) * left).round();
+            let editor = ready.draft.editor.clone();
+            editor.update(cx, |editor, cx| editor.set_scroll_y_f64(-y, cx));
+        }
+        self.synced = self.scroll.y();
     }
 
     /// Where the same place is in both parts: from the top of the sides, and of the result.

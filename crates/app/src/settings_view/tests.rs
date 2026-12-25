@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use cairn_auth::{Account, Helper, MemoryKeyring, Secret, TokenStore};
 use cairn_repo::Tokens;
-use gpui::TestAppContext;
+use gpui::{ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
 
 use super::accounts::keep_in;
 use crate::settings::{DiffLayout, Settings, ThemeChoice};
@@ -51,6 +51,29 @@ fn a_change_holds_at_once_and_escape_goes_back(cx: &mut TestAppContext) {
     app.draw();
     assert!(!app.shown("settings"));
     assert!(app.shown("welcome"));
+}
+
+#[gpui::test]
+fn every_page_starts_at_its_top(cx: &mut TestAppContext) {
+    let mut app = open_settings(cx);
+    // Too low for either page, or the shorter one would be at its top whatever happens.
+    app.cx.simulate_resize(size(px(640.), px(300.)));
+    app.draw();
+    let top = app.bounds("settings:theme:Dark").unwrap().top();
+    app.click("settings:page:Keyboard shortcuts");
+    let first = "shortcut:Cairn:Command palette";
+    let position = app.bounds(first).unwrap().center();
+    app.cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
+        ..Default::default()
+    });
+    app.draw();
+    assert!(app.bounds(first).unwrap().center().y < position.y);
+
+    app.click("settings:page:Appearance");
+    // Seen red: `show` leaving the page as far down as the one before was scrolled.
+    assert_eq!(app.bounds("settings:theme:Dark").unwrap().top(), top);
 }
 
 #[gpui::test]

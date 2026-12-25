@@ -14,6 +14,8 @@ path = "src/main.rs"
 # The Budget harness's probe: what each frame painted and when it reached the screen. Never in a
 # build that ships. `scripts/budget.sh` builds with it. See docs/budget-harness.md.
 measure = ["dep:cairn-budget", "dep:block2"]
+# Pictures of the window for scripts, in debug builds: see `drive.rs`. Never in a build that ships.
+pictures = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 cairn-budget = { workspace = true, optional = true }
@@ -39,7 +41,7 @@ block2 = { workspace = true, optional = true }
 objc2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_Console"] }
+windows-sys = { workspace = true, features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource.workspace = true

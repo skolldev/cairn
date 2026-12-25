@@ -153,10 +153,15 @@ impl Workspace {
             host.tabs.clone(),
         );
         let refs = cx.new(|cx| RefsView::new(operations.clone(), selection.clone(), window, cx));
-        let graph = cx.new(|cx| GraphView::new(operations.clone(), selection.clone(), window, cx));
+        let jobs = cx.new(|cx| JobsView::new(repo.clone(), cx));
+        let graph = cx.new(|cx| {
+            let (operations, selection) = (operations.clone(), selection.clone());
+            GraphView::new(operations, selection, jobs.clone(), window, cx)
+        });
         let commit_panel =
             cx.new(|cx| CommitPanel::new(operations.clone(), selection.clone(), window, cx));
-        let details = cx.new(|cx| DetailsPanel::new(operations.clone(), selection.clone(), cx));
+        let details = cx
+            .new(|cx| DetailsPanel::new(operations.clone(), selection.clone(), graph.clone(), cx));
         let diff = cx.new(|cx| DiffView::new(operations.clone(), selection.clone(), window, cx));
         let rebase = cx.new(|cx| {
             let (operations, selection) = (operations.clone(), selection.clone());
@@ -180,7 +185,6 @@ impl Workspace {
                 let _ = panel.update(cx, |panel, cx| panel.save_draft(cx));
             });
         });
-        let jobs = cx.new(|cx| JobsView::new(repo.clone(), cx));
         let tokens = cx.new(|_| None);
         let failure = cx.new(|cx| FailurePanel::new(jobs.clone(), cx));
         let log = cx.new(|cx| LogPanel::new(jobs.clone(), cx));

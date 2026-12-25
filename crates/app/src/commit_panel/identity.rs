@@ -132,17 +132,25 @@ impl Render for IdentityForm {
         v_flex()
             .debug_selector(|| "identity".to_owned())
             .key_context("Identity")
-            .p_2()
+            .p_3()
             .gap_2()
-            .rounded_sm()
+            .rounded(px(6.))
             .border_1()
-            .border_color(palette.accent.opacity(0.5))
-            .child("Who is committing?")
+            .border_color(palette.accent.opacity(0.4))
+            .bg(palette.background)
             .child(
-                div()
-                    .text_xs()
-                    .text_color(palette.muted)
-                    .child("git puts this on every commit you make."),
+                v_flex()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Who is committing?"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child("git puts this on every commit you make."),
+                    ),
             )
             .child(field("Name", "identity:name", &self.name))
             .child(field("Email", "identity:email", &self.email))

@@ -3,25 +3,27 @@
 //! it or takes one.
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use cairn_repo::{
-    AuthFailureKind, Intent, JobKind, JobSnapshot, JobState, LocalWrite, PushRejection,
+    AuthFailureKind, Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite, PushRejection,
     PushRequest, Undo,
 };
 use gpui::{
-    App, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
-    prelude::*, px,
+    App, Context, Entity, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::clipboard::Clipboard;
 use gpui_component::label::Label;
 use gpui_component::link::Link;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Icon, Sizable};
+use gpui_component::{ActiveTheme, Sizable};
 
-use super::{AskForToken, DeleteAnyway, JobsView, links, readable, title, undo};
+use super::{AskForToken, DeleteAnyway, JobsView, links, readable, signs, title, undo};
 use crate::actions::DismissFailure;
 use crate::icons::IconName;
+use crate::motion;
 use crate::repo_model::RepoModel;
 use crate::theme::ActivePalette;
 
@@ -118,25 +120,56 @@ fn publish(repo: &RepoModel) -> Option<Intent> {
     }))
 }
 
+/// What git said while it still worked, and then what it said of the failure, which is what to read.
+fn reason_in(said: &str) -> (Option<SharedString>, SharedString) {
+    const WORKING: [&str; 6] = [
+        "Enumerating objects",
+        "Counting objects",
+        "Delta compression",
+        "Compressing objects",
+        "Writing objects",
+        "Total ",
+    ];
+    let lines = said.split_inclusive('\n');
+    let working = lines.take_while(|line| WORKING.iter().any(|start| line.starts_with(start)));
+    let (working, reason) = said.split_at(working.map(str::len).sum());
+    let working = working.trim_end();
+    let working = (!working.is_empty()).then(|| working.to_owned().into());
+    (working, reason.to_owned().into())
+}
+
 pub struct FailurePanel {
     jobs: Entity<JobsView>,
+    /// The Job whose panel or notice is up, and since when.
+    up: Option<(JobId, Instant)>,
 }
 
 impl FailurePanel {
     pub fn new(jobs: Entity<JobsView>, cx: &mut Context<Self>) -> Self {
         cx.observe(&jobs, |_, _, cx| cx.notify()).detach();
-        Self { jobs }
+        Self { jobs, up: None }
     }
 }
 
 impl FailurePanel {
+    /// When what is up for `job` came up. Something else that takes its place comes up anew.
+    fn up_since(&mut self, job: JobId, cx: &App) -> Instant {
+        let now = cx.background_executor().now();
+        let since = self.up.filter(|(up, _)| *up == job).map(|(_, since)| since);
+        let since = since.unwrap_or(now);
+        self.up = Some((job, since));
+        since
+    }
+
     /// What Jobs that ended well leave the user to do, for as long as they are likely to want
     /// it: the way back from a deletion or a discard, or the pages the remote named after a push.
-    fn notice(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn notice(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let palette = cx.palette().clone();
         let jobs = self.jobs.read(cx);
         let noticed = jobs.noticed(cx);
         let newest = noticed.last()?;
+        // Jobs that join a notice add to what it says, and it stays the same one.
+        let first = noticed.first()?.id;
         let said = undo::said(&noticed);
         let links = links_shown(newest);
         let undos: Vec<Undo> = noticed
@@ -177,7 +210,7 @@ impl FailurePanel {
             .bg(palette.raised)
             .border_1()
             .border_color(palette.border)
-            .rounded_md()
+            .rounded(px(10.))
             .shadow_lg()
             .child(
                 div()
@@ -198,6 +231,7 @@ impl FailurePanel {
                         this.jobs.update(cx, |jobs, cx| jobs.dismiss_notice(cx));
                     })),
             );
+        let since = self.up_since(first, cx);
         Some(
             div()
                 .absolute()
@@ -206,7 +240,7 @@ impl FailurePanel {
                 .right_0()
                 .flex()
                 .justify_center()
-                .child(notice),
+                .child(motion::rises(notice, Some(since))),
         )
     }
 }
@@ -228,7 +262,11 @@ impl Render for FailurePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
         let Some(job) = self.jobs.read(cx).failure().cloned() else {
-            return self.notice(cx).unwrap_or_else(div);
+            let notice = self.notice(cx);
+            if notice.is_none() {
+                self.up = None;
+            }
+            return notice.unwrap_or_else(div);
         };
         let JobState::Done(Err(error)) = &job.state else {
             return div();
@@ -259,33 +297,42 @@ impl Render for FailurePanel {
                     }
                 }))
             });
+        let ended = if job.stopped_in_conflicts() {
+            "stopped, because files are in conflict"
+        } else {
+            "failed"
+        };
         let head = div()
             .flex()
             .items_center()
             .gap_2()
             .pl_3()
-            .pr_2()
-            .h(px(36.))
-            .child(
-                Icon::new(IconName::CircleAlert)
-                    .size(px(15.))
-                    .text_color(palette.danger),
-            )
+            // Clear of the two buttons in the corner.
+            .pr(px(72.))
+            .h(px(40.))
+            .child(signs::picture(
+                IconName::CircleAlert,
+                px(16.),
+                palette.danger,
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(if job.stopped_in_conflicts() {
-                        format!(
-                            "{} stopped, because files are in conflict",
-                            title(&job.kind)
-                        )
-                    } else {
-                        format!("{} failed", title(&job.kind))
-                    }),
-            )
-            .children(offers)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{} {ended}", title(&job.kind))),
+            );
+        // Drawn at the top and last, so that Tab comes to the ways on first.
+        let corner = div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .pr_2()
+            .h(px(40.))
             .child(
                 Clipboard::new("copy-error")
                     .value(error.clone())
@@ -302,6 +349,7 @@ impl Render for FailurePanel {
                         this.jobs.update(cx, |jobs, cx| jobs.dismiss_failure(cx));
                     })),
             );
+        let (working, reason) = reason_in(&error);
         let words = div()
             .debug_selector(|| "job:failed".to_owned())
             .max_h((window.viewport_size().height * 0.4).min(px(320.)))
@@ -309,12 +357,49 @@ impl Render for FailurePanel {
             .child(
                 div()
                     .px_3()
-                    .pb_3()
+                    .py_2()
                     .font_family(cx.theme().mono_font_family.clone())
                     .text_size(cx.theme().mono_font_size)
                     .line_height(gpui::relative(1.45))
-                    .child(Label::new(error).selectable(true)),
+                    .children(working.map(|working| {
+                        Label::new(working)
+                            .selectable(true)
+                            .text_color(palette.muted)
+                    }))
+                    .child(Label::new(reason).selectable(true)),
             );
+        // Where the eye is once git's words are read.
+        let ways_on = (offers.len() > 0).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_start()
+                .gap_2()
+                .px_3()
+                .pb_3()
+                .children(offers)
+        });
+        let panel = div()
+            .occlude()
+            .w(width)
+            .bg(palette.raised)
+            .border_1()
+            .border_color(palette.border)
+            .rounded(px(10.))
+            .shadow_lg()
+            .overflow_hidden()
+            .child(head)
+            .child(
+                div()
+                    .mx_3()
+                    .mb_3()
+                    .rounded(px(6.))
+                    .bg(palette.panel)
+                    .child(words),
+            )
+            .children(ways_on)
+            .child(corner);
+        let since = self.up_since(job.id, cx);
         div()
             .absolute()
             .bottom(px(10.))
@@ -322,19 +407,7 @@ impl Render for FailurePanel {
             .right_0()
             .flex()
             .justify_center()
-            .child(
-                div()
-                    .occlude()
-                    .w(width)
-                    .bg(palette.raised)
-                    .border_1()
-                    .border_color(palette.danger.opacity(0.5))
-                    .rounded_md()
-                    .shadow_lg()
-                    .overflow_hidden()
-                    .child(head)
-                    .child(words),
-            )
+            .child(motion::rises(panel, Some(since)))
     }
 }
 
@@ -354,5 +427,19 @@ mod tests {
             lock_in_the_way("fatal: Unable to create 'x': File exists"),
             None
         );
+    }
+
+    #[test]
+    fn what_git_said_while_it_worked_is_told_from_the_reason() {
+        let push = "Enumerating objects: 5, done.\nTotal 3 (delta 0)\nremote: error: no\nTo host\n";
+        let (working, reason) = reason_in(push);
+        assert_eq!(
+            working.as_deref(),
+            Some("Enumerating objects: 5, done.\nTotal 3 (delta 0)")
+        );
+        assert_eq!(reason.as_ref(), "remote: error: no\nTo host\n");
+        // Seen red: a split at any such line, and not only at those before the reason.
+        let quoted = "fatal: no\nTotal chaos\n";
+        assert_eq!(reason_in(quoted), (None, quoted.into()));
     }
 }

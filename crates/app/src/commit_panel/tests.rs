@@ -1,6 +1,7 @@
 //! Staging, unstaging and committing in the real window, with real git behind it.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use cairn_repo::{DiffSource, Intent, JobState, LocalWrite};
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
@@ -336,6 +337,103 @@ fn folders_stage_what_is_in_them(cx: &mut TestAppContext) {
     app.until_staged(&f.repo, &["src/ui/a.txt", "src/ui/b.txt"]);
 }
 
+impl App<'_> {
+    /// Draws a frame, and says whether something in it asked for the next one.
+    fn moves(&mut self) -> bool {
+        let frame = |app: &mut Self| {
+            app.cx
+                .update(|window, cx| window.simulate_next_frame(cx) > 0)
+        };
+        // What the frames before asked for.
+        frame(self);
+        self.draw();
+        frame(self)
+    }
+
+    fn pass(&mut self, ms: u64) {
+        self.cx.executor().advance_clock(Duration::from_millis(ms));
+        self.draw();
+    }
+}
+
+#[gpui::test]
+fn a_row_the_user_staged_is_tinted_for_half_a_second(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt", "b.txt"]);
+    let mut app = opened(cx, &f.repo);
+    app.until_shown("count:Unstaged:2");
+
+    // Not the user, so there is nothing to follow with the eye.
+    git(&f.repo, &["add", "b.txt"]);
+    app.until_shown("count:Staged:1");
+    // Seen red: every new row tinted.
+    assert!(!app.shown("staged:arrived:b.txt"));
+
+    app.click("status:M:a.txt");
+    app.keys("space");
+    app.until_shown("staged:arrived:a.txt");
+    assert!(app.moves());
+    assert!(!app.shown("staged:arrived:b.txt"));
+    app.pass(500);
+    // Seen red: a tint without an end.
+    assert!(!app.shown("staged:arrived:a.txt"));
+    // Seen red: frames asked for as long as the list knows what arrived.
+    assert!(!app.moves(), "the window is idle and still draws");
+
+    // Back again, and with less motion.
+    app.cx.update(|_, cx| cx.set_reduce_motion(true));
+    app.click("staged:a.txt");
+    app.keys("space");
+    app.until_shown("count:Unstaged:1");
+    assert!(!app.shown("unstaged:arrived:a.txt"));
+}
+
+#[gpui::test]
+fn many_files_staged_at_once_are_not_tinted(cx: &mut TestAppContext) {
+    let names: Vec<String> = (10..31).map(|n| format!("{n}.txt")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    for (files, tinted) in [(&names[..20], true), (&names[..], false)] {
+        let f = changed(files);
+        let mut app = opened(cx, &f.repo);
+        app.until_shown(&format!("count:Unstaged:{}", files.len()));
+        app.click("stage-all");
+        app.until_shown(&format!("count:Staged:{}", files.len()));
+        // Seen red: one more file allowed.
+        assert_eq!(app.shown("staged:arrived:10.txt"), tinted);
+    }
+}
+
+/// git names a directory, a file in it, or neither, by what else is in it.
+#[gpui::test]
+fn what_the_user_moved_is_found_under_the_name_git_gives_it(cx: &mut TestAppContext) {
+    let f = changed(&["a.txt"]);
+    git(&f.repo, &["add", "a.txt"]);
+    std::fs::write(f.repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::create_dir(f.repo.join("tool")).unwrap();
+    std::fs::write(f.repo.join("tool/x"), "x\n").unwrap();
+    std::fs::write(f.repo.join("tool/y"), "y\n").unwrap();
+    let mut app = opened(cx, &f.repo);
+    app.until_shown("status:?:tool/");
+
+    // The other half of it is there already, so no row is new.
+    app.until_shown("unstaged:a.txt");
+    app.click("unstaged:a.txt");
+    app.keys("space");
+    app.until_shown("staged:arrived:a.txt");
+
+    app.click("status:?:tool/");
+    app.keys("space");
+    app.until_shown("staged:arrived:tool/x");
+    assert!(app.shown("staged:arrived:tool/y"));
+
+    app.click("staged:tool/x");
+    app.keys("space");
+    app.until_shown("unstaged:arrived:tool/x");
+    app.click("staged:tool/y");
+    app.keys("space");
+    // The last of its files was untracked again, and git names only the directory.
+    app.until_shown("unstaged:arrived:tool/");
+}
+
 #[gpui::test]
 fn the_shortcut_commits_and_clears_the_message(cx: &mut TestAppContext) {
     let f = changed(&["a.txt", "b.txt"]);
@@ -536,7 +634,11 @@ fn what_is_typed_while_git_commits_is_kept(cx: &mut TestAppContext) {
 
     app.type_message("First");
     app.keys(COMMIT);
+    // Most commits are made before a word about it could be read.
+    assert!(app.shown("commit:button:Commit 1 file to main"));
+    assert!(!app.shown("commit:output"));
     app.until_shown("commit:button:Committing…");
+    assert!(app.shown("commit:output"));
     app.cx.simulate_input(" and more");
     // A second press while git works is not a second commit.
     app.keys(COMMIT);

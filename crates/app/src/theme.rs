@@ -1,8 +1,12 @@
-//! Cairn's colours, dark and light. Every view takes its colours from [`Palette`], never from a
-//! literal, and gpui-component's own widgets are given the same ones.
+//! Cairn's colours, dark and light: cool slate, the blue of the icon's stones for what is current,
+//! and the graph's lines in mineral colours of one lightness, so that none shouts (`DESIGN.md`).
+//! Every view takes its colours from [`Palette`], never from a literal, and gpui-component's own
+//! widgets are given the same ones.
+
+use std::sync::{Arc, LazyLock};
 
 use cairn_repo::Token;
-use gpui::{App, Global, Hsla, WindowAppearance, px, rgb, rgba};
+use gpui::{App, FontFeatures, Global, Hsla, WindowAppearance, px, rgb, rgba};
 use gpui_component::{Theme, ThemeColor, ThemeMode};
 
 use crate::settings::{Settings, ThemeChoice};
@@ -90,35 +94,35 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             dark: true,
-            background: hex(0x14161a),
-            panel: hex(0x191c21),
-            raised: hex(0x20242b),
-            border: hex(0x2a2f37),
-            text: hex(0xe6edf3),
-            muted: hex(0x8b949e),
+            background: hex(0x0f1318),
+            panel: hex(0x15191f),
+            raised: hex(0x1f252d),
+            border: hex(0x262c35),
+            text: hex(0xe5e8ed),
+            muted: hex(0x8f97a5),
             accent: hex(0x58a6ff),
-            on_accent: hex(0x0b1220),
-            button: hex(0x2a2f37),
-            button_hover: hex(0x363c46),
+            on_accent: hex(0x07101d),
+            button: hex(0x272d37),
+            button_hover: hex(0x333a44),
             row_hover: hexa(0xffffff0a),
-            row_selected: hexa(0x58a6ff2e),
-            danger: hex(0xff7a90),
-            warning: hex(0xe3b341),
-            success: hex(0x56d364),
-            added: hex(0x56d364),
-            removed: hex(0xff7a90),
-            modified: hex(0xe3b341),
-            renamed: hex(0x79c0ff),
-            conflicted: hex(0xf0883e),
+            row_selected: hexa(0x58a6ff29),
+            danger: hex(0xf8818b),
+            warning: hex(0xe7ba5a),
+            success: hex(0x62d286),
+            added: hex(0x62d286),
+            removed: hex(0xf8818b),
+            modified: hex(0xe7ba5a),
+            renamed: hex(0x87c6f2),
+            conflicted: hex(0xf39254),
             added_line: hexa(0x2ea04326),
             removed_line: hexa(0xf8514926),
             added_word: hexa(0x2ea04366),
             removed_word: hexa(0xf8514966),
-            ours: hex(0x39c5cf),
-            theirs: hex(0xbc8cff),
+            ours: hex(0x1ac7cf),
+            theirs: hex(0xbe9cf1),
             lanes: [
-                0x58a6ff, 0x56d364, 0xe3b341, 0xf778ba, 0xbc8cff, 0x39c5cf, 0xf0883e, 0xff7b72,
-                0xa5d6ff, 0x9ece6a,
+                0x58a6ff, 0x6dc688, 0xd5a847, 0xec8db8, 0xbe9cf1, 0x1ac7cf, 0xee9861, 0xf58e88,
+                0xa2bc5d, 0x4dbdf1,
             ]
             .map(hex)
             .to_vec(),
@@ -139,35 +143,35 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            background: hex(0xffffff),
-            panel: hex(0xf6f8fa),
+            background: hex(0xfdfdff),
+            panel: hex(0xf4f6f9),
             raised: hex(0xffffff),
-            border: hex(0xd0d7de),
-            text: hex(0x1f2328),
-            muted: hex(0x59636e),
-            accent: hex(0x0969da),
+            border: hex(0xd7dce2),
+            text: hex(0x1b212a),
+            muted: hex(0x5c6470),
+            accent: hex(0x0061c6),
             on_accent: hex(0xffffff),
-            button: hex(0xe9edf1),
-            button_hover: hex(0xdde3e9),
+            button: hex(0xe7ebf0),
+            button_hover: hex(0xdbe0e8),
             row_hover: hexa(0x0000000a),
-            row_selected: hexa(0x0969da24),
-            danger: hex(0xcf222e),
-            warning: hex(0x9a6700),
-            success: hex(0x1a7f37),
-            added: hex(0x1a7f37),
-            removed: hex(0xcf222e),
-            modified: hex(0x9a6700),
-            renamed: hex(0x0969da),
-            conflicted: hex(0xbc4c00),
+            row_selected: hexa(0x0061c61f),
+            danger: hex(0xb51b34),
+            warning: hex(0x835600),
+            success: hex(0x0d6f38),
+            added: hex(0x0d6f38),
+            removed: hex(0xb51b34),
+            modified: hex(0x835600),
+            renamed: hex(0x076798),
+            conflicted: hex(0xa14301),
             added_line: hexa(0xaceebb59),
             removed_line: hexa(0xffcecb66),
             added_word: hexa(0x4ac26b73),
             removed_word: hexa(0xff818273),
-            ours: hex(0x1b7c83),
-            theirs: hex(0x8250df),
+            ours: hex(0x006d72),
+            theirs: hex(0x7449a9),
             lanes: [
-                0x0969da, 0x1a7f37, 0x9a6700, 0xbf3989, 0x8250df, 0x1b7c83, 0xbc4c00, 0xcf222e,
-                0x218bff, 0x4d7c0f,
+                0x0061c6, 0x128243, 0x926400, 0xa64775, 0x7c57ad, 0x00838c, 0xa85207, 0xae4745,
+                0x617800, 0x0078ad,
             ]
             .map(hex)
             .to_vec(),
@@ -204,9 +208,26 @@ impl Palette {
         }
     }
 
+    /// Muted text on a tint, as of a selected row or a keycap, which takes some of its contrast.
+    pub fn quiet(&self) -> Hsla {
+        self.muted.blend(self.text.opacity(0.35))
+    }
+
+    /// `color` for text on a tint of itself.
+    pub fn legible(&self, color: Hsla) -> Hsla {
+        color.blend(self.text.opacity(0.25))
+    }
+
     pub fn lane(&self, color: u16) -> Hsla {
         self.lanes[usize::from(color) % self.lanes.len()]
     }
+}
+
+/// Digits of one width, so that a number that changes moves nothing beside it.
+pub fn figures() -> FontFeatures {
+    static FIGURES: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)])));
+    FIGURES.clone()
 }
 
 /// Sets the colours and fonts the settings ask for: before the first view draws, when the user
@@ -254,9 +275,11 @@ fn apply(dark: bool, cx: &mut App) {
         editor.editor_background = Some(palette.background);
         editor.editor_gutter_background = Some(palette.background);
         editor.editor_active_line = Some(palette.row_hover);
-        theme.radius = px(4.);
-        theme.radius_lg = px(6.);
+        theme.radius = px(6.);
+        theme.radius_lg = px(10.);
         theme.shadow = false;
+        // Focus is an accent border. The ring outside it would glow.
+        theme.focus_ring = false;
     });
     cx.set_global(palette);
     cx.refresh_windows();
@@ -267,7 +290,7 @@ fn color_widgets(colors: &mut ThemeColor, palette: &Palette) {
     let p = palette;
     // A step towards the text: what a pressed or hovered filled button turns to.
     let step = |color: Hsla, by: f32| color.blend(p.text.opacity(by));
-    let quiet_hover = p.row_hover.opacity(if p.dark { 0.08 } else { 0.06 });
+    let quiet_hover = p.text.opacity(if p.dark { 0.08 } else { 0.06 });
     colors.background = p.background;
     colors.foreground = p.text;
     colors.border = p.border;

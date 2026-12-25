@@ -10,6 +10,7 @@
 
 pub mod failure;
 pub mod log;
+pub mod signs;
 #[cfg(test)]
 mod tests;
 pub mod undo;
@@ -22,16 +23,16 @@ use cairn_repo::{
     Generation, Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite, PushRequest,
 };
 use gpui::{
-    Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled, Task,
-    Window, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, SharedString, Styled,
+    Task, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Icon, Selectable, Sizable};
+use gpui_component::{ActiveTheme, Selectable, Sizable};
 
 use crate::actions::ToggleGitLog;
 use crate::icons::IconName;
+use crate::motion;
 use crate::repo_model::RepoModel;
 use crate::theme::ActivePalette;
 
@@ -41,8 +42,50 @@ const DONE_SHOWN: Duration = Duration::from_secs(3);
 /// How long the notice of a Job that ended well stays on screen. The log has it afterwards.
 const NOTICE_SHOWN: Duration = Duration::from_secs(10);
 
+/// How long the toolbar's button of a Job that ended well says so.
+const LANDED_SHOWN: Duration = Duration::from_secs(1);
+
 /// How many Jobs the log keeps, with their output.
 const KEPT: usize = 500;
+
+/// What the toolbar has a button for that a Job then does, one Job or several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Errand {
+    Fetch,
+    Pull,
+    Push,
+    Stash,
+    Pop,
+}
+
+impl Errand {
+    fn of(kind: &JobKind) -> Option<Self> {
+        match kind {
+            JobKind::Fetch => Some(Self::Fetch),
+            JobKind::PullFetch => Some(Self::Pull),
+            JobKind::Push(_) => Some(Self::Push),
+            JobKind::Stash { .. } => Some(Self::Stash),
+            JobKind::Write(write) => match write.plain() {
+                LocalWrite::IntegrateUpstream(_) => Some(Self::Pull),
+                LocalWrite::StashPush { .. } => Some(Self::Stash),
+                LocalWrite::StashApply { pop: true, .. } => Some(Self::Pop),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// How an [`Errand`] is getting on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Idle,
+    Busy,
+    /// It ended well at this moment, and says so until [`LANDED_SHOWN`] later.
+    Landed(Instant),
+    /// It has said so, since this moment.
+    Told(Instant),
+}
 
 /// What the status bar shows of one Job.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +143,7 @@ pub struct Seen {
     pub job: Arc<JobSnapshot>,
     pub asked: SystemTime,
     started: Option<Instant>,
+    ended: Option<Instant>,
     /// How long git ran, once it has ended. `None` for a Job stopped before it started.
     pub took: Option<Duration>,
     /// It took back something: a Job here, or what the terminal did.
@@ -128,11 +172,27 @@ pub struct JobsView {
     notice: Vec<JobId>,
     hide_notice: Option<Task<()>>,
     log_open: bool,
+    /// The errands whose last Job ended well, and when.
+    landed: BTreeMap<Errand, Instant>,
+    /// Whether the status bar shows a Job, and since when it does or doesn't.
+    line: (bool, Option<Instant>),
+    /// Whether git is stopped in the middle of something, once that is known, and since when, if
+    /// it began while the window looked on.
+    stopped_midway: (Option<bool>, Option<Instant>),
 }
 
 impl JobsView {
     pub fn new(repo: Entity<RepoModel>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&repo, |_, _, cx| cx.notify()).detach();
+        cx.observe(&repo, |this, repo, cx| {
+            let state = repo.read(cx).state();
+            let midway = state.map(|state| state.in_progress.is_some());
+            if midway != this.stopped_midway.0 {
+                let began = this.stopped_midway.0 == Some(false) && midway == Some(true);
+                this.stopped_midway = (midway, began.then(|| cx.background_executor().now()));
+            }
+            cx.notify();
+        })
+        .detach();
         Self {
             repo,
             jobs: BTreeMap::new(),
@@ -143,6 +203,9 @@ impl JobsView {
             notice: Vec::new(),
             hide_notice: None,
             log_open: false,
+            landed: BTreeMap::new(),
+            line: (false, None),
+            stopped_midway: (None, None),
         }
     }
 
@@ -155,6 +218,7 @@ impl JobsView {
             job: job.clone(),
             asked: SystemTime::now(),
             started: None,
+            ended: None,
             took: None,
             undoes: false,
             taken_back: false,
@@ -171,6 +235,7 @@ impl JobsView {
             let ran = job.state != JobState::Stopped || seen.started.is_some();
             let took = seen.started.map_or(Duration::ZERO, |at| at.elapsed());
             seen.took = ran.then_some(took);
+            seen.ended = Some(cx.background_executor().now());
             seen.refs_at_end = self.repo.read(cx).refs_generation();
         }
         if ends && job.state == JobState::Done(Ok(())) {
@@ -200,6 +265,17 @@ impl JobsView {
                 })
             });
         }
+        if !job.automatic
+            && let Some(errand) = Errand::of(&job.kind)
+        {
+            if !ended(&job.state) {
+                self.landed.remove(&errand);
+            } else if ends && job.state == JobState::Done(Ok(())) && job.kind != JobKind::PullFetch
+            {
+                // A Pull has only landed once the second of its Jobs has.
+                self.land(errand, cx);
+            }
+        }
         while self.jobs.len() > KEPT {
             let Some((oldest, _)) = self.jobs.iter().find(|(_, seen)| ended(&seen.job.state))
             else {
@@ -211,7 +287,47 @@ impl JobsView {
         if ends {
             cx.emit(JobEnded(job));
         }
+        self.note_line(cx);
         cx.notify();
+    }
+
+    fn land(&mut self, errand: Errand, cx: &mut Context<Self>) {
+        self.landed.insert(errand, cx.background_executor().now());
+        let timer = cx.background_executor().timer(LANDED_SHOWN);
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    /// How the last of this errand that the user went on is getting on.
+    pub fn standing(&self, errand: Errand, cx: &App) -> Standing {
+        let busy = match errand {
+            Errand::Fetch => self.fetching(),
+            errand => self.running(|kind| Errand::of(kind) == Some(errand)),
+        };
+        if busy {
+            return Standing::Busy;
+        }
+        match self.landed.get(&errand) {
+            None => Standing::Idle,
+            Some(&at) if cx.background_executor().now() - at < LANDED_SHOWN => Standing::Landed(at),
+            Some(&at) => Standing::Told(at + LANDED_SHOWN),
+        }
+    }
+
+    /// When git stopped in the middle of something. `None` if nobody saw it happen.
+    pub fn stopped_midway_at(&self) -> Option<Instant> {
+        self.stopped_midway.1
+    }
+
+    /// Notes when the status bar turned from the folder to a Job, or back.
+    fn note_line(&mut self, cx: &App) {
+        let shown = self.banner().is_some();
+        if shown != self.line.0 {
+            self.line = (shown, Some(cx.background_executor().now()));
+        }
     }
 
     /// Every Job seen, oldest first, as its newest Snapshot.
@@ -272,6 +388,7 @@ impl JobsView {
 
     fn hide_through(&mut self, id: JobId, cx: &mut Context<Self>) {
         self.hidden_through = Some(id);
+        self.note_line(cx);
         cx.notify();
     }
 
@@ -288,6 +405,7 @@ impl JobsView {
         if self.newest().is_some_and(|newest| newest.job.id == id) {
             self.hidden_through = Some(id);
         }
+        self.note_line(cx);
         cx.notify();
         true
     }
@@ -557,14 +675,15 @@ impl Render for JobsView {
 impl JobsView {
     fn newest_line(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let palette = cx.palette().clone();
+        let turned = self.line.1;
         let Some(banner) = self.banner() else {
             let workdir = self.repo.read(cx).workdir().map(|dir| dir.display());
-            return div()
+            let folder = div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .children(workdir.map(|dir| dir.to_string()))
-                .into_any_element();
+                .children(workdir.map(|dir| dir.to_string()));
+            return motion::appears(folder, turned).into_any_element();
         };
         let row = div()
             .debug_selector(|| "job".to_owned())
@@ -587,8 +706,20 @@ impl JobsView {
                 .flex_none()
                 .child(text)
         };
-        let icon = |name: IconName, color| Icon::new(name).size(px(13.)).text_color(color);
-        let spinner = Spinner::new().with_size(px(13.)).color(palette.accent);
+        let across = px(13.);
+        let icon = |name: IconName, color| signs::picture(name, across, color);
+        // It takes the ring's place, so that the words beside it stay where they are.
+        let ended = self.newest().and_then(|seen| seen.ended);
+        let ending = |icon: IconName, color| match ended {
+            Some(at) => signs::Landing {
+                icon,
+                across,
+                color,
+                at,
+            }
+            .into_any_element(),
+            None => signs::picture(icon, across, color).into_any_element(),
+        };
         let stop = self.stoppable().map(|id| {
             Button::new("job-stop")
                 .debug_selector(|| "job:stop".to_owned())
@@ -611,15 +742,14 @@ impl JobsView {
             ("Waiting for the Job before it", "Running")
         };
         let conflicts = matches!(banner, Banner::Conflicts { .. });
-        match banner {
+        let row = match banner {
             Banner::Queued { title } => row
                 .child(icon(IconName::Clock, palette.muted))
                 .child(named(title))
                 .child(line("job:queued", behind.into()))
-                .children(stop)
-                .into_any_element(),
+                .children(stop),
             Banner::Running { title, output } => row
-                .child(spinner)
+                .child(signs::running(across, palette.accent))
                 .child(named(title))
                 .child(line("job:running", running.into()))
                 .children(output.map(|output| {
@@ -627,39 +757,45 @@ impl JobsView {
                         .flex_initial()
                         .min_w_0()
                         .truncate()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_size(px(11.))
                 }))
-                .children(stop)
-                .into_any_element(),
+                .children(stop),
             Banner::Done { title } => row
-                .child(icon(IconName::Check, palette.success))
+                .child(ending(IconName::Check, palette.success))
                 .child(named(title))
-                .child(line("job:done", "Done".into()))
-                .into_any_element(),
+                .child(line("job:done", "Done".into())),
             Banner::Stopped { title } => row
-                .child(icon(IconName::CircleStop, palette.muted))
+                .child(ending(IconName::CircleStop, palette.muted))
                 .child(named(title))
-                .child(line("job:stopped", "Stopped".into()))
-                .into_any_element(),
+                .child(line("job:stopped", "Stopped".into())),
             Banner::Conflicts { title } | Banner::Failed { title, .. } => {
                 let (name, color, said) = if conflicts {
                     let said = "Stopped, because files are in conflict";
-                    (IconName::TriangleAlert, palette.warning, said)
+                    (IconName::TriangleAlert, palette.conflicted, said)
                 } else {
                     (IconName::CircleAlert, palette.danger, "Failed")
                 };
                 let id = self.newest().map(|seen| seen.job.id);
-                row.id("job-failed-line")
+                let failed = div()
+                    .id("job-failed-line")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
                     .cursor_pointer()
                     .tooltip(|window, cx| Tooltip::new("Show what git said").build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.failure = id;
                         cx.notify();
                     }))
-                    .child(icon(name, color))
+                    .child(ending(name, color))
                     .child(named(title))
-                    .child(line("job:failed-line", said.into()).text_color(color))
-                    .into_any_element()
+                    .child(line("job:failed-line", said.into()).text_color(color));
+                row.child(failed)
             }
-        }
+        };
+        motion::appears(row, turned).into_any_element()
     }
 }

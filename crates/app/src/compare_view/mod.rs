@@ -23,6 +23,7 @@ use crate::graph_view::GraphView;
 use crate::icons::IconName;
 use crate::operations::Operations;
 use crate::selection::{Compare, End, Selected, Selection};
+use crate::theme;
 use crate::theme::ActivePalette;
 
 /// How long the last answer stays while the next is read.
@@ -314,9 +315,10 @@ impl CompareView {
         };
         v_flex()
             .flex_none()
-            .px_3()
+            .pl_3()
+            .pr_2()
             .pt(px(6.))
-            .pb_2()
+            .pb_3()
             .gap(px(2.))
             .border_b_1()
             .border_color(palette.border)
@@ -395,11 +397,12 @@ impl CompareView {
         h_flex()
             .debug_selector(move || format!("compare:totals:{count}:+{added}:-{removed}"))
             .flex_none()
-            .h(px(28.))
-            .pl(px(10.))
-            .pr_1()
-            .gap(px(6.))
+            .h(px(32.))
+            .pl_3()
+            .pr_2()
+            .gap_2()
             .text_xs()
+            .font_features(theme::figures())
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)

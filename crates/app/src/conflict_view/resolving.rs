@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use cairn_repo::merge::{Lines, Merge, Pick, Resolution, Source};
 use cairn_repo::{ConflictKind, LocalWrite, RepoPath, ResolveConflict};
@@ -15,6 +16,8 @@ use super::draft::Start;
 use super::panes::Hit;
 use super::{Body, ConflictView, Pane, Ready, TYPING};
 use crate::drafts;
+use crate::motion::Glide;
+use crate::operations::Opening;
 use crate::operations::Operations;
 
 impl ConflictView {
@@ -42,11 +45,59 @@ impl ConflictView {
         let Some(ready) = self.draft_mut() else {
             return;
         };
+        let mut settled: Vec<usize> = choices.iter().map(|(index, _)| *index).collect();
+        settled.retain(|index| ready.draft.states[*index].open);
         ready.draft.resolve(choices, window, cx);
+        settled.retain(|index| !ready.draft.states[*index].open);
+        self.settle(settled, cx);
         // The result stays beside its conflict, however long it has become.
         self.driver = Pane::Sides;
         self.synced = -1.;
+        self.result_way = None;
         cx.notify();
+    }
+
+    /// Lets what has just been resolved show for a moment that it is.
+    fn settle(&mut self, conflicts: Vec<usize>, cx: &App) {
+        if !conflicts.is_empty() && !cx.reduce_motion() {
+            let mut left = Glide::at(1.);
+            left.go(0., cx.background_executor().now());
+            self.settling = Some((conflicts, left));
+        }
+    }
+
+    /// How much more of its colour a conflict has than when it has settled, from 1 to 0.
+    pub(super) fn settling(&self, index: usize, now: Instant) -> f32 {
+        let own = self.settling.as_ref();
+        let own = own.filter(|(conflicts, _)| conflicts.contains(&index));
+        // The root, because a colour is seen later than a movement.
+        own.map_or(0., |(_, left)| left.value(now).sqrt())
+    }
+
+    /// Lets the line under the file's name grow to how much is resolved. Another file starts with
+    /// what it has.
+    pub(super) fn follow_progress(&mut self, window: &Window, cx: &App) {
+        let resolved = self.open.as_ref().and_then(|open| {
+            let states = &open.draft()?.draft.states;
+            let done = states.iter().filter(|state| !state.open).count();
+            Some((open.path.clone(), done as f32 / states.len().max(1) as f32))
+        });
+        let Some((path, part)) = resolved else {
+            self.progress = None;
+            return;
+        };
+        let now = cx.background_executor().now();
+        match &mut self.progress {
+            Some((own, glide)) if *own == path && !cx.reduce_motion() => glide.go(part, now),
+            progress => *progress = Some((path, Glide::at(part))),
+        }
+        if self
+            .progress
+            .as_ref()
+            .is_some_and(|(_, own)| own.moving(now))
+        {
+            window.request_animation_frame();
+        }
     }
 
     /// Takes these versions of the current conflict, and nothing else.
@@ -186,14 +237,13 @@ impl ConflictView {
 
     pub(super) fn ask_to_start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        let opening = Opening::default();
+        window.open_alert_dialog(cx, move |alert, window, cx| {
             let view = view.clone();
-            alert
-                .title("Start over with this file?")
-                .description(
-                    "Everything resolved or edited in it is replaced with git's own merge, \
-                     conflicts and all. The file on disk stays as it is until you save.",
-                )
+            let detail = "Everything resolved or edited in it is replaced with git's own merge, \
+                          conflicts and all. The file on disk stays as it is until you save.";
+            opening
+                .question(alert, "Start over with this file?", detail, window, cx)
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text("Start over")
@@ -256,13 +306,13 @@ impl ConflictView {
             n => format!("{n} conflicts aren't resolved"),
         };
         let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        let opening = Opening::default();
+        window.open_alert_dialog(cx, move |alert, window, cx| {
             let view = view.clone();
-            alert
-                .title(title.clone())
-                .description(
-                    "The lines with <<<<<<< and >>>>>>> would go into your commit as they are.",
-                )
+            let detail =
+                "The lines with <<<<<<< and >>>>>>> would go into your commit as they are.";
+            opening
+                .question(alert, title.clone(), detail, window, cx)
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text("Mark as resolved anyway")

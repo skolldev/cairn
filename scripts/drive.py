@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Uses a debug build of Cairn from a script and takes pictures of its window (Windows only).
+"""Uses a debug build of Cairn from a script and takes pictures of its window.
 
     scripts/drive.py [--exe target/debug/cairn.exe] [--out DIR] [--size 1280x800] [--theme dark|light] [REPO] <<'END'
     shot start
@@ -14,6 +14,9 @@ DIR/NAME.png in the same logical pixels the commands use, or `full NAME`, in phy
 moving the pointer, and fails where Windows would keep the press to itself, as on a title bar.
 The window opens without taking focus. Cairn's settings and recent list go to a throwaway
 directory, so a run never touches the user's own. Its log ends up in DIR/cairn.log.
+
+Except on Windows, Cairn draws the pictures itself, in physical pixels, and its window may stay
+covered. That takes a build with `--features pictures`. `mouse` works on Windows only.
 """
 
 import argparse
@@ -28,6 +31,7 @@ import threading
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
+WINDOWS = os.name == "nt"
 
 
 def mouse(pid, x, y):
@@ -67,7 +71,7 @@ def mouse(pid, x, y):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("repo", nargs="?")
-    parser.add_argument("--exe", default=str(HERE.parent / "target/debug/cairn.exe"))
+    parser.add_argument("--exe", default=str(HERE.parent / "target/debug" / ("cairn.exe" if WINDOWS else "cairn")))
     parser.add_argument("--out", default=".")
     parser.add_argument("--size", default="1280x800")
     parser.add_argument("--theme", choices=["dark", "light"])
@@ -77,10 +81,14 @@ def main():
     commands = [line.strip() for line in sys.stdin if line.strip() and not line.startswith("#")]
 
     with tempfile.TemporaryDirectory(prefix="cairn-drive-") as home, open(out / "cairn.log", "w", encoding="utf-8") as log:
-        env = dict(os.environ, CAIRN_DRIVE="1", APPDATA=home, LOCALAPPDATA=home)
+        env = dict(os.environ, CAIRN_DRIVE="1", APPDATA=home, LOCALAPPDATA=home, XDG_DATA_HOME=home)
+        data = pathlib.Path(home)
+        if sys.platform == "darwin":
+            env["HOME"] = home
+            data = data / "Library/Application Support"
         if args.theme:
-            settings = pathlib.Path(home) / "Cairn" / "settings.toml"
-            settings.parent.mkdir()
+            settings = data / "Cairn" / "settings.toml"
+            settings.parent.mkdir(parents=True)
             settings.write_text(f'theme = "{args.theme}"\n', encoding="utf-8")
         cairn = subprocess.Popen(
             [args.exe] + ([args.repo] if args.repo else []),
@@ -112,11 +120,18 @@ def main():
                 name, _, rest = line.partition(" ")
                 if name == "wait":
                     time.sleep(float(rest) / 1000)
-                elif name == "mouse":
+                elif name == "mouse" and WINDOWS:
                     mouse(cairn.pid, *map(float, rest.split()))
                 elif name in ("shot", "full"):
                     time.sleep(0.25)
                     file = out / f"{rest}.png"
+                    if not WINDOWS:
+                        file.unlink(missing_ok=True)
+                        send(f"picture {file}")
+                        if not file.exists():
+                            raise SystemExit(f"no picture: build with `--features pictures`, or see {out / 'cairn.log'}")
+                        print(file)
+                        continue
                     subprocess.run(
                         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(HERE / "window-shot.ps1"),
                          "-ProcessId", str(cairn.pid), "-Out", str(file)] + (["-Full"] if name == "full" else []),

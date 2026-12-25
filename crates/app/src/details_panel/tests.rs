@@ -1,6 +1,7 @@
 //! The selected commit in the real window, read by the real Repo service.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use cairn_repo::{DiffSource, Oid};
 use gpui::{ScrollDelta, ScrollEvent, TestAppContext, point, px};
@@ -121,6 +122,31 @@ fn a_parent_is_a_link_to_it(cx: &mut TestAppContext) {
     app.click(&format!("details:parent:{root}"));
     app.until_drawn(&format!("details:id:{root}"));
     assert!(app.shown("details:totals:1:+1:-0"));
+}
+
+#[gpui::test]
+fn the_copy_button_says_for_a_moment_that_it_has(cx: &mut TestAppContext) {
+    let (_dir, repo) = fixture();
+    let (head, parent) = (id(&repo, "HEAD"), id(&repo, "HEAD~"));
+    let mut app = open(cx, Some(&repo));
+    app.until_drawn("sidebar:refs/heads/main");
+    app.select_commit(&head);
+    app.until_drawn(&format!("details:id:{head}"));
+
+    app.click("details:copy-id");
+    let copied = app.cx.read_from_clipboard().unwrap().text().unwrap();
+    assert_eq!(copied, head);
+    assert!(app.shown("details:copy-id:done"));
+    app.cx.executor().advance_clock(Duration::from_millis(1200));
+    app.draw();
+    // Seen red: without the timer.
+    assert!(!app.shown("details:copy-id:done"));
+
+    app.click("details:copy-id");
+    app.click(&format!("details:parent:{parent}"));
+    app.until_drawn(&format!("details:id:{parent}"));
+    // Seen red: one button, and so one check, for whatever commit is shown.
+    assert!(!app.shown("details:copy-id:done"));
 }
 
 #[gpui::test]

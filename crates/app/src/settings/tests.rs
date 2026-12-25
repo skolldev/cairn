@@ -5,7 +5,7 @@ use std::path::Path;
 use cairn_repo::PullMode;
 use gpui::{App, TestAppContext};
 
-use super::{DiffLayout, Settings, ThemeChoice};
+use super::{DiffLayout, MotionChoice, Settings, ThemeChoice};
 use crate::app_data;
 
 /// Reads `text` as a launch would, runs `then`, and returns the file as it is afterwards.
@@ -34,6 +34,7 @@ fn what_the_user_changes_is_there_at_the_next_launch(cx: &mut TestAppContext) {
         assert_eq!(*Settings::get(cx), Settings::default());
         Settings::update(cx, |settings| {
             settings.theme = ThemeChoice::Light;
+            settings.motion = MotionChoice::Reduced;
             settings.font_size = 15.;
             settings.mono_font = Some("Fira \"Code\"".into());
             settings.diff_layout = DiffLayout::SideBySide;

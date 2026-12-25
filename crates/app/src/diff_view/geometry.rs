@@ -3,12 +3,14 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{Bounds, Font, FontId, Pixels, Point, Size, Window, point, px, size};
 use gpui_component::scroll::ScrollbarHandle;
 
 use super::document::{Document, Row};
 use super::text;
+use crate::motion::{Glide, SETTLE};
 
 /// The height of a hunk's heading, and of the row below the last line.
 pub const HEADING: f32 = 28.;
@@ -193,15 +195,30 @@ struct Scrolled {
     /// What can be scrolled over, with the parts that stay put.
     width: f64,
     height: f64,
+    /// On its way to another place, which any other scrolling ends.
+    way: Option<Way>,
+    /// When it last set off, or was put there at once.
+    sent: Option<Instant>,
+}
+
+/// To this far from the top, with `left` still to go.
+#[derive(Clone, Copy)]
+struct Way {
+    to: f64,
+    from: f64,
+    /// From 1 down to 0: a distance itself is too long for its precision in a long file.
+    left: Glide,
 }
 
 impl Scrolled {
+    fn furthest(&self) -> f64 {
+        (self.height - f64::from(f32::from(self.viewport.size.height))).max(0.)
+    }
+
     fn clamp(&mut self) {
         let max = |all: f64, shown: Pixels| (all - f64::from(f32::from(shown))).max(0.);
         self.x = self.x.clamp(0., max(self.width, self.viewport.size.width));
-        self.y = self
-            .y
-            .clamp(0., max(self.height, self.viewport.size.height));
+        self.y = self.y.clamp(0., self.furthest());
     }
 }
 
@@ -232,6 +249,7 @@ impl Scroll {
     /// anything moved.
     pub fn to(&self, x: f64, y: f64) -> bool {
         let mut scroll = self.0.borrow_mut();
+        scroll.way = None;
         let before = (scroll.x, scroll.y);
         // Whole pixels, or text is blurred.
         (scroll.x, scroll.y) = (x.round(), y.round());
@@ -239,8 +257,50 @@ impl Scroll {
         before != (scroll.x, scroll.y)
     }
 
+    /// From where it is, or from where it is on its way to: the last of a flick, or a wheel turned
+    /// right after a key, never keeps the view from getting there.
     pub fn by(&self, x: f64, y: f64) -> bool {
-        self.to(self.x() + x, self.y() + y)
+        let from = self.0.borrow().way.map(|way| way.to);
+        self.to(self.x() + x, from.unwrap_or(self.y()) + y)
+    }
+
+    /// Goes to this far from the top, so that the eye can follow. It is there at once when `still`,
+    /// or so far off that nothing on screen now is on screen then, or when the last time was just
+    /// now, as with a key held down.
+    pub fn glide_to(&self, y: f64, now: Instant, still: bool) {
+        let mut scroll = self.0.borrow_mut();
+        let to = y.round().clamp(0., scroll.furthest());
+        let (from, shown) = (scroll.y, f64::from(f32::from(scroll.viewport.size.height)));
+        let again = scroll.sent.is_some_and(|sent| now - sent < SETTLE);
+        scroll.sent = Some(now);
+        if still || again || (to - from).abs() >= shown {
+            let x = scroll.x;
+            drop(scroll);
+            self.to(x, to);
+        } else if to != from {
+            let mut left = Glide::at(1.);
+            left.go(0., now);
+            scroll.way = Some(Way { to, from, left });
+        }
+    }
+
+    /// Goes on with what [`glide_to`](Self::glide_to) began. Says how much of the way is left,
+    /// from 1 to 0, while it is on it.
+    pub fn go_on(&self, now: Instant) -> Option<f64> {
+        let mut scroll = self.0.borrow_mut();
+        let way = scroll.way?;
+        let left = f64::from(way.left.value(now));
+        scroll.y = (way.to + (way.from - way.to) * left).round();
+        // The view may have become another size.
+        scroll.clamp();
+        if !way.left.moving(now) {
+            scroll.way = None;
+        }
+        Some(left)
+    }
+
+    pub fn is_gliding(&self) -> bool {
+        self.0.borrow().way.is_some()
     }
 }
 

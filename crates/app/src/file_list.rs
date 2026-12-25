@@ -10,14 +10,15 @@ mod rows;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cairn_repo::{CommitFile, FileChange, LineStats, RepoPath};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, KeyContext, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Render, ScrollStrategy, SharedString, Stateful, Styled, UniformListScrollHandle,
-    Window, div, prelude::*, px, uniform_list,
+    Focusable, FontWeight, Hsla, IntoElement, KeyContext, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Render, RenderOnce, ScrollStrategy, SharedString,
+    Stateful, Styled, Task, UniformListScrollHandle, Window, div, prelude::*, px, rems,
+    uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -26,12 +27,26 @@ use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, IconName, Selectable, Sizable, h_flex};
 
 use crate::actions;
+use crate::motion::TRACE;
 use crate::settings::Settings;
+use crate::theme;
 use crate::theme::{ActivePalette, Palette};
 use rows::{Directories, Key, Row};
 
 pub const ROW_HEIGHT: Pixels = px(24.);
-const INDENT: f32 = 14.;
+const INDENT: f32 = 16.;
+/// How far a row's highlight stays from the panel's edges, and its content from the highlight's.
+/// Together they are the panel's margin, so that a row lines up with what is around the list.
+const INSET: f32 = 6.;
+/// The status letter's mark. A folder's chevron takes the same room, so that names line up.
+const MARK: f32 = 16.;
+const GAP: f32 = 8.;
+const RADIUS: f32 = 6.;
+
+/// When more files than this come at once, tinting them says nothing.
+const FEW: usize = 20;
+/// Files sent here that aren't there by then have become something else.
+const AWAITED: Duration = Duration::from_secs(5);
 
 /// One file of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,8 +182,22 @@ pub struct FileList {
     open: Option<RepoPath>,
     /// Files on their way out of the list. They are drawn dimmed, and nothing selects them.
     leaving: HashSet<RepoPath>,
+    /// Files the user sent here from another list, which git has yet to move.
+    awaited: Vec<(RepoPath, Instant)>,
+    /// Those that came, and when: their rows are tinted for a moment.
+    arrived: HashMap<RepoPath, Instant>,
+    /// How many characters the longest numbers of added and of removed lines have.
+    widest: [usize; 2],
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+}
+
+/// Whether a row and the ones above and below it are selected. Neighbours share one highlight.
+#[derive(Clone, Copy)]
+struct Highlight {
+    above: bool,
+    here: bool,
+    below: bool,
 }
 
 impl EventEmitter<FileListEvent> for FileList {}
@@ -199,6 +228,9 @@ impl FileList {
             anchor: None,
             open: None,
             leaving: HashSet::new(),
+            awaited: Vec::new(),
+            arrived: HashMap::new(),
+            widest: [0, 0],
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
         }
@@ -283,6 +315,7 @@ impl FileList {
         }
         let kept = self.kept();
         self.items = items;
+        self.widest = widest(&self.items);
         self.rebuild(kept);
         let present: HashSet<&RepoPath> = self.items.iter().map(|item| &item.path).collect();
         self.selected.retain(|path| present.contains(path));
@@ -293,6 +326,7 @@ impl FileList {
             self.anchor = Some(cursor);
             self.select_row(cursor);
         }
+        self.land(cx);
         cx.notify();
     }
 
@@ -300,6 +334,7 @@ impl FileList {
     pub fn replace_items(&mut self, items: Vec<FileItem>, cx: &mut Context<Self>) {
         self.clear_selection(cx);
         self.leaving.clear();
+        self.forget();
         self.items.clear();
         self.set_items(items, cx);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -400,6 +435,55 @@ impl FileList {
     pub fn stay(&mut self, stays: impl Fn(&RepoPath) -> bool, cx: &mut Context<Self>) {
         self.leaving.retain(|path| !stays(path));
         cx.notify();
+    }
+
+    /// The user sent these files here from another list. A few of them are tinted when they come,
+    /// to show where they went.
+    pub fn expect(&mut self, paths: Vec<RepoPath>, cx: &App) {
+        if paths.len() <= FEW {
+            let now = cx.background_executor().now();
+            self.awaited
+                .extend(paths.into_iter().map(|path| (path, now)));
+        }
+    }
+
+    /// The files expected here don't come.
+    pub fn forget(&mut self) {
+        self.awaited.clear();
+    }
+
+    /// Tints the files that were expected and are here now.
+    pub fn land(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        self.awaited.retain(|(_, since)| now - *since < AWAITED);
+        self.arrived.retain(|_, since| now - *since < TRACE);
+        let items = &self.items;
+        let mut came = Vec::new();
+        self.awaited.retain(|(path, _)| {
+            let at = rows::places(items, path);
+            came.extend(items[at.clone()].iter().map(|item| item.path.clone()));
+            at.is_empty()
+        });
+        if !came.is_empty() && came.len() <= FEW && !cx.reduce_motion() {
+            self.arrived
+                .extend(came.into_iter().map(|path| (path, now)));
+            cx.notify();
+        }
+    }
+
+    /// How strong the tint of this row still is, if it has one.
+    fn tint(&self, row: usize, now: Instant) -> Option<f32> {
+        if self.arrived.is_empty() {
+            return None;
+        }
+        let Row::File { item, .. } = self.rows.get(row)? else {
+            return None;
+        };
+        let since = self.arrived.get(&self.items[*item].path)?;
+        let left = 1. - (now - *since).as_secs_f32() / TRACE.as_secs_f32();
+        // It is a trace, not a move: on the shared curve most of it would be gone before the eye
+        // is there.
+        (left > 0.).then_some(left * left)
     }
 
     /// Whether everything in this row is leaving.
@@ -669,8 +753,50 @@ impl FileList {
         }
     }
 
-    fn row(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn is_selected(&self, row: usize) -> bool {
+        let Some(row) = self.rows.get(row) else {
+            return false;
+        };
+        let items = row.items();
+        !items.is_empty()
+            && items.len() <= self.selected.len()
+            && items
+                .into_iter()
+                .all(|item| self.selected.contains(&self.items[item].path))
+    }
+
+    /// The rows on screen.
+    fn rows(
+        &self,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let palette = cx.palette().clone();
+        let now = cx.background_executor().now();
+        if range.clone().any(|ix| self.tint(ix, now).is_some()) {
+            window.request_animation_frame();
+        }
+        let mut above = range.start > 0 && self.is_selected(range.start - 1);
+        let mut here = self.is_selected(range.start);
+        range
+            .map(|ix| {
+                let below = self.is_selected(ix + 1);
+                let highlight = Highlight { above, here, below };
+                (above, here) = (here, below);
+                self.row(ix, highlight, &palette, window, cx)
+            })
+            .collect()
+    }
+
+    fn row(
+        &self,
+        ix: usize,
+        highlight: Highlight,
+        palette: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let row = &self.rows[ix];
         if let Row::Note { depth, text, .. } = row {
             return div()
@@ -678,8 +804,8 @@ impl FileList {
                 .h(self.row_height())
                 .flex()
                 .items_center()
-                .pl(px(28. + INDENT * *depth as f32))
-                .pr_1()
+                .pl(px(2. * INSET + MARK + GAP + INDENT * *depth as f32))
+                .pr(px(2. * INSET))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_xs()
@@ -688,38 +814,31 @@ impl FileList {
                 .child(text.clone())
                 .into_any_element();
         }
-        let items = row.items();
-        let selected = !self.selected.is_empty()
-            && items.len() <= self.selected.len()
-            && items
-                .clone()
-                .all(|item| self.selected.contains(&self.items[item].path));
         let focused = self.focus.is_focused(window);
         let group = SharedString::from(format!("{}-{ix}", self.id));
         let line = h_flex()
             .h(ROW_HEIGHT)
             .w_full()
-            .pr_1()
-            .pl(px(10. + INDENT * row.depth() as f32))
-            .gap(px(6.));
+            .pr(px(INSET))
+            .pl(px(INSET + INDENT * row.depth() as f32))
+            .gap(px(GAP));
         let line = match row {
             Row::File { item, under, .. } => {
                 let within = under.map_or(0, |under| self.items[under].path.as_bytes().len());
                 let open = self.directory(ix).map(|(_, open)| open);
-                self.file(line, &self.items[*item], within, open, &palette)
+                self.file(line, &self.items[*item], within, open, palette)
             }
             Row::Note { .. } => line,
             Row::Folder {
                 label, items, open, ..
             } => line
                 .child(
-                    Icon::new(if *open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .xsmall()
-                    .text_color(palette.muted),
+                    div()
+                        .w(px(MARK))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .child(chevron(*open, palette)),
                 )
                 .child(
                     div()
@@ -733,6 +852,7 @@ impl FileList {
                     div()
                         .flex_1()
                         .text_xs()
+                        .font_features(theme::figures())
                         .text_color(palette.muted)
                         .child(items.len().to_string()),
                 ),
@@ -768,10 +888,16 @@ impl FileList {
         let below = match (row, &self.below) {
             (Row::File { item, .. }, Some((_, below))) => {
                 let width = self.scroll.0.borrow().base_handle.bounds().size.width;
-                Some(below(&self.items[*item], width, window, cx))
+                Some(below(
+                    &self.items[*item],
+                    width - px(2. * INSET),
+                    window,
+                    cx,
+                ))
             }
             _ => None,
         };
+        let tint = self.tint(ix, cx.background_executor().now());
         let is_open = matches!(row, Row::File { item, .. }
             if self.open.as_ref() == Some(&self.items[*item].path));
         self.interactive(
@@ -784,31 +910,55 @@ impl FileList {
                     }
                     _ => format!("folder:{}", self.name(ix)),
                 })
-                .group(group)
-                .relative()
+                .group(group.clone())
                 .h(self.row_height())
                 .w_full()
-                .when(self.is_leaving(ix), |row| row.opacity(0.45))
-                .map(|row| match (selected, focused) {
-                    (true, true) => row.bg(palette.row_selected),
-                    (true, false) => row.bg(palette.row_selected.opacity(0.55)),
-                    (false, _) => row.hover(|style| style.bg(palette.row_hover)),
-                })
-                .when(is_open, |row| {
-                    row.child(
-                        div()
-                            .debug_selector(|| format!("{}:open:{}", self.id, self.name(ix)))
-                            .absolute()
-                            .left_0()
-                            .top(px(2.))
-                            .bottom(px(2.))
-                            .w(px(3.))
-                            .rounded_r(px(2.))
-                            .bg(palette.accent),
-                    )
-                })
-                .child(line)
-                .children(below),
+                .px(px(INSET))
+                .child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .when(self.is_leaving(ix), |row| row.opacity(0.45))
+                        .map(|row| match (highlight.here, focused) {
+                            (true, true) => row.bg(palette.row_selected),
+                            (true, false) => row.bg(palette.row_selected.opacity(0.55)),
+                            (false, _) => {
+                                row.group_hover(group, |style| style.bg(palette.row_hover))
+                            }
+                        })
+                        .when(!(highlight.here && highlight.above), |row| {
+                            row.rounded_t(px(RADIUS))
+                        })
+                        .when(!(highlight.here && highlight.below), |row| {
+                            row.rounded_b(px(RADIUS))
+                        })
+                        .children(tint.map(|strength| {
+                            div()
+                                .debug_selector(|| format!("{}:arrived:{}", self.id, self.name(ix)))
+                                .absolute()
+                                .inset_0()
+                                .rounded(px(RADIUS))
+                                .bg(palette.accent.opacity(0.2 * strength))
+                        }))
+                        .when(is_open, |row| {
+                            row.child(
+                                div()
+                                    .debug_selector(|| {
+                                        format!("{}:open:{}", self.id, self.name(ix))
+                                    })
+                                    .absolute()
+                                    .left(px(0.))
+                                    .top(px(7.))
+                                    .bottom(px(7.))
+                                    .w(px(2.5))
+                                    .rounded_full()
+                                    // A highlight says it already.
+                                    .when(!highlight.here, |mark| mark.bg(palette.accent)),
+                            )
+                        })
+                        .child(line)
+                        .children(below),
+                ),
             ix,
             cx,
         )
@@ -927,43 +1077,73 @@ impl FileList {
             .child(place);
         // The folder gives up all of its room before the name gives up any.
         place.style().flex_shrink = Some(10_000.);
-        line.child(
-            div()
-                .w(px(12.))
-                .flex_none()
-                .text_xs()
-                .text_center()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(letter_color(item.letter, palette))
-                .child(SharedString::from(item.letter.to_string())),
-        )
-        .children(open.map(|open| {
-            let chevron = if open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            };
-            Icon::new(chevron)
-                .xsmall()
-                .flex_none()
-                .text_color(palette.muted)
-        }))
+        line.child(status_mark(
+            item.letter,
+            letter_color(item.letter, palette),
+            palette,
+        ))
+        .children(open.map(|open| chevron(open, palette)))
         .child(
             h_flex()
                 .debug_selector(|| format!("{}:{}", self.id, item.path))
                 .flex_1()
                 .min_w_0()
-                .gap(px(6.))
+                .gap(px(GAP))
                 .children(name_before.map(|before| {
                     clipped()
                         .text_ellipsis_middle()
                         .text_color(palette.muted)
                         .child(format!("{before} →"))
                 }))
-                .child(clipped().text_ellipsis_middle().child(name))
+                .child(
+                    clipped()
+                        .text_ellipsis_middle()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name),
+                )
                 .child(place),
         )
-        .children(line_stats(&item.lines, palette))
+        .children(self.line_stats(&item.lines, palette))
+    }
+}
+
+impl FileList {
+    /// `+12 −3`, each in a column of its own, or `binary`.
+    fn line_stats(&self, lines: &Lines, palette: &Palette) -> Option<Div> {
+        let stats = h_flex()
+            .flex_none()
+            .gap_1()
+            .text_xs()
+            .font_features(theme::figures());
+        // Two thirds of the text's size is more than a digit or a sign takes in either font.
+        let column = |chars: usize| {
+            div()
+                .flex_none()
+                .text_right()
+                .min_w(rems(0.75 * 0.66 * chars as f32))
+        };
+        let [widest_added, widest_removed] = self.widest;
+        match lines {
+            Lines::Unknown => None,
+            Lines::Binary => Some(stats.text_color(palette.muted).child("binary")),
+            Lines::Counted(LineStats { added, removed }) => Some(
+                stats
+                    .when(*added > 0, |stats| {
+                        stats.child(
+                            column(widest_added)
+                                .text_color(palette.added)
+                                .child(format!("+{added}")),
+                        )
+                    })
+                    .when(widest_removed > 0, |stats| {
+                        stats.child(
+                            column(widest_removed)
+                                .text_color(palette.removed)
+                                .when(*removed > 0, |column| column.child(format!("−{removed}"))),
+                        )
+                    }),
+            ),
+        }
     }
 }
 
@@ -988,9 +1168,10 @@ impl Render for DragLabel {
         div()
             .px_2()
             .py_1()
-            .rounded_sm()
+            .rounded(px(RADIUS))
             .border_1()
-            .border_color(palette.accent)
+            .border_color(palette.border)
+            .shadow_md()
             .bg(palette.raised)
             .text_color(palette.text)
             .text_size(px(13.))
@@ -1032,29 +1213,48 @@ pub fn files(count: usize) -> String {
     }
 }
 
-/// `+12 −3`, or `binary`.
-fn line_stats(lines: &Lines, palette: &Palette) -> Option<Div> {
-    let stats = h_flex().flex_none().pr_1().gap_1().text_xs();
-    match lines {
-        Lines::Unknown => None,
-        Lines::Binary => Some(stats.text_color(palette.muted).child("binary")),
-        Lines::Counted(LineStats { added, removed }) => Some(
-            stats
-                .when(*added > 0, |stats| {
-                    stats.child(div().text_color(palette.added).child(format!("+{added}")))
-                })
-                .when(*removed > 0, |stats| {
-                    stats.child(
-                        div()
-                            .text_color(palette.removed)
-                            .child(format!("−{removed}")),
-                    )
-                }),
-        ),
-    }
+/// How many characters the longest `+12` and `−3` of the list have, and none where there is none.
+fn widest(items: &[FileItem]) -> [usize; 2] {
+    items.iter().fold([0, 0], |[added, removed], item| {
+        let Lines::Counted(lines) = item.lines else {
+            return [added, removed];
+        };
+        let chars = |lines: u32| lines.checked_ilog10().map_or(0, |log| log as usize + 2);
+        [
+            added.max(chars(lines.added)),
+            removed.max(chars(lines.removed)),
+        ]
+    })
 }
 
-fn letter_color(letter: char, palette: &Palette) -> gpui::Hsla {
+/// git's letter for a change, on a tile of its colour.
+pub fn status_mark(letter: impl ToString, color: Hsla, palette: &Palette) -> Div {
+    div()
+        .size(px(MARK))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .bg(color.opacity(0.1))
+        .text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(palette.legible(color))
+        .child(SharedString::from(letter.to_string()))
+}
+
+fn chevron(open: bool, palette: &Palette) -> Icon {
+    Icon::new(if open {
+        IconName::ChevronDown
+    } else {
+        IconName::ChevronRight
+    })
+    .xsmall()
+    .flex_none()
+    .text_color(palette.muted)
+}
+
+fn letter_color(letter: char, palette: &Palette) -> Hsla {
     match letter {
         'A' => palette.added,
         'D' => palette.removed,
@@ -1100,9 +1300,7 @@ impl Render for FileList {
                 uniform_list(
                     "rows",
                     self.rows.len(),
-                    cx.processor(|list, range: std::ops::Range<usize>, window, cx| {
-                        range.map(|ix| list.row(ix, window, cx)).collect::<Vec<_>>()
-                    }),
+                    cx.processor(|list, range, window, cx| list.rows(range, window, cx)),
                 )
                 .track_scroll(&self.scroll)
                 .size_full(),
@@ -1118,6 +1316,69 @@ impl Render for FileList {
                     _ => popup,
                 }
             })
+    }
+}
+
+/// A small button that copies `text`, and shows for a moment that it has.
+#[derive(IntoElement)]
+pub struct CopyButton {
+    id: &'static str,
+    tooltip: &'static str,
+    text: SharedString,
+}
+
+/// How long the button says so.
+const COPIED: Duration = Duration::from_millis(1200);
+
+#[derive(Default)]
+struct Copied {
+    done: bool,
+    _over: Option<Task<()>>,
+}
+
+impl CopyButton {
+    pub fn new(id: &'static str, tooltip: &'static str, text: impl Into<SharedString>) -> Self {
+        Self {
+            id,
+            tooltip,
+            text: text.into(),
+        }
+    }
+}
+
+impl RenderOnce for CopyButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let copied = window.use_keyed_state(self.id, cx, |_, _| Copied::default());
+        let done = copied.read(cx).done;
+        let button = Button::new(self.id)
+            .debug_selector(move || self.id.to_owned())
+            .ghost()
+            .xsmall()
+            .icon(if done {
+                IconName::Check
+            } else {
+                IconName::Copy
+            })
+            .tooltip(self.tooltip)
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(self.text.to_string()));
+                copied.update(cx, |copied, cx| {
+                    copied.done = true;
+                    copied._over = Some(cx.spawn(async move |copied, cx| {
+                        cx.background_executor().timer(COPIED).await;
+                        let _ = copied.update(cx, |copied, cx| {
+                            copied.done = false;
+                            cx.notify();
+                        });
+                    }));
+                    cx.notify();
+                });
+            });
+        div()
+            .when(done, |done| {
+                done.debug_selector(move || format!("{}:done", self.id))
+            })
+            .child(button)
     }
 }
 

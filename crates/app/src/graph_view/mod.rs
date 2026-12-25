@@ -7,11 +7,13 @@ mod badges;
 mod column;
 mod commits;
 pub mod date;
+mod highlight;
 mod lanes;
 mod menu;
 mod rows;
 mod scroll;
 mod search;
+mod stone;
 #[cfg(test)]
 mod tests;
 mod toolbar;
@@ -24,7 +26,7 @@ use cairn_repo::{
     CommitsSnapshot, Generation, GraphSnapshot, Head, Intent, LocalWrite, Oid, SearchSnapshot,
 };
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement,
+    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, Hsla, IntoElement,
     KeyDownEvent, ParentElement, Pixels, Point, Render, SharedString, Styled, Subscription, Task,
     Window, div, prelude::*, px,
 };
@@ -32,6 +34,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{Icon, IconName, Sizable as _};
 
 use crate::actions;
+use crate::jobs::JobsView;
 use crate::operations::Operations;
 use crate::repo_model::RepoModel;
 use crate::selection::{Compare, End, Reveal, Selected, Selection};
@@ -40,11 +43,15 @@ use crate::theme::ActivePalette;
 use badges::Badges;
 use column::LanesColumn;
 use commits::Commits;
+use highlight::Highlight;
 use menu::OpenMenu;
 use scroll::{ROW, Scroll};
 use search::Search;
+use stone::Stones;
+use toolbar::Thumb;
 
-pub use rows::Fill;
+pub use badges::Kind;
+pub use rows::{Fill, badge_colors};
 
 /// A history this long opens slowly without a commit-graph file.
 const LARGE: usize = 50_000;
@@ -56,6 +63,8 @@ const SLOW: Duration = Duration::from_millis(500);
 pub struct GraphView {
     operations: Operations,
     selection: Entity<Selection>,
+    /// Those of this window, for telling the user's own commit from any other.
+    jobs: Entity<JobsView>,
     focus: FocusHandle,
     scroll: Scroll,
     graph: Option<Graph>,
@@ -69,6 +78,11 @@ pub struct GraphView {
     commits_error: Option<SharedString>,
     /// What this view last knew to be selected: anything else was selected elsewhere.
     selected: Selected,
+    highlight: Highlight,
+    /// A commit the user has just made, coming to its place.
+    stones: Stones,
+    /// Behind the choice of what the graph shows.
+    thumb: Thumb,
     /// Of two commits being compared, the one a third would be compared with.
     anchor: Option<Oid>,
     /// A commit to scroll to once its row has been read.
@@ -112,6 +126,7 @@ impl GraphView {
     pub fn new(
         operations: Operations,
         selection: Entity<Selection>,
+        jobs: Entity<JobsView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -120,7 +135,7 @@ impl GraphView {
             cx.observe(&selection, |view, selection, cx| {
                 let selected = selection.read(cx).selected().clone();
                 if view.selected != selected {
-                    view.selected = selected;
+                    view.set_selected(selected, cx);
                     view.reveal_selected();
                 }
                 cx.notify();
@@ -152,6 +167,7 @@ impl GraphView {
         let mut view = Self {
             operations,
             selection,
+            jobs,
             focus,
             scroll: Scroll::default(),
             graph: None,
@@ -161,6 +177,9 @@ impl GraphView {
             commits: Commits::default(),
             commits_error: None,
             selected: Selected::default(),
+            highlight: Highlight::default(),
+            stones: Stones::default(),
+            thumb: Thumb::default(),
             anchor: None,
             awaited: None,
             lanes: LanesColumn::limited_to(Settings::get(cx).lanes_width),
@@ -187,6 +206,8 @@ impl GraphView {
         self.commits = Commits::default();
         self.commits_error = None;
         self.selected = Selected::default();
+        self.highlight = Highlight::default();
+        self.stones = Stones::default();
         self.awaited = None;
         self.lanes = self.lanes.for_another_repository();
         self.search = None;
@@ -227,11 +248,20 @@ impl GraphView {
         {
             return;
         }
+        let selected = self.selected_row();
+        let seen = self.scroll.visible();
+        let (mut added, mut same) = (None, false);
+        if let Some(graph) = self.graph.as_ref().filter(|_| seen.start == 0) {
+            same = stone::same(&graph.layout, &layout, seen.end);
+            added = stone::added(&graph.layout, &layout, seen.end);
+        }
         let top = self.held_top(&layout);
         self.scroll.set_rows(layout.len());
         if let Some(top) = top {
             self.scroll.set_top(top);
         }
+        let now = cx.background_executor().now();
+        self.stones.graph_changed(added, same, now);
         self.graph = Some(Graph {
             width: layout.width(0..layout.len()),
             layout,
@@ -240,6 +270,9 @@ impl GraphView {
             head: None,
             dashes: 0,
         });
+        if self.selected_row() != selected {
+            self.highlight.forget();
+        }
         self.commits.graph_changed();
         self.refs = None;
         // Its column can be another one now. Out of sight, it has no say in what the lanes show.
@@ -364,6 +397,14 @@ impl GraphView {
         Some(text.subject.clone())
     }
 
+    /// The colour of this commit's line, if the graph has it.
+    pub fn line_of(&self, commit: &Oid, cx: &App) -> Option<Hsla> {
+        let row = self.row_of(&Selected::Commit(commit.clone()))?;
+        let layout = &self.graph.as_ref()?.layout;
+        let color = layout.rows_capped(row..row + 1, 0).first()?.color;
+        Some(cx.palette().lane(color))
+    }
+
     /// Compares the selected commit with the one on this row. With either of two that are being
     /// compared already, the other is selected again.
     fn compare_with_row(&mut self, row: usize, cx: &mut Context<Self>) {
@@ -411,10 +452,18 @@ impl GraphView {
         };
         self.awaited = None;
         self.scroll.reveal(row);
-        self.selected = selected.clone();
+        self.set_selected(selected.clone(), cx);
         self.selection
             .update(cx, |selection, cx| selection.select(selected, cx));
         cx.notify();
+    }
+
+    fn set_selected(&mut self, selected: Selected, cx: &App) {
+        if self.selected != selected {
+            self.selected = selected;
+            let now = cx.background_executor().now();
+            self.highlight.selection_changed(now);
+        }
     }
 
     fn selected_row(&self) -> Option<usize> {
@@ -484,7 +533,7 @@ impl GraphView {
         };
         self.awaited = None;
         self.scroll.reveal(row);
-        self.selected = selected.clone();
+        self.set_selected(selected.clone(), cx);
         self.follow_selected();
         self.selection
             .update(cx, |selection, cx| selection.select(selected, cx));

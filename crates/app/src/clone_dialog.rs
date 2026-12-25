@@ -9,13 +9,14 @@ use gpui::{
     App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, PathPromptOptions,
     Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::button::ButtonVariants;
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::label::Label;
-use gpui_component::spinner::Spinner;
-use gpui_component::{ActiveTheme, Disableable, Sizable, WindowExt};
+use gpui_component::{ActiveTheme, Disableable, WindowExt};
 
 use crate::jobs::JobsView;
+use crate::jobs::signs;
+use crate::operations::{Opening, answer, answers, field, input, title};
 use crate::theme::ActivePalette;
 
 pub struct CloneDialog {
@@ -41,20 +42,21 @@ pub fn open(
     cx: &mut App,
 ) {
     let form = cx.new(|cx| CloneDialog::new(service, jobs, beside, window, cx));
-    let first = std::cell::Cell::new(true);
+    let opening = Opening::default();
     window.open_dialog(cx, move |dialog, window, cx| {
-        if first.replace(false) {
+        if opening.is_first() {
             let url = form.read(cx).url.clone();
             url.focus_handle(cx).focus(window, cx);
         }
-        dialog
-            .title(div().text_size(px(15.)).child("Clone repository"))
+        let footer = form.update(cx, |form, cx| form.footer(cx));
+        opening
+            .frame(dialog, window, cx)
+            .title(title("Clone repository"))
             .w(px(520.))
-            .margin_top(px(96.))
-            .close_button(false)
-            .bg(cx.palette().raised)
-            .text_size(px(13.))
             .child(form.clone())
+            .footer(footer)
+            // The field's own Enter starts the clone, which the dialog then stays up for.
+            .on_ok(|_, _, _| false)
     });
 }
 
@@ -207,19 +209,40 @@ impl CloneDialog {
     }
 }
 
+impl CloneDialog {
+    fn footer(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let busy = self.busy(cx);
+        let stop = busy.then(|| {
+            let id = self.job(cx).map(|job| job.id);
+            answer("stop-clone", "Stop")
+                .debug_selector(|| "clone:stop".to_owned())
+                .disabled(id.is_none())
+                .on_click(cx.listener(move |this, _, _, _| {
+                    if let Some(id) = id {
+                        this.service.send(Intent::Stop(id));
+                    }
+                }))
+        });
+        let cancel = (!busy).then(|| {
+            answer("cancel-clone", "Cancel").on_click(|_, window, cx| window.close_dialog(cx))
+        });
+        answers().children(stop).children(cancel).child(
+            answer("start-clone", "Clone")
+                .debug_selector(|| "clone:start".to_owned())
+                .primary()
+                .loading(busy)
+                .disabled(self.wanted(cx).is_none())
+                .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+        )
+    }
+}
+
 impl Render for CloneDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
         let busy = self.busy(cx);
         let job = self.job(cx);
-        let field = |label: &'static str, input: gpui::AnyElement| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_color(palette.muted).child(label))
-                .child(input)
-        };
+        let text = |state| input(state, cx).disabled(busy);
         let target = self.wanted(cx).map(|(_, into)| into);
         let status = match job.as_ref().map(|job| &job.state) {
             Some(JobState::Done(Err(error))) => Some(
@@ -251,7 +274,7 @@ impl Render for CloneDialog {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(Spinner::new().small().color(palette.accent))
+                        .child(signs::running(px(14.), palette.accent))
                         .child(
                             div()
                                 .flex_1()
@@ -273,79 +296,22 @@ impl Render for CloneDialog {
         };
         div()
             .debug_selector(|| "clone-dialog".to_owned())
-            .text_sm()
+            .pt_2()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(field(
-                "Repository URL",
-                Input::new(&self.url)
-                    .small()
-                    .disabled(busy)
-                    .into_any_element(),
-            ))
-            .child(field(
-                "Folder",
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.folder).small().disabled(busy)),
-                    )
-                    .child(
-                        Button::new("browse")
-                            .small()
-                            .label("Browse…")
+            .gap_4()
+            .child(field("Repository URL", cx).child(text(&self.url)))
+            .child(
+                field("Folder", cx).child(
+                    div().flex().gap_2().child(text(&self.folder)).child(
+                        answer("browse", "Browse…")
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
-                    )
-                    .into_any_element(),
-            ))
-            .child(field(
-                "Name of the new folder",
-                Input::new(&self.name)
-                    .small()
-                    .disabled(busy)
-                    .into_any_element(),
-            ))
-            .child(div().min_h(px(20.)).children(status))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .children(busy.then(|| {
-                        let id = job.as_ref().map(|job| job.id);
-                        Button::new("stop-clone")
-                            .debug_selector(|| "clone:stop".to_owned())
-                            .small()
-                            .label("Stop")
-                            .disabled(id.is_none())
-                            .on_click(cx.listener(move |this, _, _, _| {
-                                if let Some(id) = id {
-                                    this.service.send(Intent::Stop(id));
-                                }
-                            }))
-                    }))
-                    .children((!busy).then(|| {
-                        Button::new("cancel-clone")
-                            .small()
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx))
-                    }))
-                    .child(
-                        Button::new("start-clone")
-                            .debug_selector(|| "clone:start".to_owned())
-                            .small()
-                            .primary()
-                            .label("Clone")
-                            .loading(busy)
-                            .disabled(self.wanted(cx).is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
                     ),
+                ),
             )
+            .child(field("Name of the new folder", cx).child(text(&self.name)))
+            .child(div().min_h(px(20.)).children(status))
     }
 }
 

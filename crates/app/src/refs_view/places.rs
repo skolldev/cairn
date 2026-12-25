@@ -2,11 +2,11 @@
 //! opens in a tab.
 
 use cairn_repo::{Submodule, Worktree};
-use gpui::{Context, Div, Stateful, Window, div, prelude::*, px};
+use gpui::{Context, Div, Stateful, Window, div, prelude::*};
 
 use super::RefsView;
-use super::row::{described, icon, label_of};
-use super::rows::Row;
+use super::row::{aside, described, icon, marked, marked_label};
+use super::rows::{Row, matched};
 use crate::icons::IconName;
 use crate::operations::{checked_out, standing};
 use crate::recent::repo_name;
@@ -33,6 +33,7 @@ impl RefsView {
         &self,
         element: Stateful<Div>,
         worktree: &Worktree,
+        needle: &str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let palette = cx.palette().clone();
@@ -61,18 +62,31 @@ impl RefsView {
             locked.clone(),
         ];
         let selector = format!("sidebar:locked:{}", worktree.path.display());
+        let name = repo_name(&worktree.path);
         // Its name is what tells it from the others, so what it has gives way first.
-        let mut has = div();
+        let mut has = aside(
+            if gone {
+                "folder gone".to_owned()
+            } else {
+                checked_out(worktree)
+            },
+            cx,
+        );
         has.style().flex_shrink = Some(10_000.);
         element
-            .when(worktree.is_current, |row| row.text_color(palette.accent))
+            .when(worktree.is_current, |row| {
+                row.text_color(cx.palette().accent)
+            })
             .child(icon(kind, color))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
                     .text_ellipsis_middle()
-                    .child(repo_name(&worktree.path)),
+                    .map(|label| match matched(&name, &name, needle) {
+                        Some(found) => label.child(marked(name.clone(), found, cx)),
+                        None => label.child(name.clone()),
+                    }),
             )
             .child(div().flex_1())
             .children(locked.map(|_| {
@@ -84,14 +98,7 @@ impl RefsView {
             .child(
                 has.min_w_0()
                     .truncate()
-                    .pr_1()
-                    .text_size(px(11.))
-                    .text_color(if gone { palette.warning } else { palette.muted })
-                    .child(if gone {
-                        "folder gone".to_owned()
-                    } else {
-                        checked_out(worktree)
-                    }),
+                    .when(gone, |has| has.text_color(palette.warning)),
             )
             .when(self.menu.is_none(), |row| {
                 row.tooltip(described(lines.into_iter().flatten().collect()))
@@ -102,6 +109,7 @@ impl RefsView {
         &self,
         element: Stateful<Div>,
         submodule: &Submodule,
+        needle: &str,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let palette = cx.palette().clone();
@@ -126,6 +134,7 @@ impl RefsView {
                 .map(|_| "Has uncommitted changes".to_owned()),
         ];
         let there = submodule.checkout.is_some();
+        let path = submodule.path.to_string();
         let selector = format!(
             "sidebar:submodule:{}:{}",
             submodule.path,
@@ -134,19 +143,15 @@ impl RefsView {
         element
             .when(!there, |row| row.text_color(palette.muted))
             .child(icon(IconName::Package, palette.muted))
-            .child(label_of(submodule.path.to_string()))
+            .child(marked_label(&path, &path, needle, cx))
             .child(
-                div()
+                aside(standing.unwrap_or_default(), cx)
                     .debug_selector(|| selector)
-                    .flex_none()
-                    .pr_1()
-                    .text_size(px(11.))
                     .text_color(match standing {
                         Some("in conflict") => palette.conflicted,
                         Some("not cloned") | None => palette.muted,
                         Some(_) => palette.modified,
-                    })
-                    .children(standing),
+                    }),
             )
             .when(self.menu.is_none(), |row| {
                 row.tooltip(described(lines.into_iter().flatten().collect()))

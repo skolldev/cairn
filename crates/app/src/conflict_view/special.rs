@@ -8,7 +8,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::label::Label;
-use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 
 use super::draft::source_color;
@@ -17,6 +16,7 @@ use super::{Body, ConflictView, Special, change};
 use crate::actions::ContinueOperation;
 use crate::diff_view::states::bytes;
 use crate::icons::IconName;
+use crate::jobs::signs;
 use crate::theme::ActivePalette;
 
 /// One way out.
@@ -294,7 +294,7 @@ impl ConflictView {
                 .justify_center()
                 .gap_2()
                 .text_color(cx.palette().muted)
-                .child(Spinner::new().small())
+                .child(signs::running(px(14.), cx.palette().accent))
                 .child(format!("Reading {}\u{2026}", open.path))
                 .into_any_element(),
         }

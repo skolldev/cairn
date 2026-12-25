@@ -67,7 +67,9 @@ impl GraphView {
     ) {
         let focus = self.focus.clone();
         let menu = PopupMenu::build(window, cx, |menu, window, cx| {
-            build(menu.action_context(focus), window, cx)
+            // All of it, as long as the window has the room.
+            let most = window.viewport_size().height - gpui::px(16.);
+            build(menu.action_context(focus).max_h(most), window, cx)
         });
         if menu.read(cx).is_empty() {
             return;

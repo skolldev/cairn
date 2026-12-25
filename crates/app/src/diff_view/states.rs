@@ -1,6 +1,7 @@
 //! What stands in place of lines when there are none to show, and why.
 
 use crate::icons::IconName;
+use crate::jobs::signs;
 use crate::open_file;
 use cairn_repo::{DiffBody, DiffSource, FileDiff, LineKind, LocalWrite, TextDiff};
 use gpui::{
@@ -10,7 +11,6 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::label::Label;
 use gpui_component::notification::Notification;
-use gpui_component::spinner::Spinner;
 use gpui_component::{ActiveTheme as _, Sizable as _, WindowExt as _};
 
 use super::{Body, CONTEXTS, DiffView};
@@ -91,7 +91,7 @@ impl DiffView {
             .justify_center()
             .gap_2()
             .text_color(cx.palette().muted)
-            .child(Spinner::new().small())
+            .child(signs::running(px(14.), cx.palette().accent))
             .child(format!("Reading {}…", self.name()))
             .into_any_element()
     }

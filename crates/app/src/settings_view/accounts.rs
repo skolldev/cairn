@@ -8,8 +8,8 @@ use cairn_repo::{
     Account, Intent, JobKind, JobState, RepoService, Secret, TokenStatus, Tokens, TokensSnapshot,
 };
 use gpui::{
-    App, AppContext, Context, Entity, Focusable, Global, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, Focusable, Global, IntoElement, ParentElement,
+    Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_component::dialog::DialogButtonProps;
@@ -18,6 +18,8 @@ use gpui_component::{Disableable, Icon, Sizable, WindowExt};
 
 use crate::icons::IconName;
 use crate::jobs::{JobEnded, JobsView};
+use crate::operations::Opening;
+use crate::settings_view::group;
 use crate::theme::ActivePalette;
 use crate::workspace::Workspace;
 
@@ -142,16 +144,14 @@ impl AccountsPage {
 
     fn confirm_remove(&mut self, account: Account, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, cx| {
+        let opening = Opening::default();
+        window.open_alert_dialog(cx, move |alert, window, cx| {
             let (this, account) = (this.clone(), account.clone());
-            alert
-                .bg(cx.palette().raised)
-                .text_size(px(13.))
-                .title(format!("Remove the token for {account}?"))
-                .description(
-                    "It is deleted from this computer's keyring. It stays valid on the server \
-                     until you revoke it there.",
-                )
+            let title = format!("Remove the token for {account}?");
+            let detail = "It is deleted from this computer's keyring. It stays valid on the \
+                          server until you revoke it there.";
+            opening
+                .question(alert, title, detail, window, cx)
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text("Remove")
@@ -172,7 +172,7 @@ impl AccountsPage {
 impl Render for AccountsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette().clone();
-        let intro = div().pb_3().text_color(palette.muted).child(
+        let intro = div().px_4().pb_5().text_color(palette.muted).child(
             "Git's own credential helpers and ssh keys work as they do in a terminal. A token \
              here is used instead of them, for its host only. It is kept in this computer's \
              keyring.",
@@ -200,9 +200,7 @@ impl Render for AccountsPage {
                 .flex()
                 .items_center()
                 .gap_2()
-                .h(px(32.))
-                .border_b_1()
-                .border_color(palette.border)
+                .h(px(44.))
                 .child(Icon::new(icon).size(px(14.)).text_color(color))
                 .child(div().min_w_0().truncate().child(name.clone()))
                 .child(
@@ -224,14 +222,16 @@ impl Render for AccountsPage {
                             this.confirm_remove(account.clone(), window, cx);
                         })),
                 )
+                .into_any_element()
         });
-        let rows: Vec<_> = rows.collect();
-        let empty = (shown.is_some() && rows.is_empty()).then(|| {
-            div()
-                .py_1()
-                .text_color(palette.muted)
-                .child("No tokens saved.")
-        });
+        let mut rows: Vec<AnyElement> = rows.collect();
+        if shown.is_some() && rows.is_empty() {
+            let empty = div().flex().items_center().h(px(44.));
+            let empty = empty.text_color(palette.muted).child("No tokens saved.");
+            rows.push(empty.into_any_element());
+        }
+        // Before the keyring has answered there is nothing to say, and no empty group either.
+        let saved = (!rows.is_empty()).then(|| group(Some("Saved tokens"), rows, cx).pb_6());
         let field = |label: &'static str, input: Input| {
             div()
                 .flex()
@@ -244,39 +244,42 @@ impl Render for AccountsPage {
                         .text_color(palette.muted)
                         .child(label),
                 )
-                .child(div().flex_1().child(input.small()))
+                .child(div().flex_1().child(input.small().min_h(px(28.))))
         };
         let complete = !self.url.read(cx).value().trim().is_empty()
             && !self.token.read(cx).value().trim().is_empty();
-        div().child(intro).children(rows).children(empty).child(
-            div()
-                .pt_6()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .max_w(px(520.))
-                .child("Add a token")
-                .child(field("Remote URL", Input::new(&self.url)))
-                .child(field("Username", Input::new(&self.username)))
-                .child(field("Token", Input::new(&self.token).mask_toggle()))
-                .children(problem.map(|problem| {
-                    div()
-                        .debug_selector(|| "accounts:problem".to_owned())
-                        .text_color(palette.danger)
-                        .child(problem)
-                }))
-                .child(
-                    div().flex().justify_end().child(
-                        Button::new("add-token")
-                            .debug_selector(|| "accounts:add".to_owned())
-                            .primary()
-                            .small()
-                            .label("Save token")
-                            .loading(self.busy)
-                            .disabled(!complete)
-                            .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
-                    ),
+        let form = div()
+            .py_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(field("Remote URL", Input::new(&self.url)))
+            .child(field("Username", Input::new(&self.username)))
+            .child(field("Token", Input::new(&self.token).mask_toggle()))
+            .children(problem.map(|problem| {
+                div()
+                    .debug_selector(|| "accounts:problem".to_owned())
+                    .text_color(palette.danger)
+                    .child(problem)
+            }))
+            .child(
+                div().flex().justify_end().child(
+                    Button::new("add-token")
+                        .debug_selector(|| "accounts:add".to_owned())
+                        .primary()
+                        .small()
+                        .h(px(28.))
+                        .px(px(12.))
+                        .label("Save token")
+                        .loading(self.busy)
+                        .disabled(!complete)
+                        .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
                 ),
-        )
+            )
+            .into_any_element();
+        div()
+            .child(intro)
+            .children(saved)
+            .child(group(Some("Add a token"), [form], cx))
     }
 }

@@ -2,8 +2,8 @@
 
 use gpui::{
     AnyElement, App, Context, DragMoveEvent, FontWeight, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, SharedString, Styled, Window, div, list,
-    prelude::*, px, uniform_list,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Styled, Window, div, list,
+    prelude::*, px, rems, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::Textarea;
@@ -15,15 +15,19 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_f
 use super::keys::{self, letter};
 use super::plan::Action;
 use super::{Open, RebaseView};
+use crate::graph_view::{Kind, badge_colors};
 use crate::icons::IconName;
 use crate::operations::count;
+use crate::shortcuts;
 use crate::theme::{ActivePalette, Palette};
 use crate::when;
 
 pub(super) const ROW: Pixels = px(28.);
 /// The line of history down the left, and where it runs in its column.
-const RAIL: Pixels = px(32.);
-const RAIL_AT: Pixels = px(15.);
+const RAIL: Pixels = px(28.);
+const RAIL_AT: Pixels = px(11.);
+/// Between a row and the edges of the list.
+const INSET: Pixels = px(4.);
 /// A list at least this wide has room for who made a commit and when.
 pub(super) const WIDE: Pixels = px(720.);
 
@@ -33,32 +37,44 @@ struct Dragged {
 }
 
 /// What follows the pointer.
-struct DragPreview(SharedString);
+struct DragPreview {
+    label: SharedString,
+    /// Where on the row it was picked up.
+    held: Point<Pixels>,
+}
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = cx.palette();
+        // Beside the pointer and not under it, where the row it lands on is.
         div()
-            .max_w(px(420.))
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .border_1()
-            .border_color(palette.accent)
-            .bg(palette.raised)
-            .text_color(palette.text)
-            .text_size(px(13.))
-            .truncate()
-            .child(self.0.clone())
+            .pl(self.held.x + px(14.))
+            .pt(self.held.y + px(14.))
+            .child(
+                div()
+                    .max_w(px(360.))
+                    .px_3()
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(palette.border)
+                    .bg(palette.raised)
+                    .shadow_md()
+                    .text_color(palette.text)
+                    .text_sm()
+                    .truncate()
+                    .child(self.label.clone()),
+            )
     }
 }
 
 fn color(action: Action, palette: &Palette) -> Hsla {
     match action {
         Action::Pick => palette.muted,
-        Action::Reword => palette.accent,
+        Action::Reword => palette.renamed,
         Action::Edit => palette.warning,
-        Action::Squash | Action::Fixup => palette.success,
+        // One line of the graph's colours, since green is for what is added.
+        Action::Squash | Action::Fixup => palette.lane(4),
         Action::Drop => palette.danger,
     }
 }
@@ -90,11 +106,11 @@ impl RebaseView {
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(12.))
+                                .text_size(rems(0.8))
                                 .text_color(palette.muted)
                                 .child(action.does()),
                         )
-                        .child(key_cap(letter(action), palette))
+                        .child(shortcuts::keycaps_of(&[letter(action)], cx))
                 })
                 .accessibility_label(action.name())
                 .checked(action == chosen)
@@ -151,11 +167,11 @@ impl RebaseView {
             cx.processor(|view, line, window, cx| view.row(line, window, cx)),
         )
         .size_full();
-        let hint = |keys: &'static str, does: &'static str| {
+        let hint = |keys: &[&str], does: &'static str, cx: &App| {
             h_flex()
                 .flex_none()
                 .gap_1()
-                .child(key_cap(keys, &palette))
+                .child(shortcuts::keycaps_of(keys, cx))
                 .child(does)
         };
         let sort = open.plan.len() > 1;
@@ -171,6 +187,7 @@ impl RebaseView {
             .on_drop(cx.listener(|view, dragged: &Dragged, _, cx| {
                 view.drop_at_gap(dragged.key, cx);
             }));
+        let area = self.on_keys(area, window, cx);
         v_flex()
             .flex_1()
             .min_h_0()
@@ -180,14 +197,14 @@ impl RebaseView {
                     .h(px(24.))
                     .px_3()
                     .gap_2()
-                    .text_size(px(12.))
+                    .text_size(rems(0.8))
                     .text_color(palette.muted)
                     .child(div().min_w_0().truncate().child(
                         "Newest on top, as in the graph. Squash and Fixup go into the \
                                     commit below.",
                     )),
             )
-            .child(self.on_keys(area, window, cx))
+            .child(area)
             .child(
                 h_flex()
                     .flex_none()
@@ -196,21 +213,16 @@ impl RebaseView {
                     .when(self.wide, |hints| hints.gap_3())
                     .when(!self.wide, |hints| hints.gap_2())
                     .overflow_hidden()
-                    .text_size(px(11.))
+                    .text_size(rems(0.73))
                     .text_color(palette.muted)
-                    .children(Action::ALL.map(|action| hint(letter(action), action.name())))
+                    .children(Action::ALL.map(|action| hint(&[letter(action)], action.name(), cx)))
                     .when(sort, |hints| {
-                        hints.child(hint(
-                            if cfg!(target_os = "macos") {
-                                "⌥ ↑ ↓"
-                            } else {
-                                "Alt ↑ ↓"
-                            },
-                            "Move",
-                        ))
+                        hints.child(hint(&["alt", "up", "down"], "Move", cx))
                     })
-                    .child(hint("Enter", "Message"))
-                    .when(self.wide, |hints| hints.child(hint("Space", "Next action"))),
+                    .child(hint(&["enter"], "Message", cx))
+                    .when(self.wide, |hints| {
+                        hints.child(hint(&["space"], "Next action", cx))
+                    }),
             )
             .into_any_element()
     }
@@ -220,9 +232,10 @@ impl RebaseView {
         let Some(open) = &self.open else {
             return div().into_any_element();
         };
-        let Some(row) = open.plan.len().checked_sub(line + 1) else {
+        let Some(place) = open.plan.len().checked_sub(line + 1) else {
             return div().into_any_element();
         };
+        let row = open.row_at(place);
         let palette = cx.palette().clone();
         let mono = cx.theme().mono_font_family.clone();
         let plan = &open.plan;
@@ -232,22 +245,24 @@ impl RebaseView {
         let dropped = action == Action::Drop;
         let selected = open.selected.contains(&key);
         let focused = self.focus.is_focused(window);
-        let at_cursor = open.cursor == key && focused;
+        // Where the keyboard is, when the selection alone doesn't say it.
+        let at_cursor = open.cursor == key && focused && (open.selected.len() > 1 || !selected);
         let rewritten = open.follows.rewritten[row];
         let new_message = plan.has_message(row) && plan.message(row) != commit.message;
-        let dragging = cx.has_active_drag();
-        let gap = open.gap.filter(|_| dragging);
-        let line_at = |top: bool| {
+        let held = (open.over.as_ref()).is_some_and(|over| open.held(over.key).contains(&row));
+        let ring = |color: Hsla| {
             div()
-                .debug_selector(|| "rebase:gap".to_owned())
                 .absolute()
-                .left_0()
-                .right_0()
-                .h(px(2.))
-                .bg(palette.accent)
-                .when(top, |line| line.top_0())
-                .when(!top, |line| line.bottom_0())
+                .top_0()
+                .left(INSET)
+                .right(INSET)
+                .h(ROW)
+                .rounded(px(6.))
+                .border_1()
+                .border_color(color)
         };
+        let now = cx.background_executor().now();
+        let away = ROW * (open.lines[key].value(now) - line as f32);
 
         let chip = {
             let this = cx.weak_entity();
@@ -260,12 +275,19 @@ impl RebaseView {
                 .ghost()
                 .xsmall()
                 .w(px(74.))
+                // What stays as it is stays quiet.
+                .when(action != Action::Pick, |chip| chip.bg(color.opacity(0.12)))
                 .disabled(open.sent.is_some())
                 .child(
                     h_flex()
                         .w_full()
                         .justify_between()
-                        .text_color(color)
+                        .text_color(if action == Action::Pick {
+                            color
+                        } else {
+                            // As easy to read on its own tint as on none.
+                            palette.legible(color)
+                        })
                         .child(action.name())
                         .child(
                             Icon::new(IconName::ChevronDown)
@@ -307,17 +329,22 @@ impl RebaseView {
                 subject
             });
         let badge = |label: String| {
-            div()
+            let (behind, text, icon) = badge_colors(Kind::Local, palette.muted, &palette);
+            h_flex()
                 .flex_none()
                 .max_w(px(140.))
-                .px_1()
-                .rounded_sm()
-                .border_1()
-                .border_color(palette.success.opacity(0.5))
-                .text_size(px(11.))
-                .text_color(palette.success)
-                .truncate()
-                .child(label)
+                .px(px(6.))
+                .gap_1()
+                .rounded(px(4.))
+                .bg(behind)
+                .text_size(rems(0.73))
+                .text_color(text)
+                .child(
+                    Icon::new(IconName::GitBranch)
+                        .size(px(11.))
+                        .text_color(icon),
+                )
+                .child(div().min_w_0().truncate().child(label))
         };
         let mark = |name: &'static str, icon: IconName, color: Hsla, tip: SharedString| {
             div()
@@ -341,12 +368,18 @@ impl RebaseView {
                 move || format!("rebase:row:{id}")
             })
             .h(ROW)
-            .w_full()
-            .pr_3()
+            .mx(INSET)
+            .rounded(px(6.))
+            .pr_2()
             .gap_2()
             .cursor_pointer()
-            .hover(|row| row.bg(palette.row_hover))
-            .when(selected, |row| row.bg(palette.row_selected))
+            // It is in the pointer's hand, and this is where it would land.
+            .when(held, |row| row.opacity(0.5))
+            .when(!selected, |row| row.hover(|row| row.bg(palette.row_hover)))
+            .when(selected && focused, |row| row.bg(palette.row_selected))
+            .when(selected && !focused, |row| {
+                row.bg(palette.row_selected.opacity(0.55))
+            })
             .child(self.rail(open, row, rewritten, &palette))
             .child(chip)
             .child(
@@ -354,7 +387,7 @@ impl RebaseView {
                     .flex_none()
                     .w(px(54.))
                     .font_family(mono)
-                    .text_size(px(12.))
+                    .text_size(rems(0.8))
                     .text_color(palette.muted)
                     .when(dropped, |id| id.line_through())
                     .child(id.short(7).to_owned()),
@@ -405,7 +438,7 @@ impl RebaseView {
                 let small = || {
                     div()
                         .flex_none()
-                        .text_size(px(12.))
+                        .text_size(rems(0.8))
                         .text_color(palette.muted)
                         .truncate()
                 };
@@ -448,36 +481,33 @@ impl RebaseView {
                 }),
             )
             .when(open.sent.is_none() && !commit.is_merge(), |row| {
-                row.on_drag(Dragged { key }, move |_, _, _, cx| {
+                row.on_drag(Dragged { key }, move |_, held, _, cx| {
                     let label = label.clone();
-                    cx.new(|_| DragPreview(label))
+                    cx.new(|_| DragPreview { label, held })
                 })
             });
-        let above = row + 1;
         let writing = (open.writing.as_ref()).filter(|writing| writing.key == key);
-        let writing = writing.map(|writing| self.message_field(open, row, writing, &palette));
+        let writing = writing.map(|writing| self.message_field(open, row, writing, cx));
         let this = cx.weak_entity();
+        let row = div()
+            .relative()
+            .top(away)
+            // One passes over the other, and never text over text.
+            .when(away != px(0.), |row| row.bg(palette.background))
+            .child(body)
+            .when(at_cursor && !held, |line| {
+                line.child(ring(palette.accent.opacity(0.55)))
+            })
+            .when(held, |line| {
+                let place = ring(palette.accent).bg(palette.accent.opacity(0.08));
+                line.child(place.debug_selector(|| "rebase:gap".to_owned()))
+            })
+            .children(writing);
         div()
             .id(("rebase-line", key))
-            .relative()
             .w_full()
-            .child(body)
-            .when(at_cursor, |line| {
-                line.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .h(ROW)
-                        .w(px(2.))
-                        .bg(palette.accent),
-                )
-            })
-            .children(writing)
-            .when(gap == Some(row), |line| line.child(line_at(false)))
-            .when(gap == Some(above) && line == 0, |row| {
-                row.child(line_at(true))
-            })
+            .child(row)
+            // By the lines themselves, which stay where they are while the rows on them make room.
             .on_drag_move(
                 cx.listener(move |view, event: &DragMoveEvent<Dragged>, _, cx| {
                     let (at, bounds) = (event.event.position, event.bounds);
@@ -485,7 +515,11 @@ impl RebaseView {
                         return;
                     }
                     let held = event.drag(cx).key;
-                    let gap = if at.y < bounds.center().y { above } else { row };
+                    let gap = if at.y < bounds.center().y {
+                        place + 1
+                    } else {
+                        place
+                    };
                     view.drag_over(held, gap, cx);
                 }),
             )
@@ -539,7 +573,7 @@ impl RebaseView {
                 div().absolute().left(RAIL_AT + px(3.)).top(px(8.)).child(
                     Icon::new(IconName::CornerLeftDown)
                         .size(px(12.))
-                        .text_color(palette.success),
+                        .text_color(self::color(action, palette)),
                 ),
             ),
             _ => rail.child(dot(px(9.), !plan.commit(row).is_merge())),
@@ -552,8 +586,9 @@ impl RebaseView {
         open: &Open,
         row: usize,
         writing: &super::Writing,
-        palette: &Palette,
+        cx: &App,
     ) -> AnyElement {
+        let palette = cx.palette();
         let melded = (row + 1..open.plan.stretch(row).end)
             .filter(|above| open.plan.target(*above) == Some(row))
             .count();
@@ -562,18 +597,19 @@ impl RebaseView {
             n => format!("The message of {} in one", count(n + 1, "commit")),
         };
         let field = writing.field.clone();
-        let done = if cfg!(target_os = "macos") {
-            "⌘ Enter or Esc goes back to the list"
-        } else {
-            "Ctrl Enter or Esc goes back to the list"
-        };
+        let done = h_flex()
+            .gap_1()
+            .children(shortcuts::keycaps("secondary-enter", cx))
+            .child("or")
+            .child(shortcuts::keycaps_of(&["escape"], cx))
+            .child("goes back to the list");
         v_flex()
             .debug_selector(|| "rebase:message-field".to_owned())
             .relative()
             .child(
                 div()
                     .absolute()
-                    .left(RAIL_AT)
+                    .left(INSET + RAIL_AT)
                     .top_0()
                     .bottom_0()
                     .w(px(2.))
@@ -581,7 +617,7 @@ impl RebaseView {
             )
             // Its own row's, not the list's: a click here is no click on the commit.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .pl(RAIL + px(6.))
+            .pl(INSET + RAIL + px(6.))
             .pr_3()
             .pt_1()
             .pb_2()
@@ -589,7 +625,7 @@ impl RebaseView {
             .child(
                 h_flex()
                     .justify_between()
-                    .text_size(px(11.))
+                    .text_size(rems(0.73))
                     .text_color(palette.muted)
                     .child(label)
                     .child(done),
@@ -643,7 +679,7 @@ impl RebaseView {
                     .child(
                         div()
                             .debug_selector(move || format!("rebase:result:{made}"))
-                            .text_size(px(12.))
+                            .text_size(rems(0.8))
                             .text_color(palette.muted)
                             .child(count(made, "commit")),
                     ),
@@ -679,7 +715,7 @@ impl RebaseView {
                 .flex_none()
                 .w(px(52.))
                 .font_family(mono.clone())
-                .text_size(px(12.))
+                .text_size(rems(0.8))
                 .text_color(color)
                 .child(text)
         };
@@ -712,24 +748,11 @@ impl RebaseView {
             row.child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(rems(0.73))
                     .text_color(palette.muted)
                     .child(format!("{} in one", made.melded + 1)),
             )
         })
         .into_any_element()
     }
-}
-
-/// A key, as the hints show it.
-fn key_cap(keys: &'static str, palette: &Palette) -> impl IntoElement + use<> {
-    div()
-        .flex_none()
-        .px_1()
-        .rounded_sm()
-        .border_1()
-        .border_color(palette.border)
-        .text_size(px(10.))
-        .text_color(palette.text)
-        .child(keys)
 }

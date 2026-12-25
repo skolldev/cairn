@@ -5,6 +5,7 @@
 use std::cell::OnceCell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Instant;
 
 use cairn_diff::{DiffLine, LineKind, Span, TextDiff};
 use gpui::{
@@ -144,6 +145,9 @@ impl Drawn {
         piece.range.start + shaped.closest_index_for_x(x - metrics.char * piece.column as f32)
     }
 }
+
+/// Room at the right edge for where the changes are in the whole diff.
+pub const MARKS: f32 = 8.;
 
 /// Where the pointer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,6 +364,9 @@ impl DiffView {
         let font = gpui::font(theme.mono_font_family.clone());
         let metrics = Metrics::new(font, theme.mono_font_size, window);
         self.place_rows(bounds, &metrics, cx)?;
+        if self.scroll.is_gliding() {
+            window.request_animation_frame();
+        }
         let palette = cx.palette().clone();
         let (split, side, gutter) = (
             self.geometry.split,
@@ -368,13 +375,21 @@ impl DiffView {
         );
         let origin = bounds.origin;
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let sides = (0..if split { 2 } else { 1 })
+        // The marks beside the scrollbar stand clear of the code.
+        let marks = if self.geometry.height() > self.scroll.height() && self.plain.is_none() {
+            px(MARKS)
+        } else {
+            px(0.)
+        };
+        let last = if split { 1 } else { 0 };
+        let sides = (0..=last)
             .map(|slot| {
                 let left = origin.x + side * slot as f32;
                 let area = |left, width| {
                     Bounds::new(point(left, origin.y), size(width, bounds.size.height))
                 };
-                let clip = area(left + gutter, side - gutter);
+                let end = if slot == last { marks } else { px(0.) };
+                let clip = area(left + gutter, side - gutter - end);
                 SideFrame {
                     clip,
                     quads: Vec::new(),
@@ -534,19 +549,22 @@ impl DiffView {
         let width = f64::from(f32::from(bounds.size.width)) + self.overflow;
         self.scroll.resize(bounds, width, self.geometry.height());
         let goal = self.goal.take().or(held.filter(|_| moved));
-        let _ = cx;
+        let now = cx.background_executor().now();
         if let Some(goal) = goal {
-            self.go(goal, f64::from(f32::from(metrics.line)));
+            let line = f64::from(f32::from(metrics.line));
+            self.go(goal, line, now, cx.reduce_motion());
         }
+        self.scroll.go_on(now);
         Some(())
     }
 
-    fn go(&mut self, goal: Goal, line: f64) {
+    fn go(&mut self, goal: Goal, line: f64, now: Instant, still: bool) {
         let (y, height) = (self.scroll.y(), self.scroll.height());
+        let glides = matches!(goal, Goal::GlideTo(_));
         let to = match goal {
             Goal::Hold { row, y } => self.geometry.top(row) - y,
             Goal::Top => 0.,
-            Goal::Reveal(rows) => {
+            Goal::Reveal(rows) | Goal::GlideTo(rows) => {
                 let (top, bottom) = (self.geometry.top(rows.start), self.geometry.top(rows.end));
                 let margin = 2. * line;
                 if rows.len() > 1 && (top < y + margin || bottom > y + height - margin) {
@@ -561,7 +579,11 @@ impl DiffView {
                 }
             }
         };
-        self.scroll.to(self.scroll.x(), to);
+        if glides {
+            self.scroll.glide_to(to, now, still);
+        } else {
+            self.scroll.to(self.scroll.x(), to);
+        }
     }
 
     fn marked(&self, row: usize, at: At, side: Side, focused: bool) -> Marked {
@@ -674,9 +696,10 @@ impl DiffView {
                 (true, false) => palette.added,
                 _ => palette.removed,
             };
-            let at = point(bounds.right() - px(4.), bounds.top() + px(*top));
+            let at = point(bounds.right() - px(5.), bounds.top() + px(*top));
             let mark = Bounds::new(at, size(px(3.), px(bottom - top)));
-            frame.above.push(fill(mark, color.opacity(0.75)));
+            let mark = fill(mark, color.opacity(0.75)).corner_radii(px(1.5));
+            frame.above.push(mark);
         }
     }
 
@@ -781,12 +804,16 @@ impl Painter<'_> {
         if let Some(color) = color {
             self.frame.behind.push(fill(bounds, color));
             // Once more, so that the numbers stand on a stronger tint than the text.
-            self.frame.behind.push(fill(gutter, color));
+            if !marked.picked {
+                self.frame.behind.push(fill(gutter, color.opacity(0.6)));
+            }
         }
         if marked.picked {
-            self.frame
-                .behind
-                .push(fill(bounds, self.palette.row_selected));
+            // The numbers say that it is chosen, and the text keeps saying what it is.
+            let chosen = self.palette.accent.opacity(0.26);
+            self.frame.behind.push(fill(gutter, chosen));
+            let quiet = self.palette.row_selected.opacity(0.4);
+            self.frame.behind.push(fill(bounds, quiet));
             let bar = Bounds::new(bounds.origin, size(px(3.), place.height));
             self.frame.gutter.push(fill(bar, self.palette.accent));
         } else if marked.hovered && kind != LineKind::Context && self.frame.selectable {
@@ -813,10 +840,11 @@ impl Painter<'_> {
         marked: &Marked,
         window: &Window,
     ) {
-        let strong = marked.picked || marked.cursor;
         let color = match kind {
-            _ if strong => self.palette.text,
-            _ => self.palette.muted.opacity(0.85),
+            _ if marked.picked || marked.cursor => self.palette.text,
+            LineKind::Context => self.palette.muted,
+            // Enough more to be read on the tint as well as the others are.
+            _ => self.palette.muted.blend(self.palette.text.opacity(0.45)),
         };
         for (index, number) in numbers.iter().enumerate() {
             let Some(number) = number else {
@@ -831,6 +859,11 @@ impl Painter<'_> {
             LineKind::Context => return,
             LineKind::Added => ("+", self.palette.added),
             LineKind::Removed => ("\u{2212}", self.palette.removed),
+        };
+        let color = if marked.picked {
+            color.blend(self.palette.text.opacity(0.5))
+        } else {
+            color
         };
         let text = self.shape(mark.into(), color, window);
         let left = place.left + place.margin + width * numbers.len() as f32 + self.metrics.char;
@@ -886,8 +919,11 @@ impl Painter<'_> {
             };
             let quads = &mut self.frame.sides[place.slot].quads;
             for changed in &line.changed {
-                if let Some(area) = area(&drawn.display.range(changed)) {
-                    quads.push(fill(area, word).corner_radii(px(2.)));
+                if let Some(mut area) = area(&drawn.display.range(changed)) {
+                    // Clear of the lines above and below, so that each word is one by itself.
+                    area.origin.y += px(1.);
+                    area.size.height -= px(2.);
+                    quads.push(fill(area, word).corner_radii(px(3.)));
                 }
             }
             if let Some(area) = ends

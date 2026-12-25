@@ -5,13 +5,19 @@
 mod tests;
 
 use cairn_repo::{InProgress, JobKind, LocalWrite};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Window, div, prelude::*,
+    px,
+};
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_component::dialog::DialogButtonProps;
-use gpui_component::{Disableable, Icon, Sizable, WindowExt};
+use gpui_component::{Disableable, Sizable, WindowExt};
 
 use crate::actions::{AbortOperation, ContinueOperation, SkipStep};
 use crate::icons::IconName;
+use crate::jobs::signs;
+use crate::motion;
+use crate::operations::Opening;
 use crate::theme::ActivePalette;
 use crate::workspace::Workspace;
 
@@ -37,20 +43,34 @@ fn describe(operation: &InProgress, branch: Option<&str>) -> String {
     }
 }
 
-/// How far it got, and what is in the way.
-fn progress(operation: &InProgress, conflicts: usize) -> Vec<String> {
-    let step = match operation {
+fn icon(operation: &InProgress) -> IconName {
+    match operation {
+        InProgress::Merge => IconName::GitMerge,
+        InProgress::CherryPick { .. } => IconName::GitCommitHorizontal,
+        InProgress::Revert { .. } => IconName::Undo2,
+        InProgress::Rebase { .. } => IconName::GitBranch,
+        InProgress::ApplyMailbox => IconName::FileText,
+        InProgress::Bisect => IconName::Search,
+    }
+}
+
+/// How far a rebase got.
+fn step(operation: &InProgress) -> Option<String> {
+    match operation {
         InProgress::Rebase { step, total, .. } if *total > 0 => {
             Some(format!("step {step} of {total}"))
         }
         _ => None,
-    };
-    let left = match conflicts {
+    }
+}
+
+/// What is in the way.
+fn in_the_way(conflicts: usize) -> Option<String> {
+    match conflicts {
         0 => None,
         1 => Some("1 file has conflicts".to_owned()),
         n => Some(format!("{n} files have conflicts")),
-    };
-    step.into_iter().chain(left).collect()
+    }
 }
 
 fn moving_on(workspace: &Workspace, cx: &gpui::App) -> bool {
@@ -69,17 +89,20 @@ pub fn in_progress(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option
     let bisecting = *operation == InProgress::Bisect;
     let can_skip = operation.can_skip();
     let said = describe(operation, repo.branch());
-    let mut progress = progress(operation, conflicts);
     // git says so only where nobody looks.
     let editing = repo.state().and_then(|state| state.editing.as_ref());
-    if let Some(commit) = editing {
+    let editing = editing.map(|commit| {
         let id = commit.short(8);
-        progress.push(format!(
-            "stopped for you to edit {id}: change its files and stage them, then continue"
-        ));
-    }
+        format!("stopped for you to edit {id}: change its files and stage them, then continue")
+    });
     let busy = moving_on(workspace, cx);
     let palette = cx.palette().clone();
+    let progress = [
+        (step(operation), palette.muted),
+        (in_the_way(conflicts), palette.conflicted),
+        (editing, palette.muted),
+    ];
+    let icon = icon(operation);
     let go_on = Button::new("continue")
         .debug_selector(|| "in-progress:continue".to_owned())
         .small()
@@ -95,6 +118,33 @@ pub fn in_progress(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option
             None,
         )
     };
+    let words = div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap_2()
+        .child(signs::picture(icon, px(15.), palette.accent))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(said),
+        )
+        .children(progress.into_iter().filter_map(|(what, color)| {
+            let what = div().min_w_0().truncate().text_color(color).child(what?);
+            Some(
+                div()
+                    .flex()
+                    .min_w_0()
+                    .gap_2()
+                    .text_color(palette.muted)
+                    .child("·")
+                    .child(what),
+            )
+        }));
+    let began = workspace.jobs.read(cx).stopped_midway_at();
     Some(
         div()
             .debug_selector(|| "in-progress".to_owned())
@@ -105,23 +155,10 @@ pub fn in_progress(workspace: &Workspace, cx: &mut Context<Workspace>) -> Option
             .h(px(34.))
             .pl_3()
             .pr_2()
-            .bg(palette.warning.opacity(0.1))
+            .bg(palette.panel.blend(palette.accent.opacity(0.06)))
             .border_b_1()
             .border_color(palette.border)
-            .child(
-                Icon::new(IconName::GitMerge)
-                    .size(px(15.))
-                    .text_color(palette.warning),
-            )
-            .child(div().min_w_0().truncate().child(said))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(palette.muted)
-                    .child(progress.join(" · ")),
-            )
+            .child(motion::rises(words, began))
             .children(
                 (!bisecting)
                     .then(|| go_on.on_click(cx.listener(|this, _, _, cx| self::go_on(this, cx)))),
@@ -199,10 +236,11 @@ pub fn abort(workspace: &Workspace, window: &mut Window, cx: &mut Context<Worksp
     } else {
         "Conflicts you resolved and other changes made since it began are lost."
     };
-    window.open_alert_dialog(cx, move |alert, _, cx| {
+    let opening = Opening::default();
+    window.open_alert_dialog(cx, move |alert, window, cx| {
         let operations = operations.clone();
-        let alert = alert.bg(cx.palette().raised).text_size(px(13.));
-        alert.title(title.clone()).description(detail).button_props(
+        let alert = opening.question(alert, title.clone(), detail, window, cx);
+        alert.button_props(
             DialogButtonProps::default()
                 .ok_text("Abort")
                 .ok_variant(ButtonVariant::Danger)

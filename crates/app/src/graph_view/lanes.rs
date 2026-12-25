@@ -8,11 +8,13 @@ use std::ops::Range;
 
 use cairn_graph::{Edge, EdgeKind, RowLanes};
 use gpui::{
-    Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point, Window, fill, linear_color_stop,
-    linear_gradient, point, px, size,
+    BorderStyle, Bounds, ContentMask, Hsla, PathBuilder, Pixels, Point, Window, fill,
+    linear_color_stop, linear_gradient, outline, point, px, size,
 };
 
 use super::scroll::ROW;
+use super::stone::Fall;
+use crate::motion::ease_out;
 
 /// The distance between two columns.
 pub const PITCH: f32 = 14.;
@@ -172,6 +174,8 @@ pub struct Grid {
     top: f64,
     /// How far the lanes are scrolled to the right.
     pan: f32,
+    /// A new commit on its way down to its row, for which the rows below still make room.
+    fall: Option<Fall>,
 }
 
 impl Grid {
@@ -181,7 +185,12 @@ impl Grid {
             origin,
             top,
             pan,
+            fall: None,
         }
+    }
+
+    pub fn with_fall(self, fall: Option<Fall>) -> Self {
+        Self { fall, ..self }
     }
 
     /// How many device pixels wide a line is.
@@ -208,9 +217,24 @@ impl Grid {
         (y - top) as f32 + (f32::from(self.origin.y) * self.scale).round()
     }
 
+    /// How many device pixels `row` is above its place, while it makes room for a new one. A whole
+    /// number, and the same for every row, so that they move as one and keep their shapes.
+    fn lift(&self, row: usize) -> f32 {
+        match self.fall {
+            Some(fall) if row > fall.row => ((1. - fall.room) * ROW * self.scale).round(),
+            _ => 0.,
+        }
+    }
+
     /// The top of `row`.
     pub fn row(&self, row: usize) -> Pixels {
-        self.logical(self.device_y(row as f64, 0.))
+        self.logical(self.device_y(row as f64, 0.) - self.lift(row))
+    }
+
+    /// The top of a row's height that is `away` rows below `row`.
+    pub fn beside(&self, row: usize, away: f32) -> Pixels {
+        let away = (away * ROW * self.scale).round();
+        self.logical(self.device_y(row as f64, 0.) - self.lift(row) + away)
     }
 
     /// The top of `row`, down from the top of the viewport.
@@ -218,10 +242,19 @@ impl Grid {
         self.row(row) - self.origin.y
     }
 
-    /// The centre of a line in the middle of `row`.
+    /// The centre of a line in the middle of `row`, where its node is. That of a commit on its way
+    /// down is where it has come to, and so its lines go with it.
     pub fn middle(&self, row: usize) -> Pixels {
         let half = self.line() / 2.;
-        self.logical(self.device_y(row as f64 + 0.5, half) + half)
+        let middle = |row: usize| self.device_y(row as f64 + 0.5, half);
+        let y = match self.fall {
+            Some(fall) if row == fall.row => {
+                let from = middle(0);
+                (from + (middle(row) - from) * fall.drop).round()
+            }
+            _ => middle(row) - self.lift(row),
+        };
+        self.logical(y + half)
     }
 
     fn half(&self, halves: usize) -> Pixels {
@@ -258,11 +291,52 @@ pub fn columns(width: f32) -> usize {
     ((width - MARGIN) / PITCH).ceil().max(1.) as usize
 }
 
+/// What is behind the lanes and the text: the background, and tints as high as a row over it, in
+/// the order they are painted. A tint can lie between two rows, on its way from one to the other.
+#[derive(Clone, Copy)]
+pub struct Backdrop {
+    pub background: Hsla,
+    /// The top of each, and its colour.
+    pub tints: [Option<(Pixels, Hsla)>; 3],
+}
+
+impl Backdrop {
+    /// Paints the tints from the left to the right edge of `bounds`.
+    pub fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        for (top, tint) in self.tints.into_iter().flatten() {
+            let row = Bounds::new(point(bounds.left(), top), size(bounds.size.width, px(ROW)));
+            window.paint_quad(fill(row, tint));
+        }
+    }
+
+    /// Calls `each` with every piece of `from..to` that has one colour behind it, from the top
+    /// down.
+    fn pieces(&self, from: Pixels, to: Pixels, mut each: impl FnMut(Range<Pixels>, Hsla)) {
+        let mut top = from;
+        while top < to {
+            let mut color = self.background;
+            let mut bottom = to;
+            for (start, tint) in self.tints.into_iter().flatten() {
+                let end = start + px(ROW);
+                if start <= top && top < end {
+                    color = color.blend(tint);
+                }
+                for edge in [start, end] {
+                    if edge > top {
+                        bottom = bottom.min(edge);
+                    }
+                }
+            }
+            each(top..bottom, color);
+            top = bottom;
+        }
+    }
+}
+
 /// The colours the lanes are painted with.
 pub struct Colors<'a> {
     pub lane: &'a dyn Fn(u16) -> Hsla,
-    /// What is behind a row: the background, unless it is selected or under the pointer.
-    pub behind: &'a dyn Fn(usize) -> Hsla,
+    pub behind: &'a Backdrop,
     /// The working tree's node when nothing in it changed.
     pub quiet: Hsla,
     /// How strong lines are that only pass by.
@@ -297,13 +371,10 @@ pub fn paint(
         window.paint_layer(|window| {
             for node in &picture.nodes {
                 let center = point(grid.column(node.column), grid.middle(node.row));
-                let size = match node.shape {
-                    Shape::Merge => 9.,
-                    _ => 12.,
-                };
-                let halo = grid.around(center, size);
-                let color = (colors.behind)(node.row);
-                window.paint_quad(fill(halo, color).corner_radii(halo.size.width / 2.));
+                let halo = grid.around(center, halo(node));
+                over(colors.behind, center.y, bounds, window, |behind, window| {
+                    window.paint_quad(fill(halo, behind).corner_radii(halo.size.width / 2.));
+                });
             }
             for line in &picture.lines {
                 let color = (colors.lane)(line.color);
@@ -312,12 +383,67 @@ pub fn paint(
             }
         });
         fade(picture, grid, bounds, colors, window);
+        let falls = |node: &&Node| grid.fall.is_some_and(|fall| fall.row == node.row);
         window.paint_layer(|window| {
-            for node in &picture.nodes {
+            for node in picture.nodes.iter().filter(|node| !falls(node)) {
                 paint_node(node, grid, bounds, clean, colors, window);
             }
         });
+        // It passes over the working tree's node and those above its place.
+        if let Some(node) = picture.nodes.iter().find(falls) {
+            window.paint_layer(|window| {
+                paint_ring(node, grid, colors, window);
+                paint_node(node, grid, bounds, clean, colors, window);
+            });
+        }
     });
+}
+
+/// How wide the gap is that a node leaves in lines from other branches.
+fn halo(node: &Node) -> f32 {
+    match node.shape {
+        _ if node.is_head => 17.,
+        Shape::Merge => 10.,
+        _ => 12.,
+    }
+}
+
+/// Paints what is around the middle `y` of a row, and has holes that show what is behind it. Where
+/// that has two colours, because a highlight passes, it is painted in two pieces.
+fn over(
+    behind: &Backdrop,
+    y: Pixels,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    mut paint: impl FnMut(Hsla, &mut Window),
+) {
+    let half = px(ROW / 2. - 2.);
+    behind.pieces(y - half, y + half, |piece, color| {
+        if piece == (y - half..y + half) {
+            paint(color, window);
+            return;
+        }
+        let bounds = Bounds::from_corners(
+            point(bounds.left(), piece.start),
+            point(bounds.right(), piece.end),
+        );
+        window.with_content_mask(Some(ContentMask { bounds }), |window| paint(color, window));
+    });
+}
+
+/// The ring that goes out from a commit as it comes to rest.
+fn paint_ring(node: &Node, grid: &Grid, colors: &Colors, window: &mut Window) {
+    let Some(ring) = grid.fall.and_then(|fall| fall.ring) else {
+        return;
+    };
+    let center = point(grid.column(node.column), grid.middle(node.row));
+    let around = grid.around(center, 14. + 10. * ease_out(ring));
+    let color = (colors.lane)(node.color).opacity(0.7 * (1. - ring));
+    window.paint_quad(
+        outline(around, color, BorderStyle::Solid)
+            .corner_radii(around.size.width / 2.)
+            .border_widths(px(1.5)),
+    );
 }
 
 fn paint_line(line: &Line, grid: &Grid, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
@@ -381,37 +507,27 @@ fn fade(
 ) {
     let width = px(1.5 * PITCH);
     let mut strip = |rows: Range<usize>, left: Pixels, angle: f32| {
-        let behind = (colors.behind)(rows.start);
-        let strip = Bounds::from_corners(
-            point(left, grid.row(rows.start)),
-            point(left + width, grid.row(rows.end)),
-        );
-        window.paint_quad(fill(
-            strip,
-            linear_gradient(
-                angle,
-                linear_color_stop(behind.opacity(0.), 0.),
-                linear_color_stop(behind, 1.),
-            ),
-        ));
+        let (top, bottom) = (grid.row(rows.start), grid.row(rows.end));
+        colors.behind.pieces(top, bottom, |piece, behind| {
+            let strip =
+                Bounds::from_corners(point(left, piece.start), point(left + width, piece.end));
+            window.paint_quad(fill(
+                strip,
+                linear_gradient(
+                    angle,
+                    linear_color_stop(behind.opacity(0.), 0.),
+                    linear_color_stop(behind, 1.),
+                ),
+            ));
+        });
     };
-    // Rows with the same colour behind them share a strip.
-    let mut runs: Vec<Range<usize>> = Vec::new();
-    for &row in &picture.overflows {
-        match runs.last_mut() {
-            Some(run) if run.end == row && (colors.behind)(run.start) == (colors.behind)(row) => {
-                run.end = row + 1;
-            }
-            _ => runs.push(row..row + 1),
-        }
+    for run in picture.overflows.chunk_by(|row, next| row + 1 == *next) {
+        strip(run[0]..run[run.len() - 1] + 1, bounds.right() - width, 90.);
     }
-    for run in runs {
-        strip(run, bounds.right() - width, 90.);
-    }
-    if grid.pan > 0. {
-        for node in &picture.nodes {
-            strip(node.row..node.row + 1, bounds.left(), 270.);
-        }
+    if grid.pan > 0.
+        && let (Some(first), Some(last)) = (picture.nodes.first(), picture.nodes.last())
+    {
+        strip(first.row..last.row + 1, bounds.left(), 270.);
     }
 }
 
@@ -423,8 +539,22 @@ fn paint_node(
     colors: &Colors,
     window: &mut Window,
 ) {
+    let center = point(grid.column(node.column), grid.middle(node.row));
+    over(colors.behind, center.y, bounds, window, |behind, window| {
+        paint_node_over(behind, node, grid, bounds, clean, colors, window);
+    });
+}
+
+fn paint_node_over(
+    behind: Hsla,
+    node: &Node,
+    grid: &Grid,
+    bounds: Bounds<Pixels>,
+    clean: bool,
+    colors: &Colors,
+    window: &mut Window,
+) {
     let color = (colors.lane)(node.color);
-    let behind = (colors.behind)(node.row);
     let center = point(grid.column(node.column), grid.middle(node.row));
     let circle = |bounds: Bounds<Pixels>, color: Hsla| {
         fill(bounds, color).corner_radii(bounds.size.width / 2.)
@@ -486,7 +616,7 @@ fn paint_node(
             window.paint_quad(circle(grid.around(center, 6.), color));
         }
         Shape::Merge => {
-            window.paint_quad(circle(grid.around(center, 6.), color));
+            window.paint_quad(circle(grid.around(center, 7.), color));
         }
         Shape::Commit => {
             window.paint_quad(circle(grid.around(center, 9.), color));
@@ -498,6 +628,7 @@ fn paint_node(
 mod tests {
     use super::*;
     use cairn_graph::{Layout, LayoutBuilder};
+    use std::time::Duration;
 
     /// The rows of a graph, each as its name and the names of its parents.
     fn layout(rows: &[&str]) -> Layout {
@@ -598,5 +729,65 @@ mod tests {
         for step in 0..60 {
             assert_eq!(shape(2500. + f64::from(step) * 0.7), shape(2500.));
         }
+    }
+
+    #[test]
+    fn a_line_stays_whole_while_the_rows_make_room() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let at = |ms| {
+                let fall = Fall::after(1, Duration::from_millis(ms));
+                Grid::new(scale, point(px(0.), px(78.4)), 0., 0.).with_fall(fall)
+            };
+            let rest = at(1000);
+            // The rows below start where they were, a row further up, and the stone at the node
+            // of the working tree.
+            // Rows differ in height by a device pixel at some scales.
+            let off = device(at(0).row(2) - rest.row(1), scale);
+            assert!(off.abs() < 1.01, "{off} pixels off at {scale}");
+            // Seen red: `middle` giving the new row's place all the time.
+            assert_eq!(at(0).middle(1), rest.middle(0));
+            for ms in (0..420).step_by(7) {
+                let grid = at(ms);
+                assert_eq!(
+                    grid.row(1),
+                    rest.row(1),
+                    "the text of the new row lies still"
+                );
+                assert!(grid.middle(1) >= grid.middle(0) && grid.middle(1) < grid.row(2));
+                let edge = device(grid.middle(1), scale) - grid.line() / 2.;
+                assert!((edge - edge.round()).abs() < 1e-2);
+                let lift = device(rest.row(2) - grid.row(2), scale);
+                assert!((lift - lift.round()).abs() < 1e-2);
+                for row in 2..30 {
+                    let lifted = |y: Pixels| device(y, scale) - lift;
+                    assert!((device(grid.row(row), scale) - lifted(rest.row(row))).abs() < 1e-2);
+                    let middle = lifted(rest.middle(row));
+                    assert!((device(grid.middle(row), scale) - middle).abs() < 1e-2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_behind_a_node_changes_colour_where_the_highlight_ends() {
+        let tint = gpui::red().opacity(0.5);
+        let backdrop = Backdrop {
+            background: gpui::black(),
+            tints: [None, Some((px(110.), tint)), Some((px(100.), gpui::blue()))],
+        };
+        let mut pieces = Vec::new();
+        backdrop.pieces(px(95.), px(140.), |piece, color| {
+            pieces.push((f32::from(piece.start), f32::from(piece.end), color));
+        });
+        assert_eq!(
+            pieces,
+            [
+                (95., 100., gpui::black()),
+                (100., 110., gpui::blue()),
+                (110., 126., gpui::black().blend(tint).blend(gpui::blue())),
+                (126., 136., gpui::black().blend(tint)),
+                (136., 140., gpui::black()),
+            ]
+        );
     }
 }

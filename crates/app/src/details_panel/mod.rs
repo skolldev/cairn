@@ -11,7 +11,7 @@ use cairn_repo::{
     CommitDetails, CommitFile, CommitSnapshot, DiffSource, Oid, RefEntry, RefName, Signature,
 };
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement,
+    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -19,12 +19,15 @@ use gpui_component::label::Label;
 use gpui_component::menu::{ContextMenuExt, DropdownMenu};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme as _, IconName, Sizable, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, Sizable, h_flex, v_flex};
 
 use crate::diff_view::states::bytes;
-use crate::file_list::{self, FileItem, FileList, FileListEvent, files};
+use crate::file_list::{self, CopyButton, FileItem, FileList, FileListEvent, files};
+use crate::graph_view::{GraphView, Kind, badge_colors};
+use crate::icons::IconName;
 use crate::operations::Operations;
 use crate::selection::{Selected, Selection};
+use crate::theme;
 use crate::theme::ActivePalette;
 use crate::when;
 
@@ -41,6 +44,8 @@ const SHORT: usize = 10;
 pub struct DetailsPanel {
     operations: Operations,
     selection: Entity<Selection>,
+    /// Whose lines have the colours of the badges.
+    graph: Entity<GraphView>,
     files: Entity<FileList>,
     /// The commit shown. While another is being read, it is still the last one.
     commit: Option<Arc<CommitSnapshot>>,
@@ -60,6 +65,7 @@ impl DetailsPanel {
     pub fn new(
         operations: Operations,
         selection: Entity<Selection>,
+        graph: Entity<GraphView>,
         cx: &mut Context<Self>,
     ) -> Self {
         let files = cx.new(|cx| {
@@ -82,6 +88,7 @@ impl DetailsPanel {
         Self {
             operations,
             selection,
+            graph,
             files,
             commit: None,
             body: None,
@@ -194,17 +201,7 @@ impl DetailsPanel {
                             .text_ellipsis(),
                     ),
             )
-            .child(
-                Button::new("copy-id")
-                    .debug_selector(|| "details:copy-id".to_owned())
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Copy)
-                    .tooltip("Copy the full id")
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
-                    }),
-            )
+            .child(CopyButton::new("details:copy-id", "Copy the full id", id))
             .child(div().flex_1())
             .child(
                 Button::new("commit-menu")
@@ -226,14 +223,15 @@ impl DetailsPanel {
         let color = palette.lane(name_color(&author.name));
         h_flex()
             .items_start()
-            .gap_2()
+            .gap(px(10.))
             .child(
+                // As the graph's badges are: a tint of its colour, and text that is read on it.
                 div()
                     .flex_none()
-                    .size(px(30.))
+                    .size(px(32.))
+                    .mt(px(2.))
                     .rounded_full()
                     .bg(color.opacity(0.22))
-                    .text_color(color)
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .flex()
@@ -252,6 +250,7 @@ impl DetailsPanel {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
+                            .font_weight(FontWeight::MEDIUM)
                             .child(author.name.clone())
                             .tooltip(address(author)),
                     )
@@ -312,49 +311,71 @@ impl DetailsPanel {
         };
         let current = repo.branch();
         let detached = matches!(&refs.head, cairn_repo::Head::Detached { target } if target == id);
-        let mut names: Vec<(Option<RefName>, String, Hsla)> = Vec::new();
+        let mut names: Vec<(Option<RefName>, String, IconName)> = Vec::new();
         if detached {
-            names.push((None, "HEAD".to_owned(), palette.accent));
+            names.push((None, "HEAD".to_owned(), IconName::GitCommitHorizontal));
         }
-        for (entries, color) in [
-            (&refs.local, palette.success),
-            (&refs.remote, palette.muted),
-            (&refs.tags, palette.warning),
+        for (entries, icon) in [
+            (&refs.local, IconName::GitBranch),
+            (&refs.remote, IconName::Cloud),
+            (&refs.tags, IconName::Tag),
         ] {
             names.extend(entries.iter().filter(at).map(|entry| {
                 let name = entry.name.short().to_owned();
-                (Some(entry.name.clone()), name, color)
+                (Some(entry.name.clone()), name, icon)
             }));
         }
+        let is_head = |name: &Option<RefName>, short: &str| {
+            name.as_ref()
+                .is_none_or(|name| name.is_local_branch() && Some(short) == current)
+        };
         // Stable, so the rest keep git's order.
-        names.sort_by_key(|(name, short, _)| {
-            !(name.as_ref().is_some_and(RefName::is_local_branch)
-                && Some(short.as_str()) == current)
-        });
+        names.sort_by_key(|(name, short, _)| !is_head(name, short));
         if names.is_empty() {
             return None;
         }
+        let line = self.graph.read(cx).line_of(id, cx);
         Some(
             h_flex()
                 .flex_wrap()
                 .gap_1()
                 .text_xs()
-                .children(names.into_iter().map(|(name, short, color)| {
+                .children(names.into_iter().map(|(name, short, icon)| {
                     let operations = self.operations.clone();
                     let selector = format!("details:ref:{short}");
-                    div()
+                    let kind = if is_head(&name, &short) {
+                        Kind::Current
+                    } else {
+                        match &name {
+                            Some(name) if name.is_remote_branch() => Kind::Remote,
+                            Some(name) if name.is_local_branch() => Kind::Local,
+                            _ => Kind::Tag,
+                        }
+                    };
+                    let line = line.unwrap_or(match kind {
+                        Kind::Current => palette.accent,
+                        _ => palette.muted,
+                    });
+                    let (behind, text, mark) = badge_colors(kind, line, palette);
+                    h_flex()
                         .id(SharedString::from(selector.clone()))
                         .debug_selector(move || selector)
                         .max_w_full()
-                        .px(px(5.))
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(color.opacity(0.5))
-                        .text_color(color)
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis_middle()
-                        .child(short)
+                        .h(px(20.))
+                        .px(px(6.))
+                        .gap_1()
+                        .rounded(px(4.))
+                        .bg(behind)
+                        .text_color(text)
+                        .child(Icon::new(icon).size(px(12.)).flex_none().text_color(mark))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_middle()
+                                .child(short),
+                        )
                         .context_menu(move |menu, _, cx| match &name {
                             Some(name) => operations.ref_menu(menu, name, cx),
                             None => menu,
@@ -373,11 +394,12 @@ impl DetailsPanel {
         h_flex()
             .debug_selector(move || format!("details:totals:{count}:+{added}:-{removed}"))
             .flex_none()
-            .h(px(28.))
-            .pl(px(10.))
-            .pr_1()
-            .gap(px(6.))
+            .h(px(32.))
+            .pl_3()
+            .pr_2()
+            .gap_2()
             .text_xs()
+            .font_features(theme::figures())
             .child(div().font_weight(FontWeight::SEMIBOLD).child(match count {
                 0 => "No files changed".to_owned(),
                 count => format!("{} changed", files(count)),
@@ -465,16 +487,18 @@ impl DetailsPanel {
                     .child(
                         // The body is last: it can be of any length, and the rest stays in view.
                         v_flex()
-                            .px_3()
+                            .pl_3()
+                            .pr_2()
                             .pt(px(6.))
                             .pb_3()
-                            .gap(px(10.))
+                            .gap_3()
                             .child(
-                                v_flex().gap(px(2.)).child(self.id(details, cx)).child(
-                                    div().id("subject").child(
+                                v_flex().gap_1().child(self.id(details, cx)).child(
+                                    div().id("subject").pr_1().child(
                                         Label::new(details.summary.subject.clone())
                                             .selectable(true)
-                                            .text_size(px(14.))
+                                            .text_base()
+                                            .line_height(relative(1.35))
                                             .font_weight(FontWeight::SEMIBOLD),
                                     ),
                                 ),
@@ -486,6 +510,7 @@ impl DetailsPanel {
                                 div()
                                     .id("body")
                                     .debug_selector(|| "details:body".to_owned())
+                                    .pr_1()
                                     .child(Label::new(body.text.clone()).selectable(true))
                             }))
                             .children(rest),

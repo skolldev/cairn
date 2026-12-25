@@ -26,7 +26,6 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::label::Label;
 use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::notification::Notification;
-use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -38,6 +37,7 @@ use crate::diff_view::plain::{FileText, Marks};
 use crate::file_history::path_label;
 use crate::graph_view::{Fill, date};
 use crate::icons::IconName;
+use crate::jobs::signs;
 use crate::operations::Operations;
 use crate::selection::{Selected, Selection};
 use crate::theme::{ActivePalette, Palette};
@@ -528,7 +528,12 @@ impl BlameView {
                         .top_0()
                         .w(px(AGE))
                         .h_full()
-                        .bg(age),
+                        // One mark down the file joins the lines of the commit in question.
+                        .bg(if is_hovered || is_selected {
+                            palette.accent
+                        } else {
+                            age
+                        }),
                 )
                 .child(
                     div()
@@ -749,7 +754,7 @@ impl BlameView {
                     .gap_1()
                     .text_size(px(12.))
                     .text_color(palette.muted)
-                    .child(Spinner::new().with_size(px(12.)).color(palette.accent))
+                    .child(signs::running(px(12.), palette.accent))
                     .children(self.progress())
             }))
             .child(div().flex_1())
@@ -931,14 +936,14 @@ fn version(request: &BlameRequest) -> String {
     }
 }
 
-/// The newer a change, the more of the accent colour it has. A week is new, and ten years are as
-/// old as can be told apart.
+/// The newer a change, the more it stands out. A week is new, and ten years are as old as can be
+/// told apart.
 fn age(time: i64, now: i64, palette: &Palette) -> Hsla {
     let days = (now - time).max(0) as f32 / 86_400.;
     let old = ((1. + days / 7.).ln() / (1. + 3650. / 7_f32).ln()).clamp(0., 1.);
     palette
         .border
-        .blend(palette.accent.opacity(0.08 + 0.92 * (1. - old)))
+        .blend(palette.text.opacity(0.75 * (1. - old)))
 }
 
 impl BlameView {

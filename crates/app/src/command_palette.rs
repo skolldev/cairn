@@ -5,23 +5,56 @@ mod fuzzy;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Instant;
 
 use cairn_repo::{HeadAction, HeadMove, RefName};
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, HighlightStyle, IntoElement, ParentElement,
-    Render, SharedString, Styled, StyledText, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Bounds, Context, Entity, Focusable, FontWeight, HighlightStyle,
+    IntoElement, KeyBinding, ParentElement, Pixels, Render, Role, SharedString, Size, Styled,
+    StyledText, Subscription, Window, actions, canvas, div, fill, point, prelude::*, px, rems,
+    size, svg,
 };
-use gpui_component::command::{Command as Palette, CommandGroup, CommandItem, CommandState};
-use gpui_component::{Disableable, Icon, IndexPath, WindowExt};
+use gpui_component::dialog::{Cancel, Confirm};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::scroll::Scrollbar;
+use gpui_component::{Icon, VirtualListScrollHandle, WindowExt, v_virtual_list};
 
-use crate::actions::{self, COMMANDS, Command, Needs, Section};
-use crate::icons::IconName;
-use crate::operations::{checked_out, shown};
+use crate::actions::{COMMANDS, Command, Needs, Section};
+use crate::icons::{self, IconName};
+use crate::motion::{Glide, SETTLE};
+use crate::operations::{Opening, checked_out, shown};
 use crate::recent::{parent_shown, repo_name};
+use crate::shortcuts;
 use crate::tabs::Tabs;
 use crate::theme::ActivePalette;
+
+actions!(command_palette, [SelectNext, SelectPrevious]);
+
+const CONTEXT: &str = "CommandPalette";
+
+/// The keys that move in the list while the words are being typed.
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("down", SelectNext, context),
+        KeyBinding::new("up", SelectPrevious, context),
+        KeyBinding::new("enter", Confirm { secondary: false }, context),
+        KeyBinding::new("escape", Cancel, context),
+    ]);
+}
+
+/// How far below the window's top edge it opens.
+const TOP: f32 = 64.;
+const SEARCH_HEIGHT: f32 = 46.;
+const ROW_HEIGHT: f32 = 32.;
+const HEADING_HEIGHT: f32 = 30.;
+/// Between the list's rows and the edges of the panel.
+const INSET: f32 = 6.;
+const MOST_HEIGHT: f32 = 432.;
 
 /// How many branches or repositories a search shows. More letters find the rest.
 const SHOWN: usize = 40;
@@ -54,8 +87,8 @@ struct Entry {
     label: SharedString,
     /// Said after the label, muted.
     detail: SharedString,
-    icon: Option<IconName>,
-    keys: Option<SharedString>,
+    icon: IconName,
+    keys: Option<&'static str>,
     /// Why it can't be chosen now.
     refused: Option<&'static str>,
     /// The letters of the label that were typed.
@@ -63,13 +96,98 @@ struct Entry {
     score: i32,
 }
 
+/// A line of the list.
+enum Line {
+    Heading(&'static str),
+    Entry(Box<Entry>),
+}
+
+impl Line {
+    fn height(&self) -> f32 {
+        match self {
+            Line::Heading(_) => HEADING_HEIGHT,
+            Line::Entry(_) => ROW_HEIGHT,
+        }
+    }
+
+    fn can_be_chosen(&self) -> bool {
+        matches!(self, Line::Entry(entry) if entry.refused.is_none())
+    }
+}
+
+/// Where the selected row's highlight is. A key sends it from one row to the next. It never trails
+/// behind: keys that come faster than it settles, the pointer and new results all make it jump.
+#[derive(Clone, Copy)]
+struct Highlight {
+    /// How far it still is from its row, so that scrolling carries it along with the row.
+    behind: Glide,
+    /// Where it was last painted, from the list's top edge.
+    painted: Option<f32>,
+    /// It sets off when it is next painted, once the list has scrolled to the row.
+    leaves: bool,
+    last_key: Option<Instant>,
+}
+
+impl Highlight {
+    /// Farther than this, it is another place rather than the next row.
+    const FAR: f32 = 2. * ROW_HEIGHT + HEADING_HEIGHT;
+
+    fn new() -> Self {
+        Self {
+            behind: Glide::at(0.),
+            painted: None,
+            leaves: false,
+            last_key: None,
+        }
+    }
+
+    fn key(&mut self, now: Instant) {
+        let before = self.last_key.replace(now);
+        self.leaves = before.is_none_or(|before| now - before >= SETTLE);
+        self.behind.jump(0.);
+    }
+
+    fn jump(&mut self) {
+        self.leaves = false;
+        self.behind.jump(0.);
+    }
+
+    /// Where to paint it at `now`, when its row is at `row`.
+    fn place(&mut self, row: f32, now: Instant) -> f32 {
+        if std::mem::take(&mut self.leaves)
+            && let Some(painted) = self.painted
+            && (painted - row).abs() <= Self::FAR
+        {
+            self.behind.jump(painted - row);
+            self.behind.go(0., now);
+        }
+        let at = row + self.behind.value(now);
+        self.painted = Some(at);
+        at
+    }
+}
+
+/// How far a list with this much `room` has to be scrolled to show `line`, when it is scrolled by
+/// `scrolled` now: no farther than it must.
+fn reveal(scrolled: f32, line: Range<f32>, room: f32) -> f32 {
+    scrolled.max(line.end - room).min(line.start)
+}
+
 pub struct CommandPalette {
     tabs: Entity<Tabs>,
     scope: Scope,
-    state: Entity<CommandState>,
+    input: Entity<InputState>,
     typed: String,
-    /// The groups shown, best first, for the query typed.
-    groups: Vec<(&'static str, Vec<Entry>)>,
+    /// The groups found for what was typed, best first, each under its heading.
+    lines: Vec<Line>,
+    heights: Rc<Vec<Size<Pixels>>>,
+    /// The line Enter chooses. None when nothing in the list can be chosen.
+    selected: Option<usize>,
+    scroll: VirtualListScrollHandle,
+    highlight: Rc<Cell<Highlight>>,
+    /// How much of the list the last frame had room for.
+    room: f32,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// Opens the palette over the window.
@@ -77,19 +195,16 @@ pub fn open(tabs: Entity<Tabs>, scope: Scope, window: &mut Window, cx: &mut App)
     // Deferred, because the palette reads the tabs that are opening it.
     window.defer(cx, move |window, cx| {
         let palette = cx.new(|cx| CommandPalette::new(tabs, scope, window, cx));
-        let first = std::cell::Cell::new(true);
+        let opening = Opening::default();
         window.open_dialog(cx, move |dialog, window, cx| {
-            if first.replace(false) {
-                let state = palette.read(cx).state.clone();
-                // Its first render makes it searchable, so the focus waits for that.
-                window.defer(cx, move |window, cx| {
-                    state.update(cx, |state, cx| state.focus(window, cx));
-                });
+            if opening.is_first() {
+                let input = palette.read(cx).input.clone();
+                input.focus_handle(cx).focus(window, cx);
             }
-            dialog
-                .close_button(false)
+            opening
+                .frame(dialog, window, cx)
                 .w(px(600.))
-                .margin_top(px(64.))
+                .margin_top(px(TOP))
                 .p_0()
                 .child(palette.clone())
         });
@@ -98,37 +213,59 @@ pub fn open(tabs: Entity<Tabs>, scope: Scope, window: &mut Window, cx: &mut App)
 
 impl CommandPalette {
     fn new(tabs: Entity<Tabs>, scope: Scope, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = cx.new(|cx| CommandState::new(window, cx));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(match scope {
+                Scope::Everything => "Type a command, a branch or a repository",
+                Scope::Branches => "Switch to branch",
+                Scope::Repositories => "Open a recent repository",
+                Scope::Moves => "Recent actions: choose one to go back to",
+            })
+        });
+        let mut subscriptions = vec![cx.subscribe(&input, |this, input, event, cx| {
+            if let InputEvent::Change = event {
+                let typed = input.read(cx).value();
+                this.search(&typed, cx);
+            }
+        })];
+        if scope == Scope::Moves {
+            // They can still be on their way, and the terminal can make another.
+            let repo = tabs.read(cx).active().read(cx).repo.clone();
+            subscriptions.push(cx.observe(&repo, |this, _, cx| {
+                let typed = this.typed.clone();
+                let (selected, scrolled) = (this.selected, this.scroll.offset());
+                this.search(&typed, cx);
+                if let Some(line) = selected
+                    && this.lines.get(line).is_some_and(Line::can_be_chosen)
+                {
+                    this.selected = selected;
+                    this.scroll.set_offset(scrolled);
+                }
+            }));
+        }
         let mut this = Self {
             tabs,
             scope,
-            state,
+            input,
             typed: String::new(),
-            groups: Vec::new(),
+            lines: Vec::new(),
+            heights: Rc::default(),
+            selected: None,
+            scroll: VirtualListScrollHandle::new(),
+            highlight: Rc::new(Cell::new(Highlight::new())),
+            room: MOST_HEIGHT,
+            _subscriptions: subscriptions,
         };
         this.search("", cx);
-        if scope == Scope::Moves {
-            // They can still be on their way, and the terminal can make another.
-            let repo = this.tabs.read(cx).active().read(cx).repo.clone();
-            cx.observe(&repo, |this, _, cx| {
-                let typed = this.typed.clone();
-                this.search(&typed, cx);
-            })
-            .detach();
-        }
         this
     }
 
-    fn commands(&self, cx: &App) -> Vec<Entry> {
+    fn commands(&self, section: Section, cx: &App) -> Vec<Entry> {
         let workspace = self.tabs.read(cx).active().read(cx);
         let jobs = workspace.jobs.read(cx);
-        // The other way round than in a menu: what is done to a repository comes before what is
-        // done to the window.
-        Section::ALL
-            .into_iter()
-            .rev()
-            .flat_map(|section| COMMANDS.iter().filter(move |c| c.section == section))
-            .filter(|command| !command.action().partial_eq(&actions::CommandPalette))
+        COMMANDS
+            .iter()
+            .filter(|command| command.section == section)
+            .filter(|command| !command.action().partial_eq(&crate::actions::CommandPalette))
             .map(|command| Entry {
                 does: Does::Run(command),
                 label: workspace.title_of(command, cx),
@@ -138,11 +275,8 @@ impl CommandPalette {
                     _ => None,
                 }
                 .unwrap_or_default(),
-                icon: None,
-                keys: command
-                    .keys
-                    .first()
-                    .and_then(|keys| crate::shortcuts::written(keys, cx)),
+                icon: icons::of_command(command),
+                keys: command.keys.first().copied(),
                 refused: workspace.refuses(command.needs, cx),
                 marked: Vec::new(),
                 score: 0,
@@ -161,7 +295,7 @@ impl CommandPalette {
             does,
             label: label.to_owned().into(),
             detail: detail.to_owned().into(),
-            icon: Some(icon),
+            icon,
             keys: None,
             refused: None,
             marked: Vec::new(),
@@ -193,7 +327,7 @@ impl CommandPalette {
                 entry(
                     Does::SwitchToRemote(branch.name.clone()),
                     branch.name.short(),
-                    IconName::Globe,
+                    IconName::Cloud,
                     "makes a local branch",
                 )
             });
@@ -212,7 +346,7 @@ impl CommandPalette {
                 does: Does::Open(recent.path.clone()),
                 label: repo_name(&recent.path),
                 detail: parent_shown(&recent.path),
-                icon: Some(IconName::FolderGit2),
+                icon: IconName::FolderGit2,
                 keys: None,
                 refused: None,
                 marked: Vec::new(),
@@ -233,7 +367,7 @@ impl CommandPalette {
                 does: Does::Open(worktree.path.clone()),
                 label: repo_name(&worktree.path),
                 detail: checked_out(worktree).into(),
-                icon: Some(IconName::FolderTree),
+                icon: IconName::FolderTree,
                 keys: None,
                 refused: None,
                 marked: Vec::new(),
@@ -262,14 +396,14 @@ impl CommandPalette {
                         crate::when::relative(entry.at, now)
                     )
                     .into(),
-                    icon: Some(match entry.action {
+                    icon: match entry.action {
                         HeadAction::Merge | HeadAction::Pull => IconName::GitMerge,
                         HeadAction::Switch { .. } => IconName::GitBranch,
                         HeadAction::Clone => IconName::CloudDownload,
                         HeadAction::Reset | HeadAction::Revert => IconName::Undo2,
                         HeadAction::Rebase => IconName::GitCompareArrows,
                         _ => IconName::GitCommitHorizontal,
-                    }),
+                    },
                     keys: None,
                     refused: goes.is_none().then_some("HEAD is there now"),
                     marked: Vec::new(),
@@ -285,8 +419,26 @@ impl CommandPalette {
         let typed = typed.trim();
         let everything = self.scope == Scope::Everything;
         let mut groups = Vec::new();
+        // Listed all the same, with the reason, but out of the way of what can be done.
+        let mut not_now = Vec::new();
         if everything {
-            groups.push(("Commands", self.commands(cx), usize::MAX));
+            // The other way round than in a menu: what is done to a repository comes before what is
+            // done to the window.
+            let sections = Section::ALL.into_iter().rev();
+            let commands = sections.map(|section| (section.title(), self.commands(section, cx)));
+            if typed.is_empty() {
+                for (title, commands) in commands {
+                    let (refused, commands): (Vec<_>, Vec<_>) = commands
+                        .into_iter()
+                        .partition(|entry| entry.refused.is_some());
+                    groups.push((title, commands, usize::MAX));
+                    not_now.extend(refused);
+                }
+            } else {
+                // The best of them all comes first, wherever it is listed.
+                let commands = commands.flat_map(|(_, commands)| commands).collect();
+                groups.push(("Commands", commands, usize::MAX));
+            }
         }
         let few = if typed.is_empty() && everything {
             SHOWN_UNASKED
@@ -305,27 +457,104 @@ impl CommandPalette {
         if everything || self.scope == Scope::Repositories {
             groups.push(("Open repository", self.repositories(cx), few));
         }
-        self.groups = groups
+        groups.push(("Not available now", not_now, usize::MAX));
+        let mut groups: Vec<_> = groups
             .into_iter()
             .map(|(title, entries, most)| (title, pick(entries, typed, most)))
             .filter(|(_, entries)| !entries.is_empty())
             .collect();
         if !typed.is_empty() {
             // The group with the best match first, so that Enter takes it.
-            self.groups
-                .sort_by_key(|(_, entries)| std::cmp::Reverse(entries[0].score));
+            groups.sort_by_key(|(_, entries)| std::cmp::Reverse(entries[0].score));
+        }
+        self.lines = groups
+            .into_iter()
+            .flat_map(|(title, entries)| {
+                std::iter::once(Line::Heading(title)).chain(
+                    entries
+                        .into_iter()
+                        .map(|entry| Line::Entry(Box::new(entry))),
+                )
+            })
+            .collect();
+        let height = |line: &Line| size(px(0.), px(line.height()));
+        self.heights = Rc::new(self.lines.iter().map(height).collect());
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.selected = None;
+        self.move_highlight(Highlight::jump);
+        if let Some(first) = self.lines.iter().position(Line::can_be_chosen) {
+            self.select(first);
         }
         cx.notify();
     }
 
-    fn choose(&mut self, at: IndexPath, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self
-            .groups
-            .get(at.section)
-            .and_then(|(_, entries)| entries.get(at.row))
-        else {
+    fn move_highlight(&self, how: impl FnOnce(&mut Highlight)) {
+        let mut highlight = self.highlight.get();
+        how(&mut highlight);
+        self.highlight.set(highlight);
+    }
+
+    /// How high the whole list is.
+    fn whole(&self) -> f32 {
+        2. * INSET + self.lines.iter().map(Line::height).sum::<f32>()
+    }
+
+    /// Where a line is in the whole list, with the space around the rows.
+    fn place_of(&self, line: usize) -> Range<f32> {
+        let top = INSET + self.lines[..line].iter().map(Line::height).sum::<f32>();
+        top..top + self.lines[line].height()
+    }
+
+    /// Selects a line and scrolls to it. The first of a group brings the group's name along.
+    fn select(&mut self, line: usize) {
+        self.selected = Some(line);
+        let mut place = self.place_of(line);
+        if line > 0 && matches!(self.lines[line - 1], Line::Heading(_)) {
+            place.start -= HEADING_HEIGHT;
+        }
+        let place = place.start - INSET..place.end + INSET;
+        let scrolled = -f32::from(self.scroll.offset().y);
+        let scrolled = reveal(scrolled, place, self.whole().min(self.room));
+        self.scroll.set_offset(point(px(0.), px(-scrolled)));
+    }
+
+    /// The next line that can be chosen, `step` lines on, and round from the last to the first.
+    fn select_by(&mut self, step: isize, cx: &mut Context<Self>) {
+        let lines = self.lines.len() as isize;
+        let from = self.selected.map_or(-1, |line| line as isize);
+        let next = (1..=lines)
+            .map(|steps| (from + step * steps).rem_euclid(lines) as usize)
+            .find(|line| self.lines[*line].can_be_chosen());
+        if let Some(next) = next.filter(|next| Some(*next) != self.selected) {
+            self.select(next);
+            let reduced = cx.reduce_motion();
+            self.move_highlight(|highlight| {
+                if reduced {
+                    highlight.jump();
+                } else {
+                    highlight.key(Instant::now());
+                }
+            });
+            cx.notify();
+        }
+    }
+
+    /// Selects what the pointer is on, without scrolling: that would slide the next row under it.
+    fn point_at(&mut self, line: usize, cx: &mut Context<Self>) {
+        if self.selected != Some(line) {
+            self.selected = Some(line);
+            self.move_highlight(Highlight::jump);
+            cx.notify();
+        }
+    }
+
+    fn choose(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Line::Entry(entry)) = self.lines.get(line) else {
             return;
         };
+        if entry.refused.is_some() {
+            return;
+        }
         let does = entry.does.clone();
         let tabs = self.tabs.clone();
         window.close_dialog(cx);
@@ -416,41 +645,44 @@ pub fn did(entry: &HeadMove) -> String {
     }
 }
 
-fn row(entry: Entry, cx: &App) -> AnyElement {
+/// What stands in a row, over the highlight.
+fn row(entry: &Entry, selected: bool, cx: &App) -> impl IntoElement + use<> {
     let palette = cx.palette();
-    let color = if entry.refused.is_some() {
-        palette.muted
+    let quiet = if selected {
+        // The highlight takes some of the contrast.
+        palette.quiet()
     } else {
-        palette.text
+        palette.muted
     };
+    let refused = entry.refused.is_some();
     let marks = entry.marked.iter().map(|range| {
-        (
-            range.clone(),
-            HighlightStyle {
-                color: Some(palette.accent),
-                ..Default::default()
-            },
-        )
+        let mark = HighlightStyle {
+            color: Some(palette.accent),
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
+        (range.clone(), mark)
     });
     let label = entry.label.clone();
     div()
         .debug_selector(|| format!("palette:{label}"))
         .flex()
-        .flex_1()
-        .min_w_0()
+        .size_full()
         .items_center()
-        .gap_2()
-        .children(
-            entry
-                .icon
-                .map(|icon| Icon::new(icon).size(px(14.)).text_color(palette.muted)),
+        .gap(px(10.))
+        .px(px(10.))
+        .child(
+            Icon::new(entry.icon)
+                .size(px(15.))
+                .text_color(quiet)
+                .when(refused, |icon| icon.opacity(0.6)),
         )
         .child(
             div()
                 .flex_none()
                 .max_w(gpui::relative(0.7))
                 .truncate()
-                .text_color(color)
+                .text_color(if refused { quiet } else { palette.text })
                 .child(StyledText::new(entry.label.clone()).with_highlights(marks)),
         )
         .child(
@@ -458,60 +690,201 @@ fn row(entry: Entry, cx: &App) -> AnyElement {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(palette.muted)
+                .text_color(quiet)
                 .child(match entry.refused {
                     Some(reason) => reason.into(),
                     None => entry.detail.clone(),
                 }),
         )
-        .children(entry.keys.clone().map(|keys| {
-            div()
-                .flex_none()
-                .text_size(px(11.))
-                .text_color(palette.muted)
-                .child(keys)
-        }))
-        .into_any_element()
+        .children(
+            (entry.keys.and_then(|keys| shortcuts::keycaps(keys, cx)))
+                .map(|keys| div().when(refused, |keys| keys.opacity(0.6)).child(keys)),
+        )
+}
+
+impl CommandPalette {
+    fn line(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let entry = match &self.lines[ix] {
+            Line::Heading(title) => {
+                return div()
+                    .size_full()
+                    .flex()
+                    .items_end()
+                    .px(px(10.))
+                    .pb(px(5.))
+                    .text_size(rems(0.8))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(cx.palette().muted)
+                    .child(*title)
+                    .into_any_element();
+            }
+            Line::Entry(entry) => entry,
+        };
+        let selected = self.selected == Some(ix);
+        let keys = entry.keys.and_then(|keys| shortcuts::written(keys, cx));
+        div()
+            .id(ix)
+            .size_full()
+            .role(Role::ListBoxOption)
+            .aria_label(entry.label.clone())
+            .aria_selected(selected)
+            .when_some(keys, |row, keys| row.aria_keyshortcuts(keys))
+            .when_some(entry.refused, |row, why| row.aria_description(why))
+            .when(entry.refused.is_none(), |row| {
+                row.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        this.point_at(ix, cx);
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.choose(ix, window, cx)))
+            })
+            .child(row(entry, selected, cx))
+            .into_any_element()
+    }
+
+    /// Paints the highlight under the rows. Its place is asked for as it is painted, because only
+    /// then has the list scrolled.
+    fn highlight(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let row = self.place_of(self.selected?);
+        let (highlight, scroll) = (self.highlight.clone(), self.scroll.clone());
+        let color = cx.palette().row_selected;
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |list: Bounds<Pixels>, (), window, _| {
+                    let now = Instant::now();
+                    let mut placed = highlight.get();
+                    let top = placed.place(row.start + f32::from(scroll.offset().y), now);
+                    highlight.set(placed);
+                    let bounds = Bounds::new(
+                        list.origin + point(px(INSET), px(top)),
+                        size(list.size.width - px(2. * INSET), px(row.end - row.start)),
+                    );
+                    window.paint_quad(fill(bounds, color).corner_radii(px(6.)));
+                    if placed.behind.moving(now) {
+                        window.request_animation_frame();
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+
+    /// What to do when nothing was found.
+    fn nothing(&self, cx: &App) -> impl IntoElement + use<> {
+        let palette = cx.palette();
+        let (title, help) = match (self.typed.trim(), self.scope) {
+            ("", Scope::Everything | Scope::Branches) => ("There is no branch to switch to", ""),
+            ("", Scope::Repositories) => (
+                "No other recent repositories",
+                "A repository is listed here once you have opened it.",
+            ),
+            ("", Scope::Moves) => ("There is nothing to go back to", ""),
+            (_, Scope::Everything) => (
+                "Nothing by that name",
+                "A few letters of a command, a branch or a recent repository are enough.",
+            ),
+            (_, Scope::Branches) => (
+                "No branch by that name",
+                "Fetch, if somebody has only just pushed it.",
+            ),
+            (_, Scope::Repositories) => (
+                "No recent repository by that name",
+                "Open its folder, or drop it on the window.",
+            ),
+            (_, Scope::Moves) => ("Nothing by that name", ""),
+        };
+        div()
+            .debug_selector(|| "palette-empty".to_owned())
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
+            .px_6()
+            .py_8()
+            .child(
+                svg()
+                    .path(icons::CAIRN)
+                    .size(px(24.))
+                    .mb_2()
+                    .text_color(palette.muted.opacity(0.6)),
+            )
+            .child(title)
+            .when(!help.is_empty(), |empty| {
+                empty.child(div().text_color(palette.muted).child(help))
+            })
+    }
 }
 
 impl Render for CommandPalette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity();
-        let mut palette = Palette::new(&self.state)
-            .filterable(false)
-            .bordered(false)
-            .placeholder(match self.scope {
-                Scope::Everything => "Type a command, a branch or a repository",
-                Scope::Branches => "Switch to branch",
-                Scope::Repositories => "Open a recent repository",
-                Scope::Moves => "Recent actions: choose one to go back to",
-            })
-            .max_h(px(420.))
-            .empty(|_, _, cx| {
-                div()
-                    .p_4()
-                    .text_color(cx.palette().muted)
-                    .child("Nothing by that name.")
-            })
-            .on_query({
-                let this = this.clone();
-                move |typed, _, cx| this.update(cx, |this, cx| this.search(typed, cx))
-            })
-            .on_confirm(move |at, window, cx| {
-                this.update(cx, |this, cx| this.choose(at, window, cx));
-            });
-        for (title, entries) in &self.groups {
-            let items = entries.iter().map(|entry| {
-                let shown = entry.clone();
-                CommandItem::new()
-                    .label(entry.label.clone())
-                    .disabled(entry.refused.is_some())
-                    .child(move |_, cx| row(shown.clone(), cx))
-            });
-            palette = palette.group(CommandGroup::new().label(*title).items(items));
-        }
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = cx.palette().clone();
+        let window_height = f32::from(window.viewport_size().height);
+        // As much stays free under it as beside a dialog that fills the window.
+        let most = (window_height - TOP - SEARCH_HEIGHT - 24.).clamp(ROW_HEIGHT, MOST_HEIGHT);
+        self.room = most;
+        let list = (!self.lines.is_empty()).then(|| {
+            div()
+                .id("palette-list")
+                .role(Role::ListBox)
+                .relative()
+                .h(px(self.whole().min(self.room)))
+                .overflow_hidden()
+                .children(self.highlight(cx))
+                .child(
+                    v_virtual_list(
+                        cx.entity(),
+                        "palette-lines",
+                        self.heights.clone(),
+                        |this, lines, _, cx| lines.map(|ix| this.line(ix, cx)).collect::<Vec<_>>(),
+                    )
+                    .p(px(INSET))
+                    .track_scroll(&self.scroll),
+                )
+                .child(Scrollbar::vertical(&self.scroll))
+        });
         div()
             .debug_selector(|| "command-palette".to_owned())
-            .child(palette)
+            .key_context(CONTEXT)
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select_by(1, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.select_by(-1, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| {
+                if let Some(selected) = this.selected {
+                    this.choose(selected, window, cx);
+                }
+            }))
+            // What was typed goes first, and then the palette.
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| {
+                if this.typed.is_empty() {
+                    cx.propagate();
+                    return;
+                }
+                this.input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                this.search("", cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(SEARCH_HEIGHT))
+                    .px(px(INSET + 10.))
+                    .border_b_1()
+                    .border_color(palette.border)
+                    .child(
+                        Input::new(&self.input)
+                            .appearance(false)
+                            .p_0()
+                            .text_size(rems(1.))
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .size(px(15.))
+                                    .text_color(palette.muted),
+                            ),
+                    ),
+            )
+            .children(list)
+            .children(self.lines.is_empty().then(|| self.nothing(cx)))
     }
 }

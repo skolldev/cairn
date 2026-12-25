@@ -12,7 +12,6 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::spinner::Spinner;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Disableable as _, Icon, IconName, Sizable as _};
 
@@ -20,6 +19,7 @@ use super::commits::Key;
 use super::scroll::ROW;
 use super::{GraphView, grouped};
 use crate::actions::CloseFile;
+use crate::jobs::signs;
 use crate::selection::Selected;
 use crate::theme::ActivePalette;
 
@@ -394,7 +394,9 @@ impl GraphView {
                     .min_w(px(80.))
                     .child(Input::new(&search.input).small().appearance(false)),
             )
-            .when(searching, |bar| bar.child(Spinner::new().xsmall()))
+            .when(searching, |bar| {
+                bar.child(signs::running(px(12.), palette.accent))
+            })
             .child(
                 div()
                     .id("graph-search-status")

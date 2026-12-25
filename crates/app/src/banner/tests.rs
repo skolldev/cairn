@@ -170,3 +170,27 @@ fn a_double_click_skips_one_step_of_a_rebase(cx: &mut TestAppContext) {
     // Seen red: both clicks skipped, and the second one the step after.
     assert_eq!(skips.count(), 1);
 }
+
+#[gpui::test]
+fn the_strip_comes_up_only_for_what_begins_while_the_window_looks_on(cx: &mut TestAppContext) {
+    hermetic();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = conflicted(dir.path(), "merge");
+    let mut app = open(cx, Some(&repo));
+    app.stopped_with_a_conflict();
+    let began = |app: &mut App| {
+        app.workspace.read_with(app.cx, |workspace, cx| {
+            workspace.jobs.read(cx).stopped_midway_at().is_some()
+        })
+    };
+    // Seen red: the first reading of the repository taken for news.
+    assert!(!began(&mut app));
+
+    git(&repo, &["merge", "--abort"]);
+    app.strip_goes();
+    let merge = Invocation::new(JobClass::LocalWrite, &repo).args(["merge", "other"]);
+    let merge = Git::shared().unwrap().run(&merge).unwrap();
+    assert!(!merge.status.success(), "it didn't conflict");
+    app.stopped_with_a_conflict();
+    assert!(began(&mut app));
+}
