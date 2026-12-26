@@ -709,7 +709,7 @@ checksum = "cd17eb909a8c6a894926bfcc3400a4bb0e732f5a57d37b1f14e8b29e329bace8"
 
 [[package]]
 name = "cairn-app"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-auth"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cairn-write",
  "keyring",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-budget"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cairn-repo",
  "cairn-write",
@@ -761,11 +761,11 @@ dependencies = [
 
 [[package]]
 name = "cairn-core"
-version = "0.0.2"
+version = "0.0.3"
 
 [[package]]
 name = "cairn-diff"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cairn-core",
  "cairn-write",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-forge"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cairn-core",
  "jiff 0.2.39",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-graph"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cairn-core",
  "cairn-read",
@@ -800,7 +800,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-read"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cairn-core",
  "cairn-write",
@@ -810,7 +810,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-repo"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cairn-auth",
  "cairn-core",
@@ -828,7 +828,7 @@ dependencies = [
 
 [[package]]
 name = "cairn-write"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "cairn-core",
  "criterion",
