@@ -8,6 +8,7 @@ The exact versions Cairn builds on, why each is pinned, and the checks done befo
 | gix, gix-diff | `gix =0.91.0`, with `gix-diff =0.71.0` | `Cargo.toml` `[workspace.dependencies]` |
 | gpui | `gpui =0.3.0`, with `gpui_platform =0.3.0` | same |
 | gpui-component | `gpui-component =1.1.0`, with its `gpui-pre` feature | same |
+| notify | `notify 9.0.1`, by `Cargo.lock` | same |
 | ureq, rustls | `ureq 3.6.0`, `rustls 0.23.49`, by `Cargo.lock` | same |
 | Everything else | `Cargo.lock` | committed |
 
@@ -33,6 +34,14 @@ Checked 2026-12-23. The first release with the topo walk and status fixes that 0
 - **MSRV.** gix now needs Rust 1.95.
 - **What changed under Cairn.** A directory walk no longer fails on a directory it can't read. `docs/gix-notes.md` has that and the other facts, checked again at 0.91.0.
 - **No slower.** `crates/repo`'s `reads` bench on Windows, both pins alternating on one machine: the kernel's gix walk and refs within 6% and none slower, and the small fixture's refs and Open slower in only 2 of 8 pairs each. CI's macOS runner is too noisy to say: one run had Open 35% to 50% slower, and a rerun of the same commit had it 7% faster.
+
+## notify 9.0.1
+
+Checked 2026-12-26. The version gpui-component builds too, so there is one copy. **Don't go below 9.0.0**: on Windows, 8.2.1 can hang whoever stops a watch, and its changelog names no 8.x release with the fix.
+
+- **The hang.** `stop_watch` closed the directory's handle while a finished read could still be queued. That read's callback then asked for the next changes on the closed handle, whose number Windows may have given to another file by then. Whoever had that file open waited for ever: a test that deleted its directory, or one of Cairn's own reads, and with it closing the repository.
+- **How it showed.** `untracked_shapes` and `history` hung in CI. Repeated on Windows runners with a debugger ready, they hung in 6 of 190 runs at v0.0.2 and 12 of 296 at 8fba6a7. In all 18, notify's thread was stuck in such a callback, asking for the next changes.
+- **The fix** is [notify #1051](https://github.com/notify-rs/notify/pull/1051), in 9.0.0: a stopped watch asks for nothing more, and its handle is closed only after its last read.
 
 ## GPUI: Zed's own releases
 
