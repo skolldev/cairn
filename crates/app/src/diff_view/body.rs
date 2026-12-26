@@ -19,6 +19,7 @@ use gpui_component::ActiveTheme as _;
 
 use super::document::{At, Row, Side};
 use super::geometry::{HEADING, Metrics};
+use super::notes::LaidOut;
 use super::text::{self, Display, Ending, Piece};
 use super::{Body, DiffView, Goal, Unit};
 use crate::theme::{ActivePalette, Palette};
@@ -157,6 +158,8 @@ pub struct Hit {
     pub gutter: bool,
     /// Where in the line's text.
     pub offset: usize,
+    /// In the room below the line, where there may be a card.
+    pub below: bool,
 }
 
 pub struct DiffRowsElement {
@@ -182,6 +185,8 @@ pub struct Frame {
     line: Pixels,
     hitbox: Hitbox,
     selectable: bool,
+    /// A press on the numbers comments on the line.
+    comments: bool,
 }
 
 struct SideFrame {
@@ -267,7 +272,7 @@ impl Element for DiffRowsElement {
                     quads(&mut side.quads, window);
                     text(&side.text, window, cx);
                 });
-                if frame.selectable {
+                if frame.selectable || frame.comments {
                     window.set_cursor_style(CursorStyle::PointingHand, &side.gutter_hitbox);
                 }
                 window.set_cursor_style(CursorStyle::IBeam, &side.text_hitbox);
@@ -307,9 +312,9 @@ impl DiffRowsElement {
             }
         });
         let view = self.view.clone();
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
             if phase.bubble() && event.button == MouseButton::Left {
-                view.update(cx, |view, cx| view.mouse_up(cx));
+                view.update(cx, |view, cx| view.mouse_up(window, cx));
             }
         });
         let view = self.view.clone();
@@ -363,7 +368,7 @@ impl DiffView {
         let theme = cx.theme();
         let font = gpui::font(theme.mono_font_family.clone());
         let metrics = Metrics::new(font, theme.mono_font_size, window);
-        self.place_rows(bounds, &metrics, cx)?;
+        let cards = self.place_rows(bounds, &metrics, window, cx)?;
         if self.scroll.is_gliding() {
             window.request_animation_frame();
         }
@@ -410,15 +415,20 @@ impl DiffView {
             line: metrics.line,
             hitbox,
             selectable: self.staging().is_some(),
+            comments: self.in_review(),
         };
         let scroll_y = self.scroll.y();
         let visible = self.geometry.visible(scroll_y, self.scroll.height());
         let y = |view: &Self, row: usize| origin.y + px((view.geometry.top(row) - scroll_y) as f32);
+        let end = |view: &Self, row: usize| {
+            origin.y + px((view.geometry.line_end(row) - scroll_y) as f32)
+        };
+        let noted = self.marked_lines(cx);
         self.forget_far_lines(visible.len());
 
         let focused = self.focus.contains_focused(window, cx);
         for index in visible.clone() {
-            let (top, bottom) = (y(self, index), y(self, index + 1));
+            let (top, bottom) = (y(self, index), end(self, index));
             let row = self.document()?.rows[index];
             let mut place = Place {
                 slot: 0,
@@ -446,7 +456,7 @@ impl DiffView {
                         scroll_x: px(self.scroll.x() as f32),
                         frame: &mut frame,
                     };
-                    let marked = self.marked(index, at, Side::New, focused);
+                    let marked = self.marked(index, at, None, noted.as_ref(), focused);
                     self.paint_line(&mut painter, at, None, &place, &marked, window);
                 }
                 Row::Pair { left, right } => {
@@ -465,7 +475,8 @@ impl DiffView {
                         };
                         match at {
                             Some(at) => {
-                                let marked = self.marked(index, at, on, focused);
+                                let marked =
+                                    self.marked(index, at, Some(on), noted.as_ref(), focused);
                                 self.paint_line(
                                     &mut painter,
                                     at,
@@ -490,11 +501,23 @@ impl DiffView {
             );
             frame.gutter.push(fill(middle, palette.border));
         }
+        if self.has_cards() {
+            let (rooms, cards) = self.paint_cards(cards, bounds, window, cx);
+            let rooms = rooms.into_iter().map(|room| fill(room, palette.panel));
+            frame.behind.extend(rooms);
+            frame.elements.extend(cards);
+        }
+        if let Some((mut button, row, left)) = self.add_button(cx) {
+            let top = y(self, row) + (metrics.line - px(18.)) / 2.;
+            let space = size(AvailableSpace::MinContent, AvailableSpace::MinContent);
+            button.prepaint_as_root(point(origin.x + left, top), space, window, cx);
+            frame.elements.push(button);
+        }
         self.overview(bounds, &palette, &mut frame);
         if let Some((mut element, row)) = self.floating(cx) {
             let space = size(AvailableSpace::MinContent, AvailableSpace::MinContent);
             let own = element.layout_as_root(space, window, cx);
-            let below = y(self, row + 1) + px(4.);
+            let below = end(self, row) + px(4.);
             let last = bounds.bottom() - own.height - px(8.);
             let at = point(
                 (bounds.right() - own.width - px(18.)).max(origin.x),
@@ -511,8 +534,9 @@ impl DiffView {
         &mut self,
         bounds: Bounds<Pixels>,
         metrics: &Metrics,
-        cx: &Context<Self>,
-    ) -> Option<()> {
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<LaidOut> {
         let wrap = self.settings.wrap_lines;
         let margin = self.margin();
         let Body::Rows(rows) = &self.shown.as_ref()?.body else {
@@ -525,6 +549,7 @@ impl DiffView {
         // What the top row was, for when the rows above it change height.
         let before = self.scroll.y();
         let row = self.geometry.row_at(before);
+        let row = row.map(|row| self.steady_row(row, before));
         let held = row.map(|row| Goal::Hold {
             row,
             y: self.geometry.top(row) - before,
@@ -532,10 +557,10 @@ impl DiffView {
         let last_wrap = self.geometry.wrap;
         let document = &rows.document;
         self.geometry.margin = margin;
-        let moved =
+        let laid_out =
             self.geometry
                 .update(rows.id, document, rows.numbers, metrics, bounds.size, wrap);
-        if moved {
+        if laid_out {
             if last_wrap != self.geometry.wrap {
                 self.drawn.clear();
             }
@@ -547,25 +572,75 @@ impl DiffView {
             self.overflow = f64::from(f32::from(over));
         }
         let width = f64::from(f32::from(bounds.size.width)) + self.overflow;
+        let line = f64::from(f32::from(metrics.line));
+        let mut moved = laid_out | self.make_room();
+        if moved {
+            self.marks.clear();
+        }
         self.scroll.resize(bounds, width, self.geometry.height());
-        let goal = self.goal.take().or(held.filter(|_| moved));
+        let goal = self.goal.take();
+        let mut cards = LaidOut::new();
+        if self.has_cards() {
+            // A card is as high as it turns out on its first time on screen, which can bring others
+            // there. Each is laid out once in a frame, so this ends.
+            loop {
+                let (y, height) = (self.scroll.y(), self.scroll.height());
+                let goal = goal.as_ref().or(held.as_ref().filter(|_| moved));
+                let furthest = (self.geometry.height() - height).max(0.);
+                let to = goal.map_or(y, |goal| self.destination(goal, line).clamp(0., furthest));
+                let seen = to..to + height;
+                if !self.measure_cards(seen, &mut cards, window, cx) {
+                    break;
+                }
+                moved |= self.make_room();
+                self.marks.clear();
+                self.scroll.resize(bounds, width, self.geometry.height());
+            }
+        }
+        let goal = goal.or(held.filter(|_| moved));
         let now = cx.background_executor().now();
         if let Some(goal) = goal {
-            let line = f64::from(f32::from(metrics.line));
-            self.go(goal, line, now, cx.reduce_motion());
+            // A diff that wasn't there has nowhere to glide from.
+            self.go(goal, line, now, laid_out || cx.reduce_motion());
         }
         self.scroll.go_on(now);
-        Some(())
+        if self.has_cards() && self.scroll.is_gliding() {
+            let y = self.scroll.y();
+            let seen = y..y + self.scroll.height();
+            if self.measure_cards(seen, &mut cards, window, cx) && self.make_room() {
+                self.scroll.resize(bounds, width, self.geometry.height());
+            }
+        }
+        Some(cards)
     }
 
-    fn go(&mut self, goal: Goal, line: f64, now: Instant, still: bool) {
+    /// How far from the top the view is to be.
+    fn destination(&self, goal: &Goal, line: f64) -> f64 {
         let (y, height) = (self.scroll.y(), self.scroll.height());
-        let glides = matches!(goal, Goal::GlideTo(_));
-        let to = match goal {
-            Goal::Hold { row, y } => self.geometry.top(row) - y,
+        match goal {
+            Goal::Hold { row, y } => self.geometry.top(*row) - y,
             Goal::Top => 0.,
+            Goal::Card { key, whole } => {
+                let Some((row, top, bottom)) = self.card_span(key) else {
+                    return y;
+                };
+                let margin = if *whole { 2. * line } else { line / 2. };
+                let from = if *whole { row } else { top };
+                if from >= y + margin && bottom <= y + height - margin {
+                    y
+                } else if *whole {
+                    // In the upper part of the view, with what is above its line.
+                    row - (height / 4.).min(height - (bottom - row)).max(margin)
+                } else if bottom > y + height - margin {
+                    // The end of it, where the buttons are.
+                    bottom + margin - height
+                } else {
+                    from - margin
+                }
+            }
             Goal::Reveal(rows) | Goal::GlideTo(rows) => {
-                let (top, bottom) = (self.geometry.top(rows.start), self.geometry.top(rows.end));
+                let last = rows.end.max(rows.start + 1) - 1;
+                let (top, bottom) = (self.geometry.top(rows.start), self.geometry.line_end(last));
                 let margin = 2. * line;
                 if rows.len() > 1 && (top < y + margin || bottom > y + height - margin) {
                     // A whole change that isn't all in view goes in the upper part of it.
@@ -578,7 +653,12 @@ impl DiffView {
                     y
                 }
             }
-        };
+        }
+    }
+
+    fn go(&mut self, goal: Goal, line: f64, now: Instant, still: bool) {
+        let glides = matches!(goal, Goal::GlideTo(_) | Goal::Card { whole: true, .. });
+        let to = self.destination(&goal, line);
         if glides {
             self.scroll.glide_to(to, now, still);
         } else {
@@ -586,7 +666,22 @@ impl DiffView {
         }
     }
 
-    fn marked(&self, row: usize, at: At, side: Side, focused: bool) -> Marked {
+    /// `side` is the one it is painted on, in two columns, and `noted` the lines a comment is about.
+    fn marked(
+        &self,
+        row: usize,
+        at: At,
+        side: Option<Side>,
+        noted: Option<&(Side, Range<u32>)>,
+        focused: bool,
+    ) -> Marked {
+        let noted = noted.is_some_and(|(on, lines)| {
+            let line = self.document().map(|document| document.line(at));
+            let number = line.and_then(|line| on.number(line));
+            side.is_none_or(|side| side == *on)
+                && number.is_some_and(|number| lines.contains(&number))
+        });
+        let side = side.unwrap_or(Side::New);
         let hovered = self.hovered.is_some_and(|(own, on)| {
             own == row && (!self.geometry.split || on == side || !self.one_sided())
         });
@@ -594,7 +689,8 @@ impl DiffView {
             picked: self
                 .picked
                 .as_ref()
-                .is_some_and(|picked| picked.lines.contains(&at)),
+                .is_some_and(|picked| picked.lines.contains(&at))
+                || noted,
             cursor: focused && self.cursor == Some(row),
             hovered,
             selected: self
@@ -729,6 +825,7 @@ impl DiffView {
             side,
             gutter: x < self.geometry.gutter,
             offset: 0,
+            below: y >= self.geometry.line_end(row),
         };
         let Some(at) = self.document()?.rows[row].on(side) else {
             return Some(hit);

@@ -537,6 +537,7 @@ fn title(kind: &JobKind) -> String {
         JobKind::Fetch => "git fetch".to_owned(),
         JobKind::Push(_) => "git push".to_owned(),
         JobKind::PullFetch => "git pull".to_owned(),
+        JobKind::FetchPull(pull) => format!("git fetch {} (#{})", pull.remote, pull.number),
         JobKind::Clone { url, .. } => format!("git clone {}", without_login(url)),
         JobKind::AddToken { url } => format!("git ls-remote {}", without_login(url)),
         JobKind::UpdateSubmodules { .. } => "git submodule update --init".to_owned(),

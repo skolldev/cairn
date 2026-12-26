@@ -52,6 +52,10 @@ pub enum Intent {
     /// The first fails with no upstream, on a detached HEAD, and once the remote has deleted the
     /// upstream. If HEAD's branch isn't the same any more after the fetch, the second fails.
     Pull(PullMode),
+    /// Fetch the commits of a pull request, as a Network Job, so that they can be compared. It ends
+    /// at once if they are all here. It moves no ref and leaves none behind, so nothing is read
+    /// again after it. It fails if the remote no longer has them.
+    FetchPull(PullFetch),
     /// Clone `url` into the directory `into`, which is new or empty, as a Network Job that needs
     /// no open repository. It opens nothing: its [`Snapshot::Job`] says when it is done. Stopped
     /// or failed, it leaves nothing behind. It clones no submodules, as `git clone` doesn't.
@@ -174,6 +178,20 @@ pub enum SwitchTarget {
     Detached(Oid),
     /// A new branch starting `at`, as [`LocalWrite::CreateBranch`] makes and switches to one.
     New { name: String, at: Option<String> },
+}
+
+/// What a pull request is made of, as its forge says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullFetch {
+    /// The remote it is on.
+    pub remote: String,
+    pub number: u64,
+    /// Full names of refs on the remote that have its head in their history, the best first.
+    pub refs: Vec<String>,
+    /// The branch it goes into, by its short name.
+    pub target: String,
+    /// What has to be here afterwards: its head, and then where the target is.
+    pub commits: Vec<Oid>,
 }
 
 /// Which refs the graph starts from. HEAD always counts.

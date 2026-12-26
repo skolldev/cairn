@@ -154,6 +154,8 @@ impl DiffView {
 
     pub(super) fn toggle_line(&mut self, cx: &mut Context<Self>) {
         if self.staging().is_none() {
+            // Nothing to choose here, and the page around may have a use for the key.
+            cx.propagate();
             return;
         }
         if let Some(row) = self.cursor {

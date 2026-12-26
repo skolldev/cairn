@@ -38,6 +38,7 @@ mod measure;
 mod motion;
 mod open_file;
 mod operations;
+mod pulls;
 mod quit;
 mod reach;
 mod rebase_view;
@@ -91,6 +92,10 @@ fn init_with(file: Option<PathBuf>, cx: &mut App) {
     conflict_view::keys::bind(cx);
     refs_view::bind_keys(cx);
     rebase_view::bind_keys(cx);
+    pulls::dashboard::bind_keys(cx);
+    // After the diff's, which it takes a key from while a review is open.
+    pulls::review_view::keys::bind(cx);
+    pulls::new_pull::bind_keys(cx);
 }
 
 /// The same for a test, which must not touch the user's own settings.
@@ -159,11 +164,14 @@ fn main() -> ExitCode {
             init_with(app_data::dir().map(|dir| dir.join("settings.toml")), cx);
             if let Some(dir) = app_data::dir() {
                 drafts::keep_in(dir.join("drafts"), cx);
+                pulls::kept::keep_in(dir.join("reviews"), cx);
                 let index = dir.join("accounts");
                 settings_view::accounts::keep_in(move || Tokens::in_keyring(&index).ok(), cx);
             }
             #[cfg(target_os = "macos")]
             cx.set_menus(actions::menus());
+            #[cfg(feature = "pictures")]
+            demo(cx);
             let session = SessionFile::load(SessionFile::default_file());
             let place = session.last.window.and_then(|place| place.restore(cx));
             let mut titlebar = TitleBar::title_bar_options();
@@ -213,6 +221,23 @@ fn main() -> ExitCode {
             }
         });
     ExitCode::SUCCESS
+}
+
+/// With `CAIRN_DEMO_FORGE` naming a folder of `scripts/pulls-demo.py`'s, the pull requests are made
+/// up and no forge is asked.
+#[cfg(feature = "pictures")]
+fn demo(cx: &mut App) {
+    use cairn_forge::{ForgeService, fake::Demo};
+    let Some(folder) = std::env::var_os("CAIRN_DEMO_FORGE").map(PathBuf::from) else {
+        return;
+    };
+    let demo = Demo::at(folder);
+    pulls::shared(cx).update(cx, |pulls, _| pulls.always(demo.clones()));
+    let web = demo.web();
+    pulls::start_with(
+        move |wake| ForgeService::start(wake, pulls::Clones(None), web.clone()),
+        cx,
+    );
 }
 
 /// Whether a script uses the window, which then opens without taking focus.

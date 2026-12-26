@@ -351,6 +351,24 @@ fn a_user_s_own_git_askpass_still_answers_git() {
     assert!(end.stderr.starts_with("asked\n"), "{end:?}");
 }
 
+/// For a question behind the user's back, a prompt of their own choosing is still a prompt.
+#[test]
+fn a_run_that_asks_nobody_takes_no_askpass_and_keeps_the_credential_manager_quiet() {
+    let _env = UserEnv::set(&[("GIT_ASKPASS", "their-own"), ("GCM_INTERACTIVE", "always")]);
+    let repo = Repo::new();
+    let env = |asks_nobody: bool| {
+        let says = "alias.says=!echo \"[$GIT_ASKPASS] [$GCM_INTERACTIVE]\"";
+        let mut run = Invocation::new(JobClass::Read, &repo.path).args(["-c", says, "says"]);
+        if asks_nobody {
+            run = run.asks_nobody();
+        }
+        ok(git().run(&run).unwrap()).stdout
+    };
+    assert_eq!(env(true), b"[] [false]\n");
+    // The control: any other run has what the user chose.
+    assert_eq!(env(false), b"[their-own] [always]\n");
+}
+
 // A Job would wait on an editor for as long as its window is open.
 #[test]
 fn no_editor_opens_whatever_the_config_names() {

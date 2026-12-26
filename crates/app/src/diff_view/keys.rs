@@ -36,6 +36,12 @@ actions!(
         LessContext,
         ToggleWrap,
         OpenInEditor,
+        /// Writes a comment on the current line, or on those that are chosen.
+        Comment,
+        NextThread,
+        PreviousThread,
+        ResolveThread,
+        LeaveNote,
     ]
 );
 
@@ -92,6 +98,20 @@ pub const COMMANDS: &[Command] = &[
     command!(CloseFile, "Close", []),
 ];
 
+/// What the diff can besides while it is part of a review.
+#[rustfmt::skip]
+pub const IN_REVIEW: &[Command] = &[
+    command!(Comment, "Comment on the line, or the selected ones", ["c"]),
+    command!(NextThread, "Next thread", ["t"]),
+    command!(PreviousThread, "Previous thread", ["shift-t"]),
+    // The diff's own key, which has nothing to stage there.
+    command!(MoveSelection, "Reply to the thread", ["enter"]),
+    command!(ResolveThread, "Resolve or reopen the thread", ["x"]),
+];
+
+/// Around the field a comment is written in.
+pub const NOTE: &str = "DiffNote";
+
 /// Those that move through text and copy it, which work the same in a file's blame.
 const IN_ANY_TEXT: &[&str] = &[
     "Next line",
@@ -113,6 +133,7 @@ const IN_ANY_TEXT: &[&str] = &[
 pub fn title(action: &dyn Action) -> &'static str {
     let command = COMMANDS
         .iter()
+        .chain(IN_REVIEW)
         .find(|command| (command.action)().partial_eq(action));
     command.map_or("", |command| command.title)
 }
@@ -123,10 +144,14 @@ pub fn bind(cx: &mut App) {
         let context = KeyBindingContextPredicate::parse(context).expect("a valid context");
         Some(Rc::new(context))
     };
-    let diff = context(CONTEXT);
-    let text = context(&format!("{CONTEXT} || {}", blame_view::keys::CONTEXT));
+    // A letter is one while a comment is being written, and Enter presses the button beside it.
+    let diff = context(&format!("{CONTEXT} && !Input && !{NOTE}"));
+    let text = context(&format!(
+        "({CONTEXT} || {}) && !Input && !{NOTE}",
+        blame_view::keys::CONTEXT
+    ));
     let mut bindings = Vec::new();
-    for command in COMMANDS {
+    for command in COMMANDS.iter().chain(IN_REVIEW) {
         let context = match IN_ANY_TEXT.contains(&command.title) {
             true => &text,
             false => &diff,
@@ -137,5 +162,8 @@ pub fn bind(cx: &mut App) {
             bindings.push(binding.expect("a valid key"));
         }
     }
+    let note = context(NOTE);
+    let binding = KeyBinding::load("escape", Box::new(LeaveNote), note, false, None, cx);
+    bindings.push(binding.expect("a valid key"));
     cx.bind_keys(bindings);
 }

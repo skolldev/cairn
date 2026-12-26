@@ -16,11 +16,11 @@ Cairn is young: its layout still changes, and there may be no release yet.
 - **Interactive rebase:** reorder, reword, squash, edit and drop commits, with the outcome shown as you go.
 - **History and blame:** a file's versions side by side with what changed, and blame that can go back to before a change.
 - **Undo:** takes back the last commit, merge, rebase, reset, discard or deleted branch, including what you did in a terminal.
-- **Remotes:** fetch, pull and push, with the credential helper and SSH keys git already uses, or a token for GitHub and Azure DevOps.
+- **Pull requests:** every open one of your repositories on GitHub, Azure DevOps and Forgejo on one page, sorted by whose turn it is. Review them file by file with the keyboard, comment on lines, suggest changes, see only what is new since you last looked, and merge. Open your own from the branch you are on. Cairn signs in with the credential helper git already uses. With SSH remotes alone, it needs a token.
+- **Remotes:** fetch, pull and push, with the credential helper and SSH keys git already uses, or a token for GitHub, Azure DevOps and Forgejo.
 
 What you change in a terminal shows up in Cairn by itself, so the two work side by side.
 
-It has no pull requests or issues: it opens your remote's own pages for those.
 
 ## Speed is the goal
 
@@ -28,7 +28,7 @@ Every interaction has a [Budget](Git%20Client%20(GPUI%20+%20gix)%20Project%20Pla
 
 ## Principles
 
-- **No AI, no telemetry, no accounts.** Not now, and not as an option later. Cairn talks to your remotes and to nothing else.
+- **No AI, no telemetry, no accounts.** Not now, and not as an option later. Cairn talks to your remotes and to nothing else, and asks them for pull requests only once you look at those.
 - **Never disagree with git.** Everything that changes a repository is a run of the `git` you have installed, with your hooks, signing and config. Errors are in git's own words.
 - **Protect your work.** Whatever could lose changes asks first, and pull only fast-forwards unless you say otherwise.
 
@@ -106,6 +106,8 @@ These are all of them. The app lists them too, under Settings, and the command p
 | Fetch | `Ctrl+Shift+F` | `Cmd+Shift+F` |
 | Pull | `Ctrl+Shift+L` | `Cmd+Shift+L` |
 | Push | `Ctrl+Shift+U` | `Cmd+Shift+U` |
+| Pull requests | `Ctrl+Shift+R` | `Cmd+Shift+R` |
+| Create pull request… | `Ctrl+Shift+E` | `Cmd+Shift+E` |
 | **In a diff** | | |
 | Next change | `N` `Ctrl+Down` | `N` `Cmd+Down` |
 | Previous change | `P` `Ctrl+Up` | `P` `Cmd+Up` |
@@ -134,6 +136,12 @@ These are all of them. The app lists them too, under Settings, and the command p
 | Open in editor | `E` | `E` |
 | File history | `H` | `H` |
 | Blame | `B` | `B` |
+| **In a diff under review** | | |
+| Comment on the line, or the selected ones | `C` | `C` |
+| Next thread | `T` | `T` |
+| Previous thread | `Shift+T` | `Shift+T` |
+| Reply to the thread | `Enter` | `Enter` |
+| Resolve or reopen the thread | `X` | `X` |
 | **In an interactive rebase** | | |
 | Pick: keep as it is | `P` | `P` |
 | Reword | `R` | `R` |
@@ -166,6 +174,17 @@ These are all of them. The app lists them too, under Settings, and the command p
 | Previous lines of the same commit | `P` `Ctrl+Up` | `P` `Cmd+Up` |
 | File history | `H` | `H` |
 | Ignore whitespace changes | `W` | `W` |
+| **In a pull request's review** | | |
+| Mark as viewed, and on to the next | `Space` | `Space` |
+| Mark as not viewed | `Shift+Space` | `Shift+Space` |
+| Next file | `]` | `]` |
+| Previous file | `[` | `[` |
+| Down the list of files | `J` `Down` | `J` `Down` |
+| Up the list of files | `K` `Up` | `K` `Up` |
+| Read the file | `Enter` | `Enter` |
+| Overview | `O` | `O` |
+| Only what is new since your last look | `L` | `L` |
+| Finish the review | `R` | `R` |
 | **While resolving a conflict** | | |
 | Take the left side | `1` `Alt+1` | `1` `Option+1` |
 | Take the right side | `2` `Alt+2` | `2` `Option+2` |

@@ -16,6 +16,7 @@ cairn-write = { path = "crates/write" }
 cairn-graph = { path = "crates/graph" }
 cairn-diff = { path = "crates/diff" }
 cairn-auth = { path = "crates/auth" }
+cairn-forge = { path = "crates/forge" }
 cairn-budget = { path = "crates/budget" }
 cairn-repo = { path = "crates/repo" }
 
@@ -59,6 +60,13 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "std"] }
 # bat's syntaxes for syntect, whose own set lacks TypeScript, TOML, Swift, Vue and more.
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+
+# What the forges' APIs speak. Blocking, because Cairn has no async runtime (PRODUCT.md). TLS is
+# rustls with ring, which gpui-component builds already, and checks certificates as the OS does, so
+# that a company's own authority works.
+ureq = { version = "3.6.0", default-features = false, features = ["gzip", "platform-verifier", "rustls-no-provider", "win-system-proxy"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1.0.154"
 
 [profile.release]
 # Backtraces with file and line. Packages leave this out and keep it beside them (packaging/).

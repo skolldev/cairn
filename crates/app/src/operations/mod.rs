@@ -2,6 +2,7 @@
 //! a name or a yes, the context menus, and the Intents they end in. Every panel that offers one
 //! of these goes through here, so an operation asks the same question wherever it starts.
 
+mod check_out;
 mod command;
 mod dialogs;
 mod files;
@@ -9,6 +10,7 @@ mod follow_up;
 mod history;
 mod menus;
 mod names;
+mod pulls;
 mod refs;
 mod remotes;
 mod stashes;
@@ -27,18 +29,20 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use cairn_repo::{Head, Intent, LocalWrite, PatchTarget, PushRequest, RepoService, Seen};
+use cairn_forge::PullId;
+use cairn_repo::{Head, Intent, LocalWrite, Oid, PatchTarget, PushRequest, RepoService, Seen};
 use gpui::{App, Entity, SharedString, WeakEntity, Window};
 use gpui_component::WindowExt as _;
 use gpui_component::notification::Notification;
 
 use crate::rebase_view::Asked;
 use crate::repo_model::RepoModel;
-use crate::selection::Selection;
+use crate::selection::{Selected, Selection};
 use crate::tabs::Tabs;
 use follow_up::FollowUps;
 
 pub use dialogs::{Answers, Form, Opening, Verdict, answer, answers, field, input, title};
+pub use pulls::Way;
 pub use submodules::standing;
 pub use worktrees::checked_out;
 
@@ -129,6 +133,26 @@ impl Operations {
 
     pub fn write(&self, write: LocalWrite) {
         self.send(Intent::Write(write));
+    }
+
+    /// Opens the page that makes a pull request of this local branch, by its short name.
+    pub fn new_pull(&self, branch: String, cx: &mut App) {
+        self.selection.update(cx, |selection, cx| {
+            selection.select(Selected::NewPull(branch), cx);
+        });
+    }
+
+    /// Opens the review of a pull request of this repository.
+    pub fn show_pull(&self, pull: PullId, cx: &mut App) {
+        self.selection.update(cx, |selection, cx| {
+            selection.select(Selected::Pull(pull), cx);
+        });
+    }
+
+    /// Shows a commit, in the graph if a branch has it.
+    pub fn show_commit(&self, commit: Oid, cx: &mut App) {
+        self.selection
+            .update(cx, |selection, cx| selection.reveal(commit, cx));
     }
 
     /// Opens the repository in this folder in the tab that has it, or in a new one.

@@ -34,6 +34,8 @@ pub struct Settings {
     pub auto_fetch_minutes: Option<u32>,
     pub sidebar_width: f32,
     pub details_width: f32,
+    /// How wide the list of files is in a pull request's review.
+    pub review_width: f32,
     /// The widest the graph's lanes get, or `None` for as wide as suits the window.
     pub lanes_width: Option<f32>,
     /// Lists of changed files show their folders.
@@ -82,6 +84,7 @@ impl Default for Settings {
             auto_fetch_minutes: None,
             sidebar_width: 260.,
             details_width: 380.,
+            review_width: 288.,
             lanes_width: None,
             files_as_tree: false,
         }
@@ -217,6 +220,9 @@ impl Settings {
             details_width: lines
                 .read("window.details_width", |value| value.number(240., 800.))
                 .unwrap_or(default.details_width),
+            review_width: lines
+                .read("window.review_width", |value| value.number(220., 560.))
+                .unwrap_or(default.review_width),
             lanes_width: lines.read("graph.lanes_width", |value| value.number(1., 4000.)),
             files_as_tree,
         }
@@ -282,6 +288,11 @@ impl Settings {
             "window.details_width",
             number(self.details_width),
             number(default.details_width),
+        );
+        set(
+            "window.review_width",
+            number(self.review_width),
+            number(default.review_width),
         );
     }
 }

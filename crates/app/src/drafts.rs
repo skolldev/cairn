@@ -131,6 +131,13 @@ fn parse(text: &str, repository: &str) -> Option<Saved> {
     })
 }
 
+/// A file name's worth of `bytes`, the same in every Cairn.
+pub fn hashed(bytes: &[u8]) -> u64 {
+    let mut hash = Fnv(0xcbf2_9ce4_8422_2325);
+    hash.write(bytes);
+    hash.finish()
+}
+
 /// FNV-1a: a name must be the same in the next Cairn too, which the standard library's hashes
 /// don't promise.
 struct Fnv(u64);

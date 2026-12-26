@@ -106,11 +106,12 @@ fn the_arrows_go_past_what_is_refused_and_escape_clears_before_it_closes(cx: &mu
     hermetic();
     let mut app = open_with_recent(cx, None, None);
     app.type_in_palette("reposit");
-    assert!(!app.shown("palette:Settings"));
+    let other = "palette:Toggle side-by-side diff";
+    assert!(!app.shown(other));
     app.press("escape");
     assert!(app.palette_is_open(), "the words go first");
     // Seen red: `Cancel` leaving what was typed.
-    assert!(app.shown("palette:Settings"));
+    assert!(app.shown(other));
     app.press("escape");
     assert!(!app.palette_is_open());
 

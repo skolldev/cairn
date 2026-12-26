@@ -2,12 +2,19 @@
 //! keyring.
 
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use cairn_auth::{Account, Helper, MemoryKeyring, Secret, TokenStore};
+use cairn_forge::fake::FakeForge;
+use cairn_forge::{
+    Connect, Forge, ForgeService, Local, LocalRemote, Located, Repository, SignInWith,
+};
 use cairn_repo::Tokens;
 use gpui::{ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
 
 use super::accounts::keep_in;
+use crate::pulls;
 use crate::settings::{DiffLayout, Settings, ThemeChoice};
 use crate::testing::{App, hermetic, open};
 use crate::theme::ActivePalette;
@@ -112,6 +119,101 @@ fn a_token_is_removed_only_after_a_yes(cx: &mut TestAppContext) {
         !app.shown("account:github.com")
     });
     assert!(saved().is_empty());
+}
+
+/// One clone on GitHub, whose sign-in is there while the accounts in the file `index` have one. It
+/// remembers whether each forge was made with it.
+#[derive(Clone)]
+struct OneClone {
+    index: PathBuf,
+    made_with_it: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Local for OneClone {
+    fn remotes(&self, _: &Path) -> Vec<LocalRemote> {
+        vec![LocalRemote {
+            name: "origin".to_owned(),
+            url: "https://github.com/owner/repo".to_owned(),
+        }]
+    }
+
+    fn sign_in(&self, _: &Path, url: &str) -> Result<Option<SignInWith>, String> {
+        let store = TokenStore::with_keyring(&self.index, MemoryKeyring::default());
+        Ok(store.saved_for(url).map(|_| SignInWith {
+            username: "git".to_owned(),
+            secret: "token".to_owned(),
+        }))
+    }
+}
+
+impl Connect for OneClone {
+    fn locate(&self, remote_url: &str) -> Option<Repository> {
+        match Repository::locate(remote_url)? {
+            Located::On(repository) | Located::Perhaps(repository) => Some(repository),
+        }
+    }
+
+    fn connect(&self, repository: &Repository, with: Option<SignInWith>) -> Arc<dyn Forge> {
+        self.made_with_it.lock().unwrap().push(with.is_some());
+        Arc::new(FakeForge::new(repository, Vec::new()))
+    }
+}
+
+#[gpui::test]
+fn a_saved_or_removed_token_has_the_pull_requests_asked_for_again(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let index = dir.path().join("accounts");
+    let store = TokenStore::with_keyring(&index, MemoryKeyring::default());
+    // The URL names no repository, so nothing tries the token.
+    let helper = Helper::new("cairn", &index).unwrap();
+    let tokens = Cell::new(Some(Tokens::new(store, helper)));
+    let clone = OneClone {
+        index,
+        made_with_it: Arc::default(),
+    };
+    let made = clone.made_with_it.clone();
+    let last = move || made.lock().unwrap().last().copied();
+    cx.update(|cx| {
+        keep_in(move || tokens.take(), cx);
+        let start = move |wake| ForgeService::start(wake, clone.clone(), clone.clone());
+        pulls::start_with(start, cx);
+    });
+    let mut app = open_settings(cx);
+    let folder = dir.path().to_owned();
+    app.cx.update(|_, cx| {
+        pulls::shared(cx).update(cx, |pulls, cx| {
+            pulls.set_folders(vec![folder], cx);
+            pulls.look(cx);
+        });
+    });
+    app.until("the forge was asked", |_| last() == Some(false));
+
+    app.click("settings:page:Accounts");
+    // Until the URL says which forge, each has its line.
+    assert!(app.shown("accounts:allowed:GitHub") && app.shown("accounts:allowed:Forgejo"));
+    app.click("accounts:field:Remote URL");
+    app.write_text("https://github.com");
+    assert!(app.shown("accounts:allowed:GitHub") && !app.shown("accounts:allowed:Forgejo"));
+    app.click("accounts:field:Token");
+    app.write_text("ghp_0123");
+    app.click("accounts:add");
+    // Left at once: what became of the token isn't the page's to tell.
+    // Seen red: with nothing but the page listening.
+    app.cx.simulate_keystrokes("escape");
+    app.until("it was asked with the token", |_| last() == Some(true));
+
+    app.cx.simulate_keystrokes(SETTINGS);
+    app.draw();
+    app.click("settings:page:Accounts");
+    app.until("the account is listed", |app| {
+        app.draw();
+        app.shown("account:github.com")
+    });
+    app.click("account:remove:github.com");
+    app.draw();
+    app.cx.simulate_keystrokes("tab");
+    press_button(&mut app);
+    app.until("it was asked without one", |_| last() == Some(false));
 }
 
 /// Presses Enter on the focused button, which acts as the key comes back up.

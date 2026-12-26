@@ -640,6 +640,7 @@ impl<'a> Reader<'a> {
         });
         changes
             .into_iter()
+            .map(|(change, _)| change)
             .filter(|change| change.path == *name)
             .find_map(|change| match change.kind {
                 ChangeKind::Renamed { from, score } => Some((from, score)),

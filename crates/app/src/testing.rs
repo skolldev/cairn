@@ -318,6 +318,23 @@ impl App<'_> {
         self.look();
     }
 
+    /// Whether the window asks for no more frames once everything that moves has had a second for it.
+    pub fn comes_to_rest(&mut self) -> bool {
+        self.draw();
+        self.cx.executor().advance_clock(Duration::from_secs(1));
+        let mut asked = || {
+            (self.cx).update(|window, cx| {
+                let asked = window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+                asked
+            })
+        };
+        // The first one draws where everything has come to.
+        asked();
+        asked();
+        asked() == 0
+    }
+
     /// The bounds of the element drawn with `selector` in the last frame.
     pub fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
         // `debug_bounds` takes only a `&'static str`. A test leaks a few short strings.

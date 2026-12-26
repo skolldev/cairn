@@ -1,0 +1,20 @@
+[package]
+name = "cairn-forge"
+description = "Pull requests on GitHub, Azure DevOps and Forgejo: read, reviewed, opened and merged."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# A forge in memory, with pull requests to try the window on. For tests, and for pictures of the
+# window in debug builds. Never in a build that ships.
+fake = []
+
+[dependencies]
+cairn-core.workspace = true
+jiff.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+ureq.workspace = true

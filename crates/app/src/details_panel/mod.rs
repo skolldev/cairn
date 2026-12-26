@@ -26,6 +26,7 @@ use crate::file_list::{self, CopyButton, FileItem, FileList, FileListEvent, file
 use crate::graph_view::{GraphView, Kind, badge_colors};
 use crate::icons::IconName;
 use crate::operations::Operations;
+use crate::pulls::kit;
 use crate::selection::{Selected, Selection};
 use crate::theme;
 use crate::theme::ActivePalette;
@@ -123,7 +124,7 @@ impl DetailsPanel {
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
         let wanted = match self.selection.read(cx).selected() {
             Selected::Commit(id) => Some(id.clone()),
-            Selected::WorkingTree | Selected::Comparison(_) => None,
+            _ => None,
         };
         if wanted.is_some() && wanted != self.wanted {
             self.wanted = wanted;
@@ -217,10 +218,9 @@ impl DetailsPanel {
     }
 
     fn people(&self, details: &CommitDetails, cx: &App) -> impl IntoElement + use<> {
-        let palette = cx.palette();
         let (author, committer) = (&details.summary.author, &details.summary.committer);
         let same_person = author.name == committer.name && author.email == committer.email;
-        let color = palette.lane(name_color(&author.name));
+        let color = kit::color_of(&author.name, cx);
         h_flex()
             .items_start()
             .gap(px(10.))
@@ -237,7 +237,7 @@ impl DetailsPanel {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(initials(&author.name)),
+                    .child(kit::initials(&author.name)),
             )
             .child(
                 v_flex()
@@ -547,25 +547,6 @@ fn shown_commit(selection: &Entity<Selection>, cx: &App) -> Option<Oid> {
         Selected::Commit(id) => Some(id.clone()),
         _ => None,
     }
-}
-
-/// The first letters of the first and the last name.
-fn initials(name: &str) -> String {
-    let mut words = name
-        .split_whitespace()
-        .filter_map(|word| word.chars().find(|c| c.is_alphanumeric()));
-    let first = words.next();
-    let letters: String = first.into_iter().chain(words.next_back()).collect();
-    letters.to_uppercase()
-}
-
-/// Always the same colour for the same name.
-fn name_color(name: &str) -> u16 {
-    // FNV-1a: the standard hasher promises nothing between Rust versions.
-    let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
-        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
-    });
-    (hash >> 16) as u16
 }
 
 type BuildTooltip = Box<dyn Fn(&mut Window, &mut App) -> gpui::AnyView>;

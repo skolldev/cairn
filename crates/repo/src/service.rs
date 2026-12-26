@@ -257,6 +257,18 @@ impl RepoService {
                 self.fetched_by_user();
                 self.network_jobs.queue_pull(mode, span);
             }
+            Intent::FetchPull(pull) => {
+                let span = tracing::info_span!("intent", kind = "fetch_pull", number = pull.number);
+                let kind = JobKind::FetchPull(pull.clone());
+                if let Some((job, workdir)) = self.jobs.new_job(kind, span, None) {
+                    self.network_jobs.push(
+                        job,
+                        workdir,
+                        move |transfer| network::fetch_pull(transfer, &pull),
+                        None,
+                    );
+                }
+            }
             // These need no open repository, whose absence keeps every other Job from starting
             // once a Quit has begun.
             Intent::Clone { .. }

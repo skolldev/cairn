@@ -1,6 +1,8 @@
 //! A repository's pages on GitHub, GitLab, Bitbucket and Azure DevOps, worked out from its
 //! remote's URL alone: nothing is asked of the site.
 
+use cairn_forge::url::{Url, encode, encode_path};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Site {
     GitHub,
@@ -180,112 +182,6 @@ pub fn public_url(url: &str) -> String {
     } else {
         format!("{scheme}://{host}{path}")
     }
-}
-
-struct Url {
-    http: bool,
-    /// Lowercase, without a user.
-    host: String,
-    /// Only a web URL's: the port of an ssh server says nothing of the site's.
-    port: Option<String>,
-    /// Percent-decoded, without the `.git` at its end.
-    path: String,
-}
-
-impl Url {
-    /// `https://user@host:port/path.git`, `ssh://git@host:port/path` or `git@host:path`.
-    fn parse(url: &str) -> Option<Self> {
-        let (scheme, rest) = match url.split_once("://") {
-            Some((scheme, rest)) => (scheme.to_lowercase(), rest),
-            None => ("scp".to_owned(), url),
-        };
-        let (authority, path) = match scheme.as_str() {
-            "https" | "http" | "ssh" | "git" | "git+ssh" => rest.split_once('/')?,
-            "scp" => rest.split_once(':')?,
-            _ => return None,
-        };
-        let host = authority
-            .rsplit_once('@')
-            .map_or(authority, |(_, host)| host);
-        let (host, port) = match host.split_once(':') {
-            Some((host, port)) => (host, Some(port)),
-            None => (host, None),
-        };
-        let host = host.to_lowercase();
-        let host_chars = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '-';
-        // A dot also tells a host from a Windows drive or an ssh alias.
-        if !host.contains('.') || !host.chars().all(host_chars) {
-            return None;
-        }
-        if port.is_some_and(|port| !port.chars().all(|c| c.is_ascii_digit())) {
-            return None;
-        }
-        let path = path.trim_end_matches('/');
-        let path = path.strip_suffix(".git").unwrap_or(path);
-        Some(Self {
-            http: scheme == "http",
-            host: match host.as_str() {
-                // Both take ssh on the port a firewall leaves open.
-                "ssh.github.com" => "github.com".to_owned(),
-                "altssh.gitlab.com" => "gitlab.com".to_owned(),
-                "altssh.bitbucket.org" => "bitbucket.org".to_owned(),
-                _ => host,
-            },
-            port: port
-                .filter(|_| scheme.starts_with("http"))
-                .map(str::to_owned),
-            path: decode(path),
-        })
-    }
-
-    fn origin(&self) -> String {
-        let scheme = if self.http { "http" } else { "https" };
-        let port = self.port.as_ref().map(|port| format!(":{port}"));
-        format!("{scheme}://{}{}", self.host, port.unwrap_or_default())
-    }
-}
-
-/// Percent-encodes everything but letters, digits and `-._~`.
-fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-/// The same, keeping the slashes between a branch's folders.
-fn encode_path(text: &str) -> String {
-    text.split('/').map(encode).collect::<Vec<_>>().join("/")
-}
-
-/// Undoes percent-encoding. What isn't a valid escape stays as it is.
-fn decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let escaped = (bytes[at] == b'%')
-            .then(|| bytes.get(at + 1..at + 3))
-            .flatten()
-            .and_then(|hex| std::str::from_utf8(hex).ok())
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match escaped {
-            Some(byte) => {
-                out.push(byte);
-                at += 3;
-            }
-            None => {
-                out.push(bytes[at]);
-                at += 1;
-            }
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
 }
 
 #[cfg(test)]

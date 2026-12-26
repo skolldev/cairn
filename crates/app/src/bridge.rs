@@ -22,6 +22,8 @@ use crate::file_history::HistoryView;
 use crate::graph_view::GraphView;
 use crate::jobs::JobsView;
 use crate::operations::Operations;
+use crate::pulls::new_pull::NewPullView;
+use crate::pulls::review::Review;
 use crate::quit::{QuitView, TabId};
 use crate::rebase_view::RebaseView;
 use crate::recent::RecentView;
@@ -53,6 +55,8 @@ pub struct Views {
     pub blame: Entity<BlameView>,
     pub compare: Entity<CompareView>,
     pub conflict: Entity<ConflictView>,
+    pub review: Entity<Review>,
+    pub new_pull: Entity<NewPullView>,
 }
 
 pub struct Bridge {
@@ -237,6 +241,8 @@ impl Bridge {
                         .rebase
                         .update(cx, |view, cx| view.record_job(&job, cx));
                     told |= self.views.operations.job_changed(&job, window, cx);
+                    told |= (self.views.review).update(cx, |view, cx| view.record_job(&job, cx));
+                    told |= (self.views.new_pull).update(cx, |view, cx| view.record_job(&job, cx));
                     if told {
                         self.views
                             .jobs
@@ -393,6 +399,11 @@ impl Bridge {
                         "comparison",
                         &comparison.span,
                     ) {
+                        // Each takes only the answer to what it asked.
+                        (self.views.review)
+                            .update(cx, |view, cx| view.set_comparison(&comparison, cx));
+                        (self.views.new_pull)
+                            .update(cx, |view, cx| view.set_comparison(&comparison, cx));
                         self.views
                             .compare
                             .update(cx, |view, cx| view.set_comparison(comparison, cx));

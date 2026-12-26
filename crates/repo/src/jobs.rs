@@ -377,9 +377,9 @@ impl Network {
     }
 
     /// Queues a Network Job that runs `run` in `workdir`, publishing its state and live output, and
-    /// then refreshes refs whatever the outcome, a stop included. A Job stopped while queued never
-    /// runs, so it changes nothing and isn't refreshed. If it succeeds, `next` queues the Local
-    /// write Job that follows it, before its outcome is published.
+    /// then refreshes what it can have changed, mostly refs, whatever the outcome, a stop included.
+    /// A Job stopped while queued never runs, so it changes nothing and isn't refreshed. If it
+    /// succeeds, `next` queues the Local write Job that follows it, before its outcome is published.
     pub(crate) fn push(
         &self,
         publisher: JobPublisher,
@@ -427,11 +427,15 @@ impl Network {
             let jobs = &network.writes.jobs;
             let refresh = match &publisher.kind {
                 // It writes files too, and maybe this repository's config.
-                JobKind::UpdateSubmodules { .. } => Refresh::RefsAndStatus,
-                _ => Refresh::Refs,
+                JobKind::UpdateSubmodules { .. } => Some(Refresh::RefsAndStatus),
+                // It brings commits that no Slot shows: whoever wants them asks for them next.
+                JobKind::FetchPull(_) => None,
+                _ => Some(Refresh::Refs),
             };
-            jobs.reads
-                .refresh_if_open(&workdir, refresh, &publisher.span);
+            if let Some(refresh) = refresh {
+                jobs.reads
+                    .refresh_if_open(&workdir, refresh, &publisher.span);
+            }
             *job.phase.lock().unwrap() = Phase::Ended;
             if let (Some(next), JobState::Done(Ok(()))) = (next, &state) {
                 jobs.start_next(&workdir, || next(&network.writes, id));

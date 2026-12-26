@@ -22,6 +22,16 @@ pub enum Side {
     New,
 }
 
+impl Side {
+    /// A line's number on this side, if it is there.
+    pub fn number(self, line: &DiffLine) -> Option<u32> {
+        match self {
+            Side::Old => line.old_number,
+            Side::New => line.new_number,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
     /// The heading of this [`Part`].
@@ -118,6 +128,8 @@ pub struct Options {
     pub asked: u32,
     /// Lines to show beyond that, by their number on the new side.
     pub revealed: Vec<Range<u32>>,
+    /// Lines somebody said something of, by their number on that side: they show as well.
+    pub noted: Vec<(Side, Range<u32>)>,
 }
 
 pub struct Document {
@@ -320,6 +332,37 @@ impl Document {
         last
     }
 
+    /// How much context git has to print for a line that isn't in the diff to be in it. `None` if it
+    /// is there, or isn't in the file.
+    pub fn context_for(&self, side: Side, number: u32) -> Option<u32> {
+        let shown = |(start, lines): (u32, u32)| {
+            let first = first_line(start, lines);
+            first..first + lines
+        };
+        // What the numbers of unchanged lines are apart on the two sides, above a part or below it.
+        let on_new = |old: u32, new: u32| match side {
+            Side::New => Some(number),
+            Side::Old => (number + new).checked_sub(old),
+        };
+        let above = self.parts.iter().find_map(|part| {
+            let number = on_new(shown(part.old).start, shown(part.new).start)?;
+            let gap = part.above.as_ref()?;
+            gap.lines.contains(&number).then_some((gap, number))
+        });
+        let below = || {
+            let (last, gap) = (self.parts.last()?, self.below.as_ref()?);
+            let number = on_new(shown(last.old).end, shown(last.new).end)?;
+            // How long this one is isn't known.
+            (number >= gap.lines.start).then_some((gap, number))
+        };
+        let (gap, number) = above.or_else(below)?;
+        let context = match (gap.before, gap.after) {
+            (Some(before), None) => before + number - gap.lines.start,
+            _ => gap.context_for(&(number..number + 1)),
+        };
+        (context > self.options.asked).then_some(context)
+    }
+
     /// Where a row is in the file, on one side: the number [`row_at`](Self::row_at) finds it by.
     pub fn number_of(&self, side: Side, row: usize) -> Option<u32> {
         let number = |at: At| {
@@ -473,6 +516,10 @@ impl Build<'_> {
                         .revealed
                         .iter()
                         .any(|range| range.contains(&number))
+                })
+                || self.options.noted.iter().any(|(side, range)| {
+                    side.number(line)
+                        .is_some_and(|number| range.contains(&number))
                 })
         });
         (shown.collect(), nearest)
@@ -691,7 +738,32 @@ mod tests {
             context,
             asked,
             revealed: Vec::new(),
+            noted: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_line_somebody_spoke_of_shows_however_little_context_does() {
+        let mut options = options(3, 40);
+        options.noted.push((Side::Old, 19..22));
+        let document = Document::new(wide(), options);
+        let news: Vec<_> = document.parts.iter().map(|part| part.new).collect();
+        assert_eq!(news, [(7, 7), (19, 3), (28, 7)]);
+        assert!(document.context_for(Side::New, 20).is_none(), "it is there");
+    }
+
+    #[test]
+    fn a_line_git_left_out_says_how_much_context_reaches_it() {
+        // One line more on the new side from the first change on.
+        let patch =
+            "@@ -10,3 +10,4 @@ fn a\n a\n+b\n c\n d\n@@ -30,3 +31,3 @@ fn b\n a\n-b\n+x\n c\n";
+        let document = Document::new(parse(patch), options(1, 1));
+        assert_eq!(document.context_for(Side::New, 9), Some(2));
+        assert_eq!(document.context_for(Side::New, 15), Some(4));
+        // Seen red: without the shift between the sides, this was the distance of new line 14.
+        assert_eq!(document.context_for(Side::Old, 14), Some(4));
+        assert_eq!(document.context_for(Side::Old, 40), Some(9));
+        assert_eq!(document.context_for(Side::New, 11), None);
     }
 
     #[test]
