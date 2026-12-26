@@ -3,7 +3,11 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use cairn_repo::{Intent, Snapshot};
 use common::writing::{Sandbox, put};
@@ -12,8 +16,13 @@ use common::{
     untracked,
 };
 
-/// The Unstaged and Untracked lists an Open of `repo` answers with.
-fn lists(repo: &Path) -> (Vec<String>, Result<Vec<String>, String>) {
+/// How long nothing may move before a test here counts as stuck. Longer than any wait of the
+/// harness, which gives up by itself and says more.
+const STUCK: Duration = Duration::from_secs(120);
+
+/// The Unstaged and Untracked lists an Open of `repo` answers with. `step` hears what comes next.
+fn lists(repo: &Path, step: impl Fn(&str)) -> (Vec<String>, Result<Vec<String>, String>) {
+    step("reading the lists");
     let harness = Harness::start();
     harness.service.send(Intent::Open(repo.to_path_buf()));
     let mut seen = Vec::new();
@@ -22,6 +31,8 @@ fn lists(repo: &Path) -> (Vec<String>, Result<Vec<String>, String>) {
             harness.drain_until(|s| matches!(s, Snapshot::Unstaged(_) | Snapshot::Untracked(_))),
         );
     }
+    step("closing the service");
+    drop(harness);
     let list = |paths: &Vec<cairn_repo::RepoPath>| paths.iter().map(path).collect();
     (
         common::changes(unstaged(&seen)[0]),
@@ -245,17 +256,21 @@ fn prepare(shape: fn(&Path)) -> Sandbox {
     })
 }
 
-/// What Cairn lists otherwise than git, for each way to show untracked files.
-fn differences(name: &str, shape: fn(&Path)) -> Vec<String> {
+/// What Cairn lists otherwise than git, for each way to show untracked files. `step` hears what
+/// comes next.
+fn differences(name: &str, shape: fn(&Path), step: impl Fn(String)) -> Vec<String> {
+    step(format!("{name}: making it"));
     let sandbox = prepare(shape);
     let mut wrong = Vec::new();
     for show in ["normal", "all", "no"] {
+        let step = |what: &str| step(format!("{name}, {show}: {what}"));
+        step("asking git");
         git(
             &sandbox.repo,
             &["config", "status.showUntrackedFiles", show],
         );
         let expected = git_status(&sandbox.repo);
-        let (unstaged, untracked) = lists(&sandbox.repo);
+        let (unstaged, untracked) = lists(&sandbox.repo, step);
         if unstaged != expected.unstaged {
             let git = expected.unstaged;
             wrong.push(format!(
@@ -270,23 +285,47 @@ fn differences(name: &str, shape: fn(&Path)) -> Vec<String> {
     wrong
 }
 
+// A hang fails here and says where it is, rather than running into CI's limit without a word.
+//
+// Seen red: with `JobQueue`'s drop leaving `closing` unset, every worker is reported at "closing the
+// service".
 #[test]
 fn every_shape_is_listed_as_git_status_lists_it() {
-    let next = std::sync::Mutex::new(SHAPES.iter());
-    let wrong = std::sync::Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
+    let next = Arc::new(Mutex::new(SHAPES.iter()));
+    let (steps, stepped) = mpsc::channel();
+    // Not scoped threads, which would be waited for however stuck they are.
+    let workers: Vec<_> = (0..4)
+        .map(|worker| {
+            let (next, steps) = (next.clone(), steps.clone());
+            std::thread::spawn(move || {
+                let step = |at: Option<String>| steps.send((worker, at)).unwrap_or_default();
+                let mut wrong = Vec::new();
                 loop {
                     let shape = next.lock().unwrap().next();
-                    let Some((name, shape)) = shape else { return };
-                    let differ = differences(name, *shape);
-                    wrong.lock().unwrap().extend(differ);
+                    let Some((name, shape)) = shape else { break };
+                    wrong.extend(differences(name, *shape, |at| step(Some(at))));
                 }
-            });
+                step(None);
+                wrong
+            })
+        })
+        .collect();
+    drop(steps);
+    let mut at = BTreeMap::new();
+    loop {
+        match stepped.recv_timeout(STUCK) {
+            Ok((worker, Some(step))) => drop(at.insert(worker, step)),
+            Ok((worker, None)) => drop(at.remove(&worker)),
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("nothing has moved for {STUCK:?}. The workers are at: {at:#?}")
+            }
         }
-    });
-    let wrong = wrong.into_inner().unwrap();
+    }
+    let wrong: Vec<String> = workers
+        .into_iter()
+        .flat_map(|worker| worker.join().expect("a shape's own failure is above"))
+        .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
