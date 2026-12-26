@@ -9,7 +9,9 @@ mod document;
 pub mod geometry;
 mod header;
 pub mod keys;
+pub mod notes;
 mod pictures;
+mod placing;
 pub mod plain;
 mod staging;
 pub mod states;
@@ -34,6 +36,7 @@ use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::scroll::Scrollbar;
 
 use crate::operations::Operations;
+use crate::pulls::notes::Key;
 use crate::selection::Selection;
 use crate::settings::{DiffLayout, Settings};
 use crate::theme::{ActivePalette, Palette};
@@ -110,6 +113,8 @@ pub struct DiffView {
     hovered: Option<(usize, Side)>,
 
     applying: Option<Applying>,
+    /// What is said of the lines, where there can be a review.
+    below: Option<notes::Below>,
     /// It shows whole files for another view, and no diff.
     plain: Option<plain::Plain>,
     _subscriptions: Vec<Subscription>,
@@ -155,6 +160,8 @@ struct Picked {
 enum Drag {
     Lines,
     Text,
+    /// Lines to comment on.
+    Note,
 }
 
 /// What a press takes: more with each click.
@@ -178,6 +185,12 @@ enum Goal {
     Reveal(Range<usize>),
     /// The same, and if that isn't far, it glides there so that the eye keeps its place.
     GlideTo(Range<usize>),
+    /// This card is to be seen: with its line and gliding if `whole`, and otherwise with as little
+    /// movement as possible.
+    Card {
+        key: Key,
+        whole: bool,
+    },
 }
 
 impl DiffView {
@@ -237,6 +250,7 @@ impl DiffView {
             drag: None,
             hovered: None,
             applying: None,
+            below: None,
             plain: None,
             _subscriptions: subscriptions,
         }
@@ -269,6 +283,7 @@ impl DiffView {
             self.reset();
             self.drawn = HashMap::new();
             self.slow_timer = None;
+            self.look_for_notes(cx);
             if self.focus.contains_focused(window, cx)
                 && let Some(before) = self.came_from.take()
             {
@@ -285,6 +300,11 @@ impl DiffView {
                     cx.notify();
                 });
             }));
+        } else if let (Some(open), Some(below)) = (&self.open, &self.below)
+            && open.context < below.context
+        {
+            // Opened again while the lines somebody spoke of were on their way.
+            self.ask(cx);
         }
         cx.notify();
     }
@@ -300,6 +320,7 @@ impl DiffView {
         self.cursor = None;
         self.hovered = None;
         self.applying = None;
+        self.forget_notes();
     }
 
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
@@ -326,6 +347,9 @@ impl DiffView {
         if self.revealed.is_empty() {
             request.context = self.context;
         }
+        // Whatever somebody said something of is in it.
+        let noted = self.below.as_ref().map_or(0, |below| below.context);
+        request.context = request.context.max(noted);
         self.selection
             .update(cx, |selection, cx| selection.request(request, cx));
     }
@@ -409,6 +433,7 @@ impl DiffView {
         } else {
             Numbers::Both
         };
+        self.look_for_notes(cx);
         let options = self.options(&request);
         let lines: usize = document::text_of(&own)
             .hunks
@@ -481,6 +506,10 @@ impl DiffView {
             context: self.context,
             asked: request.context,
             revealed: self.revealed.clone(),
+            noted: self
+                .below
+                .as_ref()
+                .map_or(Vec::new(), |below| below.shown.clone()),
         }
     }
 
@@ -537,7 +566,11 @@ impl DiffView {
         body: Body,
         cx: &mut Context<Self>,
     ) {
-        let place = self.is_current().then(|| self.place()).flatten();
+        let below = self.below.as_mut();
+        let from_top = below.is_some_and(|below| std::mem::take(&mut below.from_top));
+        let from_top = from_top && self.scroll.y() == 0.;
+        let place = (self.is_current() && !from_top).then(|| self.place());
+        let place = place.flatten();
         let applied = self.applying.take();
         self.layout = None;
         self.decoding = None;
@@ -574,7 +607,11 @@ impl DiffView {
             };
             self.cursor = cursor.or(first);
             self.goal = Some(goal.unwrap_or(Goal::Top));
+        } else {
+            self.look_for_notes(cx);
         }
+        self.drop_picked_lines();
+        self.place_notes(cx);
         cx.notify();
     }
 
@@ -641,14 +678,14 @@ impl DiffView {
             return;
         }
         let (y, height) = (self.scroll.y(), self.scroll.height());
-        let (top, bottom) = (self.geometry.top(cursor), self.geometry.top(cursor + 1));
+        let (top, bottom) = (self.geometry.top(cursor), self.geometry.line_end(cursor));
         let rows = self.geometry.visible(y, height);
         let has_line = |row: &usize| document.rows[*row].lines().next().is_some();
         let found = if bottom <= y {
             rows.clone()
                 .find(|row| has_line(row) && self.geometry.top(*row) >= y)
         } else if top >= y + height {
-            let whole = |row: &usize| self.geometry.top(*row + 1) <= y + height;
+            let whole = |row: &usize| self.geometry.line_end(*row) <= y + height;
             rows.clone().rev().find(|row| has_line(row) && whole(row))
         } else {
             return;
@@ -684,8 +721,13 @@ impl DiffView {
         let Some(row) = found else {
             return;
         };
-        if select {
-            self.pick_to(from, row);
+        self.leave_card(cx);
+        match (select, self.in_review()) {
+            (true, true) => self.pick_lines_to(from, row),
+            (true, false) => self.pick_to(from, row),
+            (false, _) => {
+                self.drop_picked_lines();
+            }
         }
         self.cursor = Some(row);
         self.goal = Some(Goal::Reveal(row..row + 1));
@@ -722,6 +764,7 @@ impl DiffView {
         let Some(rows) = found.map(|change| change.rows.clone()) else {
             return;
         };
+        self.leave_card(cx);
         self.cursor = Some(rows.start);
         self.goal = Some(Goal::GlideTo(rows));
         cx.notify();
@@ -821,12 +864,16 @@ impl DiffView {
             return;
         };
         let has_line = |document: &Document| document.rows[hit.row].lines().next().is_some();
-        if !self.document().is_some_and(has_line) {
+        if hit.below || !self.document().is_some_and(has_line) {
             return;
         }
+        self.leave_card(cx);
         let from = self.cursor.unwrap_or(hit.row);
         self.cursor = Some(hit.row);
-        if hit.gutter {
+        self.drop_picked_lines();
+        if hit.gutter && self.in_review() {
+            self.press_number(hit, from, event);
+        } else if hit.gutter {
             self.chars = None;
             if self.staging().is_none() {
                 self.picked = None;
@@ -899,14 +946,15 @@ impl DiffView {
                 self.drag_to(event.position, window, cx);
             } else {
                 // The button was let go where the window couldn't see it.
-                self.mouse_up(cx);
+                self.mouse_up(window, cx);
             }
             return;
         }
         let hovered = inside
             .then(|| self.hit(event.position, window, cx))
             .flatten()
-            .filter(|hit| hit.gutter)
+            // Wherever the pointer is on a line, it can be commented on.
+            .filter(|hit| hit.gutter || (!hit.below && self.in_review()))
             .map(|hit| (hit.row, hit.side));
         if hovered != self.hovered {
             self.hovered = hovered;
@@ -967,13 +1015,21 @@ impl DiffView {
                 }
                 self.cursor = Some(hit.row);
             }
+            Some(Drag::Note) => {
+                self.pick_lines_to(hit.row, hit.row);
+                self.cursor = Some(hit.row);
+            }
             None => {}
         }
         cx.notify();
     }
 
-    fn mouse_up(&mut self, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
+    fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let drag = self.drag.take();
+        if drag == Some(Drag::Note) {
+            self.comment(window, cx);
+        }
+        if drag.is_some() {
             if self.chars.as_ref().is_some_and(Chars::is_empty) {
                 self.chars = None;
             }
@@ -1075,6 +1131,8 @@ impl DiffView {
             .take()
             .is_some_and(|picked| !picked.lines.is_empty());
         let had = self.chars.take().is_some() || had;
+        let had = self.drop_picked_lines() || had;
+        let had = self.leave_card(cx) || had;
         if had {
             cx.notify();
         }
@@ -1122,6 +1180,7 @@ impl Render for DiffView {
         let palette = cx.palette().clone();
         let header = (self.plain.is_none()).then(|| self.header(cx).into_any_element());
         let conflict = self.conflict(cx);
+        let elsewhere = self.notes_strip(window, cx);
         let content = match self.state(window, cx) {
             Some(state) => state,
             None => div()
@@ -1137,7 +1196,7 @@ impl Render for DiffView {
                             let view = view.read(cx);
                             let own = view.plain.as_ref().zip(view.cursor);
                             let own = own.map(|(plain, line)| (plain.menu.clone(), line));
-                            (view.menu(menu), own)
+                            (view.menu(menu, cx), own)
                         };
                         match own {
                             Some((add, line)) => add(menu, line, window, cx),
@@ -1189,6 +1248,10 @@ impl Render for DiffView {
             SelectDown => |view, _w, cx| view.move_cursor(1, true, cx),
             SelectUp => |view, _w, cx| view.move_cursor(-1, true, cx),
             ToggleLine => |view, _w, cx| view.toggle_line(cx),
+            Comment => |view, window, cx| view.comment(window, cx),
+            NextThread => |view, _w, cx| view.go_to_thread(true, cx),
+            PreviousThread => |view, _w, cx| view.go_to_thread(false, cx),
+            ResolveThread => |view, _w, cx| view.resolve_thread(cx),
             NextChange => |view, _w, cx| view.go_to_change(true, cx),
             PreviousChange => |view, _w, cx| view.go_to_change(false, cx),
             PageDown => |view, _w, cx| view.page(true, cx),
@@ -1200,7 +1263,9 @@ impl Render for DiffView {
             StageSelection => |view, window, cx| view.act(staging::Act::Stage, window, cx),
             UnstageSelection => |view, window, cx| view.act(staging::Act::Unstage, window, cx),
             DiscardSelection => |view, window, cx| view.act(staging::Act::Discard, window, cx),
-            MoveSelection => |view, window, cx| view.act_first(window, cx),
+            MoveSelection => |view, window, cx| if !view.answer(window, cx) {
+                view.act_first(window, cx);
+            },
             CopySelection => |view, _w, cx| view.copy(cx),
             SelectAllText => |view, _w, cx| view.select_all(cx),
             MoreContext => |view, _w, cx| view.change_context(true, cx),
@@ -1214,6 +1279,7 @@ impl Render for DiffView {
         .bg(palette.background)
         .children(header)
         .children(conflict)
+        .children(elsewhere)
         .child(div().flex_1().min_h_0().child(content))
     }
 }

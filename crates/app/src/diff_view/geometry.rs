@@ -67,6 +67,9 @@ pub struct Geometry {
     key: Option<Key>,
     /// Where each row starts, and the end of the last.
     tops: Vec<f64>,
+    /// Room below the lines of some rows for what is said of them, in order. It belongs to the row,
+    /// so whatever goes from row to row passes over it.
+    room: Vec<(usize, f64)>,
     pub split: bool,
     /// Left of the line numbers: what the view leaves to another.
     pub margin: Pixels,
@@ -142,7 +145,46 @@ impl Geometry {
             };
         }
         self.tops.push(top);
+        self.room.clear();
         true
+    }
+
+    /// Leaves this much room below these rows, which are in order. Says whether that moved any.
+    pub fn make_room(&mut self, room: Vec<(usize, f64)>) -> bool {
+        if room == self.room {
+            return false;
+        }
+        self.shift(-1.);
+        self.room = room;
+        self.shift(1.);
+        true
+    }
+
+    /// Moves the rows below each room by its height, up or down.
+    fn shift(&mut self, way: f64) {
+        let Some((first, _)) = self.room.first() else {
+            return;
+        };
+        let mut rooms = self.room.iter().peekable();
+        let mut by = 0.;
+        for (row, top) in self.tops.iter_mut().enumerate().skip(first + 1) {
+            while let Some((_, height)) = rooms.next_if(|(above, _)| *above < row) {
+                by += height * way;
+            }
+            *top += by;
+        }
+    }
+
+    /// Where a row's own lines end, and the room below them begins.
+    pub fn line_end(&self, row: usize) -> f64 {
+        let end = self.top(row + 1);
+        if self.room.is_empty() {
+            return end;
+        }
+        match self.room.binary_search_by_key(&row, |(row, _)| *row) {
+            Ok(at) => end - self.room[at].1,
+            Err(_) => end,
+        }
     }
 
     pub fn is_ready(&self) -> bool {

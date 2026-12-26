@@ -493,7 +493,7 @@ fn selected(app: &mut App) -> Option<String> {
     app.cx.read(
         |cx| match workspace.read(cx).selection.read(cx).selected() {
             Selected::Commit(id) => Some(id.to_string()),
-            Selected::WorkingTree | Selected::Comparison(_) => None,
+            _ => None,
         },
     )
 }

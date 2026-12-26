@@ -11,13 +11,14 @@ use std::sync::Arc;
 
 use cairn_repo::{Intent, JobId, JobKind, JobSnapshot, JobState, RepoService};
 use gpui::{
-    App, Context, EventEmitter, IntoElement, ParentElement, PromptButton, PromptLevel, Render,
-    SharedString, Styled, Window, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, IntoElement, ParentElement, PromptButton, PromptLevel,
+    Render, SharedString, Styled, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::Sizable;
 use gpui_component::button::Button;
 
 use crate::jobs::signs;
+use crate::pulls::Pulls;
 use crate::theme::ActivePalette;
 
 /// One tab of the window, for as long as the window is open. Never given out twice.
@@ -125,6 +126,15 @@ const FORCE_QUIT: Question = Question {
     decline: "Keep waiting",
 };
 
+const LEAVE_UNANSWERED: Question = Question {
+    level: PromptLevel::Warning,
+    message: "Quit before the server has answered?",
+    detail: "What you sent may or may not have arrived. Cairn keeps your words, so look at the pull \
+             request before you send them again.",
+    accept: "Quit anyway",
+    decline: "Keep waiting",
+};
+
 /// This tab is closing: its Repo service has been sent a Quit, and [`TabQuit`] follows.
 pub struct TabClosing(pub TabId);
 
@@ -144,21 +154,51 @@ pub struct QuitView {
     /// What ends the app once they have.
     exit: Rc<dyn Fn(&mut App)>,
     flow: QuitFlow,
+    /// What the user has sent to a forge is waited for too. A Quit in the middle would leave a
+    /// comment or a review of which nobody knows whether it arrived.
+    pulls: Entity<Pulls>,
+    /// The user won't wait for that.
+    leaves_unanswered: bool,
     /// A question is on screen. A second close request mustn't stack another.
     asking: bool,
+    _answers: Subscription,
 }
 
 impl EventEmitter<TabClosing> for QuitView {}
 impl EventEmitter<TabQuit> for QuitView {}
 
 impl QuitView {
-    pub fn new(exit: Rc<dyn Fn(&mut App)>) -> Self {
+    pub fn new(exit: Rc<dyn Fn(&mut App)>, pulls: Entity<Pulls>, cx: &mut Context<Self>) -> Self {
+        let answers = cx.observe(&pulls, |this, _, cx| {
+            if this.flow.quit_sent {
+                this.exit_once_done(cx);
+                cx.notify();
+            }
+        });
         Self {
             services: BTreeMap::new(),
             saves: BTreeMap::new(),
             exit,
             flow: QuitFlow::default(),
             asking: false,
+            pulls,
+            leaves_unanswered: false,
+            _answers: answers,
+        }
+    }
+
+    /// Whether only a forge's answer is still to come before the app can exit.
+    fn waits_for_forge(&self, cx: &App) -> bool {
+        self.flow.quit_sent
+            && self.flow.waiting_on().is_none()
+            && !self.leaves_unanswered
+            && self.pulls.read(cx).is_sending()
+    }
+
+    fn exit_once_done(&self, cx: &mut Context<Self>) {
+        let answered = self.leaves_unanswered || !self.pulls.read(cx).is_sending();
+        if self.flow.quit_sent && self.services.is_empty() && answered {
+            (self.exit)(cx);
         }
     }
 
@@ -196,13 +236,17 @@ impl QuitView {
         self.flow.jobs.retain(|(of, _), _| *of != tab);
         if !self.flow.quit_sent {
             cx.emit(TabQuit(tab));
-        } else if self.services.is_empty() {
-            (self.exit)(cx);
+        } else {
+            self.exit_once_done(cx);
         }
         cx.notify();
     }
 
     pub fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waits_for_forge(cx) {
+            self.confirm_leaving_unanswered(window, cx);
+            return;
+        }
         match self.flow.on_close() {
             CloseStep::Quit => self.send_quit(cx),
             CloseStep::ConfirmStopPush => {
@@ -221,9 +265,7 @@ impl QuitView {
         for service in self.services.values() {
             service.send(Intent::Quit);
         }
-        if self.services.is_empty() {
-            (self.exit)(cx);
-        }
+        self.exit_once_done(cx);
         cx.notify();
     }
 
@@ -272,6 +314,19 @@ impl QuitView {
         );
     }
 
+    fn confirm_leaving_unanswered(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask(
+            LEAVE_UNANSWERED,
+            |this, cx| {
+                this.leaves_unanswered = true;
+                this.exit_once_done(cx);
+                cx.notify();
+            },
+            window,
+            cx,
+        );
+    }
+
     /// Puts one question to the user, and runs `confirmed` if they accept. Any other answer
     /// changes nothing.
     fn ask(
@@ -309,9 +364,8 @@ impl QuitView {
 }
 
 /// The strip that says what a Quit, or a closing tab, is waiting for.
-pub fn waiting_strip(message: &'static str, job: &JobSnapshot, cx: &App) -> gpui::Div {
+pub fn waiting_strip(message: &'static str, output: Option<SharedString>, cx: &App) -> gpui::Div {
     let palette = cx.palette();
-    let output: Option<SharedString> = job.progress.clone().map(Into::into);
     div()
         .flex()
         .flex_none()
@@ -336,10 +390,23 @@ pub fn waiting_strip(message: &'static str, job: &JobSnapshot, cx: &App) -> gpui
 
 impl Render for QuitView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.waits_for_forge(cx) {
+            let message = "Sending what you wrote before quitting…";
+            return waiting_strip(message, None, cx).child(
+                Button::new("quit-anyway")
+                    .debug_selector(|| "quit-anyway".to_owned())
+                    .small()
+                    .label("Quit anyway…")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.confirm_leaving_unanswered(window, cx);
+                    })),
+            );
+        }
         let Some(job) = self.flow.waiting_on() else {
             return div();
         };
-        waiting_strip("Waiting for git to finish before quitting…", job, cx).child(
+        let output = job.progress.clone().map(Into::into);
+        waiting_strip("Waiting for git to finish before quitting…", output, cx).child(
             Button::new("force-quit")
                 .debug_selector(|| "force-quit".to_owned())
                 .small()

@@ -8,6 +8,7 @@ The exact versions Cairn builds on, why each is pinned, and the checks done befo
 | gix, gix-diff | `gix =0.91.0`, with `gix-diff =0.71.0` | `Cargo.toml` `[workspace.dependencies]` |
 | gpui | `gpui =0.3.0`, with `gpui_platform =0.3.0` | same |
 | gpui-component | `gpui-component =1.1.0`, with its `gpui-pre` feature | same |
+| ureq, rustls | `ureq 3.6.0`, `rustls 0.23.49`, by `Cargo.lock` | same |
 | Everything else | `Cargo.lock` | committed |
 
 Only `cairn-app` may depend on GPUI. `scripts/check-gpui-free.sh` enforces it in CI, for normal, build and dev dependencies on every target, so a test can't pull GPUI in either. `scripts/test-check-gpui-free.sh` runs in CI too. It shows the check failing on deliberate direct, transitive, dev-only and build-only violations, and failing closed when `cargo tree` itself fails. On 2026-11-07 the same deliberate violation was made in the real workspace (`gpui` added to `cairn-core`): the check exited 1 with 84 violations, one per GPUI crate reached through each crate that depends on `cairn-core`.
@@ -43,6 +44,15 @@ Moved 2026-12-23 from `gpui-pre =0.3.11`, a snapshot of Zed's GPUI republished u
 - **The `gpui-pre` feature selects Zed's `gpui`.** gpui-component kept the name for compatibility. With `default-features = false`, it has to be asked for.
 
 `gpui-component` is used rather than its umbrella crate `gpui-kit`, because the commit-box spike (#10) proved `gpui-component =0.9.0` with `default-features = false`. That spike hasn't been repeated on 1.1.0, whose inputs changed since, IME handling included. Repeat its checks when the commit box is built.
+
+## ureq and rustls
+
+Added with pull requests (ADR 0017), and used by `cairn-forge` alone. Their versions follow `Cargo.lock`, but their features are chosen, so check these on an upgrade:
+
+- **ring, and not aws-lc-rs.** `cairn-forge` asks for `rustls-no-provider` and hands ureq ring's provider itself. rustls' default provider needs CMake to build. `cargo tree --workspace --target all -i aws-lc-rs` finds no such package. The version of rustls ureq depends on has to be this one, or the provider's type doesn't fit.
+- **The system's certificates.** `platform-verifier` has the OS judge a certificate, so a company's own authority works. ureq's default is a list compiled in.
+- **Redirects are Cairn's.** ureq follows none (`max_redirects(0)`), because its rule for what a sign-in may go along with leaves out the port. `crates/forge/src/http.rs` follows them on the same origin only.
+- **About 5.7 MB** more in the Apple Silicon app without its debug information, 41.5 MB to 47.2 MB, for all of the pull requests and not these crates alone. Measured 2026-12-26.
 
 ## GPUI's dispatcher and the lanes' QoS
 

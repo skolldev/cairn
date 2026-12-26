@@ -11,10 +11,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use cairn_forge::PullId;
 use gpui::{
-    AnyElement, App, Context, Entity, ExternalPaths, IntoElement, MouseButton, ParentElement,
-    PathPromptOptions, Render, SharedString, Styled, Subscription, Task, Window, div, prelude::*,
-    px,
+    AnyElement, App, Context, Entity, ExternalPaths, Focusable as _, IntoElement, MouseButton,
+    ParentElement, PathPromptOptions, Render, SharedString, Styled, Subscription, Task, Window,
+    div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable, WindowExt};
@@ -25,10 +26,13 @@ use crate::command_palette::{self, Scope};
 use crate::icons::IconName;
 use crate::jobs::signs;
 use crate::motion;
+use crate::pulls::dashboard::Dashboard;
+use crate::pulls::{self, Pulls};
 use crate::quit::{QuitView, TabClosing, TabId, TabQuit};
 use crate::recent::{
     OpenRecent, Opened, OpenedInside, RecentRepos, RecentView, parent_shown, repo_name,
 };
+use crate::selection::Selection;
 use crate::session::{Place, Session, SessionFile};
 use crate::settings::{DiffLayout, Settings};
 use crate::settings_view::{Page, SettingsView};
@@ -70,6 +74,9 @@ pub struct Tabs {
     pub quit: Entity<QuitView>,
     pub recent: Entity<RecentView>,
     settings: Option<Entity<SettingsView>>,
+    pub pulls: Entity<Pulls>,
+    /// The pull requests of every repository, in the place of the tab.
+    dashboard: Option<Entity<Dashboard>>,
     highlight: Highlight,
     session: SessionFile,
     save_place: Option<Task<()>>,
@@ -85,7 +92,8 @@ impl Tabs {
             session,
             exit,
         } = launch;
-        let quit = cx.new(|_| QuitView::new(exit));
+        let pulls = pulls::shared(cx);
+        let quit = cx.new(|cx| QuitView::new(exit, pulls.clone(), cx));
         let recent = cx.new(|_| RecentView::new(recent));
         let subscriptions = vec![
             cx.subscribe_in(&recent, window, |this, _, OpenRecent(path), window, cx| {
@@ -115,7 +123,11 @@ impl Tabs {
                 }
             }),
             cx.observe(&quit, |_, _, cx| cx.notify()),
-            cx.observe(&recent, |_, _, cx| cx.notify()),
+            cx.observe(&recent, |this, _, cx| {
+                this.tell_pulls(cx);
+                cx.notify();
+            }),
+            cx.observe(&pulls, |_, _, cx| cx.notify()),
             cx.on_focus_lost(window, |_, window, cx| {
                 // A closing dialog gives the focus back itself, once it has faded.
                 if window.focused(cx).is_some() {
@@ -157,6 +169,8 @@ impl Tabs {
             quit,
             recent,
             settings: None,
+            pulls,
+            dashboard: None,
             highlight: Highlight::default(),
             session,
             save_place: None,
@@ -177,6 +191,7 @@ impl Tabs {
             None => {}
         }
         this.show(this.active, window, cx);
+        this.tell_pulls(cx);
         this
     }
 
@@ -236,6 +251,7 @@ impl Tabs {
             before.update(cx, |workspace, cx| workspace.set_active(false, cx));
         }
         self.settings = None;
+        self.dashboard = None;
         self.active = ix;
         let tab = &self.tabs[ix];
         match &tab.workspace {
@@ -246,6 +262,7 @@ impl Tabs {
                     tabs: cx.weak_entity(),
                     quit: self.quit.clone(),
                     recent: self.recent.clone(),
+                    pulls: self.pulls.clone(),
                 };
                 let path = tab.root.clone();
                 let workspace = cx.new(|cx| Workspace::new(host, path, window, cx));
@@ -289,6 +306,7 @@ impl Tabs {
             return;
         }
         self.settings = None;
+        self.dashboard = None;
         if self.active().read(cx).is_free() {
             self.active()
                 .clone()
@@ -480,11 +498,101 @@ impl Tabs {
         }
     }
 
-    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.take().is_some() {
+    /// Tells what knows the pull requests which clones there are: those open, then the recent ones.
+    fn tell_pulls(&mut self, cx: &mut Context<Self>) {
+        let mut folders: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.root.clone())
+            .collect();
+        for recent in self.recent.read(cx).entries() {
+            if !folders.contains(&recent.path) {
+                folders.push(recent.path.clone());
+            }
+        }
+        self.pulls
+            .update(cx, |pulls, cx| pulls.set_folders(folders, cx));
+    }
+
+    /// Whether the tab with this selection is on screen, and nothing is in its place.
+    pub fn shows(&self, selection: &Entity<Selection>, cx: &App) -> bool {
+        !self.has_page() && self.active().read(cx).selection == *selection
+    }
+
+    /// Whether a page of the window is in the tab's place.
+    pub fn has_page(&self) -> bool {
+        self.settings.is_some() || self.dashboard.is_some()
+    }
+
+    pub fn dashboard_open(&self) -> bool {
+        self.dashboard.is_some() && self.settings.is_none()
+    }
+
+    /// Shows the pull requests of every repository, in the place of the tab.
+    pub fn open_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        if self.dashboard.is_none() {
+            let (pulls, tabs) = (self.pulls.clone(), cx.weak_entity());
+            self.dashboard = Some(cx.new(|cx| Dashboard::new(pulls, tabs, window, cx)));
+        }
+        if let Some(dashboard) = &self.dashboard {
+            window.focus(&dashboard.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn close_dashboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dashboard.take().is_some() {
             self.active()
                 .clone()
                 .update(cx, |workspace, cx| workspace.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    /// Opens the review of a pull request, in the tab of its clone.
+    pub fn open_pull(&mut self, pull: PullId, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.pulls.read(cx).place_of(&pull.repository).cloned();
+        let Some(place) = place else {
+            return;
+        };
+        self.open(place.folder, window, cx);
+        self.dashboard = None;
+        let workspace = self.active().clone();
+        workspace.update(cx, |workspace, cx| {
+            workspace.operations.show_pull(pull, cx);
+            workspace.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Opens the page that makes a pull request of `branch`, in the tab of the clone in `folder`.
+    pub fn open_new_pull(
+        &mut self,
+        folder: PathBuf,
+        branch: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(folder, window, cx);
+        self.dashboard = None;
+        let workspace = self.active().clone();
+        workspace.update(cx, |workspace, cx| {
+            workspace.operations.new_pull(branch, cx);
+            workspace.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() {
+            match &self.dashboard {
+                Some(dashboard) => window.focus(&dashboard.focus_handle(cx), cx),
+                None => self
+                    .active()
+                    .clone()
+                    .update(cx, |workspace, cx| workspace.focus(window, cx)),
+            }
             cx.notify();
         }
     }
@@ -500,10 +608,13 @@ impl Tabs {
         }
         match self.settings.clone() {
             Some(settings) => settings.update(cx, |settings, cx| settings.focus(window, cx)),
-            None => self
-                .active()
-                .clone()
-                .update(cx, |workspace, cx| workspace.focus(window, cx)),
+            None => match &self.dashboard {
+                Some(dashboard) => window.focus(&dashboard.focus_handle(cx), cx),
+                None => self
+                    .active()
+                    .clone()
+                    .update(cx, |workspace, cx| workspace.focus(window, cx)),
+            },
         }
     }
 
@@ -518,7 +629,7 @@ impl Tabs {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.settings.is_none() {
+        if self.settings.is_none() && self.dashboard.is_none() {
             self.active()
                 .clone()
                 .update(cx, |workspace, cx| workspace.focus(window, cx));
@@ -727,7 +838,10 @@ impl Render for Tabs {
         let strip = (self.tabs.len() > 1).then(|| self.strip(cx));
         let content: AnyElement = match &self.settings {
             Some(settings) => settings.clone().into_any_element(),
-            None => self.active().clone().into_any_element(),
+            None => match &self.dashboard {
+                Some(dashboard) => dashboard.clone().into_any_element(),
+                None => self.active().clone().into_any_element(),
+            },
         };
         div()
             .key_context("Window")
@@ -758,6 +872,8 @@ impl Render for Tabs {
             .on_action(cx.listener(|this, _: &actions::CloseTab, window, cx| {
                 if this.settings_open() {
                     this.close_settings(window, cx);
+                } else if this.dashboard_open() {
+                    this.close_dashboard(window, cx);
                 } else {
                     this.close(this.active, window, cx);
                 }
@@ -775,6 +891,13 @@ impl Render for Tabs {
             )
             .on_action(cx.listener(|this, _: &actions::OpenSettings, window, cx| {
                 this.open_settings(Page::General, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &actions::PullRequests, window, cx| {
+                if this.dashboard_open() {
+                    this.close_dashboard(window, cx);
+                } else {
+                    this.open_dashboard(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &actions::ShowShortcuts, window, cx| {
                 this.open_settings(Page::Keyboard, window, cx);
@@ -798,7 +921,11 @@ impl Render for Tabs {
             }))
             // Escape, in the settings: a workspace handles its own.
             .on_action(cx.listener(|this, _: &actions::CloseFile, window, cx| {
-                this.close_settings(window, cx);
+                if this.settings_open() {
+                    this.close_settings(window, cx);
+                } else {
+                    this.close_dashboard(window, cx);
+                }
             }))
             .on_drop(cx.listener(|this, dropped: &ExternalPaths, window, cx| {
                 for path in dropped.paths() {

@@ -2,7 +2,7 @@
 //! them all day, and on the right the command palette and the settings. Labels give way to icons
 //! in a narrow window.
 
-mod face;
+pub mod face;
 #[cfg(test)]
 mod tests;
 
@@ -14,7 +14,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_component::popover::Popover;
-use gpui_component::{Disableable, Icon, Sizable, TitleBar};
+use gpui_component::{Disableable, Icon, Selectable as _, Sizable, TitleBar};
 
 use crate::actions::{self, Command, Needs};
 use crate::command_palette::Scope;
@@ -140,6 +140,7 @@ pub fn render(tabs: &Tabs, window: &Window, cx: &mut Context<Tabs>) -> impl Into
             controls("toolbar:end")
                 .flex_none()
                 .mr_2()
+                .child(pull_requests(tabs, labels, cx))
                 .child(
                     Button::new("palette")
                         .debug_selector(|| "toolbar:palette".to_owned())
@@ -177,6 +178,47 @@ pub fn render(tabs: &Tabs, window: &Window, cx: &mut Context<Tabs>) -> impl Into
                         })),
                 ),
         )
+}
+
+/// The way to every repository's pull requests, with how many wait for the user once that is known.
+fn pull_requests(tabs: &Tabs, labels: bool, cx: &mut Context<Tabs>) -> impl IntoElement + use<> {
+    let palette = cx.palette().clone();
+    let yours = tabs.pulls.read(cx).yours();
+    Button::new("pull-requests")
+        .debug_selector(|| "toolbar:pull-requests".to_owned())
+        .ghost()
+        .small()
+        .selected(tabs.dashboard_open())
+        .icon(IconName::GitPullRequest)
+        .when(labels, |button| button.child("Pull requests"))
+        .when(yours > 0, |button| {
+            button.child(
+                div()
+                    .debug_selector(|| "toolbar:pull-requests:yours".to_owned())
+                    .min_w(px(16.))
+                    .px(px(4.))
+                    .rounded(px(5.))
+                    .bg(palette.accent.opacity(0.18))
+                    .text_color(palette.legible(palette.accent))
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_center()
+                    .child(yours.to_string()),
+            )
+        })
+        .accessibility_label("Pull requests")
+        .tooltip_with_action(
+            command(actions::PullRequests).title,
+            &actions::PullRequests,
+            None,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            if this.dashboard_open() {
+                this.close_dashboard(window, cx);
+            } else {
+                this.open_dashboard(window, cx);
+            }
+        }))
 }
 
 /// Controls in the bar. The bar is where the window is dragged from, and Windows takes a press there

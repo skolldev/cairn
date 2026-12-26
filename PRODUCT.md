@@ -10,12 +10,12 @@ Native desktop app rendered with GPUI, not a web view. macOS and Windows are equ
 
 ## Stack
 
-Rust workspace of eight crates. Only `app` depends on the UI framework.
+Rust workspace of nine crates. Only `app` depends on the UI framework.
 
 - UI: gpui-component 1.1.0, pinned exactly, which pins Zed's own `gpui` 0.3.0. Rust 1.100.0.
 - Reads: gix, pinned to an exact revision, on background threads, returned as immutable snapshots. Cases gix can't handle fall back to the `git` CLI.
 - Writes: the `git` CLI, as Jobs. Local write Jobs always run to completion; Network Jobs stop only when the user asks.
-- Diffs: git's own patch output, parsed (ADR 0010). Highlighting: Cairn's own readers for the everyday languages, and syntect for the rest (ADR 0014). No cache (ADR 0013). Watching: notify. Async: no tokio in the MVP. Jobs run on threads owned by the `repo` crate, and GPUI executors are for UI-side async only.
+- Diffs: git's own patch output, parsed (ADR 0010). Pull requests: `ureq` over rustls, blocking, on threads of the `forge` crate (ADR 0017). Highlighting: Cairn's own readers for the everyday languages, and syntect for the rest (ADR 0014). No cache (ADR 0013). Watching: notify. Async: no tokio in the MVP. Jobs run on threads owned by the `repo` crate, and GPUI executors are for UI-side async only.
 - Kill switch: if GPUI text input, scrolling or focus block for more than two weeks in Phase 0, GPUI is a no-go and every crate except `app` is kept. Tauri 2 + Angular must pass the same spikes first. It probably can't meet launch or 8 ms scrolling on macOS, so adopting it would mean accepting different budgets.
 
 Full plan: `Git Client (GPUI + gix) Project Plan.md`.
@@ -42,7 +42,7 @@ When speed, absence of bloat and git fidelity conflict, speed wins. A feature th
 
 - Runs in long stretches beside a terminal. Changes made in the terminal must appear in the app, so the two are used together.
 - Repos range from small projects to very large histories. The fixtures are a small repo and the Linux kernel (about 1.5M commits).
-- Remotes are GitHub and Azure DevOps, reached through whatever git already has: Git Credential Manager, SSH keys, ssh-agent. App-managed tokens are a second layer.
+- Remotes are GitHub, Azure DevOps and Forgejo, reached through whatever git already has: Git Credential Manager, SSH keys, ssh-agent. App-managed tokens are a second layer. Pull requests use the same sign-in, except that an SSH key opens no forge's API: there a token is needed.
 - Merge conflicts are resolved in Cairn (ADR 0015), or in the user's configured `git mergetool`. Hooks, signing and credential helpers behave exactly as they do in the terminal.
 - Windows-touched repos are normal, so autocrlf, `.gitattributes` and clean filters are everyday cases.
 - A client's Azure DevOps org may restrict PATs.
@@ -71,7 +71,9 @@ When speed, absence of bloat and git fidelity conflict, speed wins. A feature th
 
 **Beyond the MVP, built since:** an interactive rebase editor (ADR 0016), undo, file history and blame, comparing commits, worktrees, submodules, repository tabs and a command palette.
 
-**Not in Cairn:** PRs, issue trackers, provider avatars, and LFS management.
+**Pull requests** (ADR 0017): a dashboard of the open ones over every repository the user has a clone of, sorted by whose turn it is, and the whole flow of one in Cairn: open, review, answer, merge. On GitHub, Azure DevOps and Forgejo. Their files are compared by git, like every other diff.
+
+**Not in Cairn:** issue trackers, provider avatars, and LFS management.
 
 **Never:** AI commit messages, AI anything, telemetry, accounts.
 
@@ -98,5 +100,5 @@ When speed, absence of bloat and git fidelity conflict, speed wins. A feature th
 1. **Speed is the feature.** Every interaction has a budget. Missing it is a defect, and the feature gives way rather than the number.
 2. **Never disagree with git.** Diffs match `git diff`, writes run the real CLI, and errors show git's own words. Cairn adds visibility, not new semantics.
 3. **Protect the user's work.** Destructive actions confirm, pull defaults to `--ff-only`, and a tool that loses work loses all trust, however fast it is.
-4. **Nothing stands between developers and their repo.** No AI, telemetry, accounts or cloud, ever. Adding a dependency on someone else's service needs a very good reason.
+4. **Nothing stands between developers and their repo.** No AI, telemetry, accounts or cloud, ever. Adding a dependency on someone else's service needs a very good reason. Pull requests had one: a change isn't done until it is reviewed and in. Cairn asks a forge nothing until the user looks at pull requests, and everything else works without one.
 5. **Daily use is the only test.** Scope follows what is missed while dogfooding, not what competitors list.

@@ -44,6 +44,7 @@ pub struct Invocation {
     stop: Option<Stop>,
     gate: Option<StartGate>,
     sequence_editor: Option<&'static str>,
+    asks_nobody: bool,
 }
 
 impl Invocation {
@@ -56,6 +57,7 @@ impl Invocation {
             stop: None,
             gate: None,
             sequence_editor: None,
+            asks_nobody: false,
         }
     }
 
@@ -99,6 +101,14 @@ impl Invocation {
     /// program and not the user's.
     pub fn sequence_editor(mut self, editor: &'static str) -> Self {
         self.sequence_editor = Some(editor);
+        self
+    }
+
+    /// Has neither git nor Git Credential Manager ask for a username or password, not even through
+    /// an askpass or a setting of the user's own, which every other run keeps (ADR 0008). For a
+    /// question to the credential helpers that the user doesn't know is being asked.
+    pub fn asks_nobody(mut self) -> Self {
+        self.asks_nobody = true;
         self
     }
 }
@@ -311,6 +321,11 @@ impl Git {
         }
         if let Some(editor) = invocation.sequence_editor {
             cmd.env("GIT_SEQUENCE_EDITOR", editor);
+        }
+        if invocation.asks_nobody {
+            // An empty askpass is none, and keeps git from trying the next one. The manager takes
+            // its variable before `credential.interactive`, so a user's `always` would win.
+            cmd.env("GIT_ASKPASS", "").env("GCM_INTERACTIVE", "false");
         }
         cmd.args(&invocation.args)
             .stdin(if invocation.stdin.is_some() {

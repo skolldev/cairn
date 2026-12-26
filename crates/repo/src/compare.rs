@@ -17,6 +17,10 @@ pub struct Compared {
     pub base: Oid,
     /// The files that differ, with renames detected. Sorted by path.
     pub files: Vec<CommitFile>,
+    /// The blob each of `files` is at in [`Comparison::to`], in the same order. All zeroes for a
+    /// deleted file, and the commit for a submodule. A file whose blob is the same as before reads
+    /// the same.
+    pub versions: Vec<Oid>,
 }
 
 pub(crate) fn read(
@@ -34,11 +38,12 @@ pub(crate) fn read(
     } else {
         from.clone()
     };
-    let files = commits::changed_files(path, job.cli_stop(), &[], &[&base, to])?;
+    let (files, versions) = commits::changed_versions(path, job.cli_stop(), &[], &[&base, to])?;
     Ok(Compared {
         comparison: comparison.clone(),
         base,
         files,
+        versions,
     })
 }
 

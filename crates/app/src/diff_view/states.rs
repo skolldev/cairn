@@ -347,6 +347,14 @@ impl DiffView {
                     .text_color(palette.muted)
                     .child(state.text),
             )
+            .children(self.no_comments().map(|why| {
+                div()
+                    .debug_selector(|| "diff-no-comments".to_owned())
+                    .max_w(px(420.))
+                    .text_center()
+                    .text_color(palette.muted)
+                    .child(why)
+            }))
             .children(state.exact.map(|exact| {
                 div()
                     .max_w(px(640.))
@@ -368,6 +376,11 @@ impl DiffView {
 
     /// Opens the file in the program the system has for it, if it is sure to be text.
     pub(super) fn open_in_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_off_disk(cx) {
+            let other = "The file on disk is another version. Check out the pull request first.";
+            window.push_notification(Notification::info(other), cx);
+            return;
+        }
         let (Some(open), Some(workdir)) = (&self.open, self.operations.repo().read(cx).workdir())
         else {
             return;

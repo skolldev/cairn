@@ -15,7 +15,7 @@ path = "src/main.rs"
 # build that ships. `scripts/budget.sh` builds with it. See docs/budget-harness.md.
 measure = ["dep:cairn-budget", "dep:block2"]
 # Pictures of the window for scripts, in debug builds: see `drive.rs`. Never in a build that ships.
-pictures = ["gpui/test-support", "gpui_platform/test-support"]
+pictures = ["gpui/test-support", "gpui_platform/test-support", "cairn-forge/fake"]
 
 [dependencies]
 cairn-budget = { workspace = true, optional = true }
@@ -25,6 +25,7 @@ cairn-write.workspace = true
 cairn-graph.workspace = true
 cairn-diff.workspace = true
 cairn-auth.workspace = true
+cairn-forge.workspace = true
 cairn-repo.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
@@ -47,5 +48,6 @@ windows-sys = { workspace = true, features = ["Win32_System_Console", "Win32_UI_
 embed-resource.workspace = true
 
 [dev-dependencies]
+cairn-forge = { workspace = true, features = ["fake"] }
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

@@ -119,6 +119,8 @@ pub enum JobKind {
     Push(PushRequest),
     /// The first Job of a Pull: a fetch of the remote HEAD's branch tracks.
     PullFetch,
+    /// `git fetch` of a pull request's commits, which leaves no ref.
+    FetchPull(crate::PullFetch),
     Clone {
         /// Without any username or password.
         url: String,
@@ -154,6 +156,7 @@ impl JobKind {
             JobKind::Fetch
             | JobKind::Push(_)
             | JobKind::PullFetch
+            | JobKind::FetchPull(_)
             | JobKind::Clone { .. }
             | JobKind::UpdateSubmodules { .. }
             | JobKind::AddToken { .. } => false,

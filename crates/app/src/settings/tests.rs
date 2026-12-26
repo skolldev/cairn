@@ -47,6 +47,7 @@ fn what_the_user_changes_is_there_at_the_next_launch(cx: &mut TestAppContext) {
             settings.lanes_width = Some(140.);
             settings.sidebar_width = 312.;
             settings.details_width = 420.;
+            settings.review_width = 333.;
         });
         changed = Some(Settings::get(cx).clone());
     });

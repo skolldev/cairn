@@ -35,6 +35,11 @@ use crate::jobs::undo::TakeBack;
 use crate::jobs::{AskForToken, DeleteAnyway, JobEnded, JobsView, SendIntent, StopJob};
 use crate::lfs_notice;
 use crate::operations::Operations;
+use crate::pulls::Pulls;
+use crate::pulls::new_pull::NewPullView;
+use crate::pulls::notes::Notes;
+use crate::pulls::review::Review;
+use crate::pulls::review_view::ReviewView;
 use crate::quit::{self, QuitView, TabId};
 use crate::rebase_view::{AmendHead, RebaseView, Toggled};
 use crate::recent::{RecentView, repo_name};
@@ -61,6 +66,7 @@ pub struct Host {
     pub tabs: WeakEntity<Tabs>,
     pub quit: Entity<QuitView>,
     pub recent: Entity<RecentView>,
+    pub pulls: Entity<Pulls>,
 }
 
 /// Why the repository asked for didn't open.
@@ -92,6 +98,10 @@ pub struct Workspace {
     pub blame: Entity<BlameView>,
     pub compare: Entity<CompareView>,
     pub conflict: Entity<ConflictView>,
+    #[cfg(test)]
+    pub review: Entity<Review>,
+    pub review_view: Entity<ReviewView>,
+    pub new_pull: Entity<NewPullView>,
     pub quit: Entity<QuitView>,
     pub jobs: Entity<JobsView>,
     /// The accounts with a token, once the Accounts page has asked.
@@ -178,6 +188,28 @@ impl Workspace {
         });
         let conflict =
             cx.new(|cx| ConflictView::new(operations.clone(), selection.clone(), window, cx));
+        let review = cx.new(|cx| {
+            let (operations, selection) = (operations.clone(), selection.clone());
+            Review::new(host.pulls.clone(), operations, selection, cx)
+        });
+        let notes = cx.new(|cx| Notes::new(review.clone(), cx));
+        diff.update(cx, |diff, cx| diff.set_notes(notes, cx));
+        let review_view = cx.new(|cx| {
+            let (operations, selection) = (operations.clone(), selection.clone());
+            ReviewView::new(
+                review.clone(),
+                diff.clone(),
+                operations,
+                selection,
+                window,
+                cx,
+            )
+        });
+        let new_pull = cx.new(|cx| {
+            let (operations, selection) = (operations.clone(), selection.clone());
+            let (pulls, diff) = (host.pulls.clone(), diff.clone());
+            NewPullView::new(pulls, diff, operations, selection, window, cx)
+        });
         quit.update(cx, |quit, _| {
             let (conflict, panel) = (conflict.downgrade(), commit_panel.downgrade());
             quit.save_first(host.tab, move |cx| {
@@ -188,7 +220,10 @@ impl Workspace {
         let tokens = cx.new(|_| None);
         let failure = cx.new(|cx| FailurePanel::new(jobs.clone(), cx));
         let log = cx.new(|cx| LogPanel::new(jobs.clone(), cx));
+        let [saved, removed] = accounts::tell_pulls(&jobs, &tokens, cx);
         let subscriptions = vec![
+            saved,
+            removed,
             cx.subscribe_in(
                 &refs,
                 window,
@@ -246,6 +281,7 @@ impl Workspace {
                 cx.notify();
             }),
             cx.observe_in(&selection, window, |workspace, _, window, cx| {
+                workspace.go_to_page(window, cx);
                 workspace.settle_focus(window, cx);
                 cx.notify();
             }),
@@ -307,6 +343,8 @@ impl Workspace {
                     blame: blame.clone(),
                     compare: compare.clone(),
                     conflict: conflict.clone(),
+                    review: review.clone(),
+                    new_pull: new_pull.clone(),
                 },
                 window,
                 cx,
@@ -341,6 +379,10 @@ impl Workspace {
             blame,
             compare,
             conflict,
+            #[cfg(test)]
+            review,
+            review_view,
+            new_pull,
             quit,
             jobs,
             tokens,
@@ -696,6 +738,17 @@ impl Workspace {
         }
     }
 
+    /// Goes to the page that makes a pull request of the current branch, or to the one it has.
+    pub fn create_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.allows(Needs::Branch, cx) {
+            return;
+        }
+        if let Some(branch) = self.repo.read(cx).branch() {
+            let branch = branch.to_owned();
+            self.operations.go_to_pull(&branch, window, cx);
+        }
+    }
+
     pub fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.allows(Needs::Repository, cx) {
             self.operations.stash(window, cx);
@@ -816,10 +869,58 @@ impl Workspace {
             .update(cx, |selection, cx| selection.go_forward(cx));
     }
 
+    /// The user went somewhere in this tab, which has the keyboard from now on, even if what had it
+    /// is gone already.
+    fn go_to_page(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.selection.read(cx).selected().is_page();
+        let covered = (self.host.tabs.upgrade()).is_none_or(|tabs| tabs.read(cx).has_page());
+        if page && self.active && !covered && !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     /// Gives the keyboard to the graph when nothing else has it, and takes it back while an open
     /// diff is in the graph's place: keys sent to an element that isn't drawn reach nothing.
     fn settle_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let graph = self.graph.focus_handle(cx);
+        let page = match self.selection.read(cx).selected() {
+            Selected::Pull(_) => Some(self.review_view.focus_handle(cx)),
+            Selected::NewPull(_) => Some(self.new_pull.focus_handle(cx)),
+            _ => None,
+        };
+        if let Some(page) = page {
+            // A file's history and its blame open over it as over the graph.
+            let over = match self.selection.read(cx).page() {
+                Some(Page::History(_)) => Some(self.history.focus_handle(cx)),
+                Some(Page::Blame(_)) => Some(self.blame.focus_handle(cx)),
+                None => None,
+            };
+            // What had the keyboard isn't drawn any more. The open file's diff is, in the page.
+            let on_diff = self.selection.read(cx).file().is_some()
+                && self.diff.focus_handle(cx).contains_focused(window, cx);
+            let reads = matches!(self.selection.read(cx).selected(), Selected::Pull(_))
+                && self.selection.read(cx).file().is_some();
+            let to = match (over, reads) {
+                (Some(over), _) => over,
+                (None, true) if !page.contains_focused(window, cx) => self.diff.focus_handle(cx),
+                _ => page,
+            };
+            // Only from what this tab drew: a panel that is about to be drawn has it already, and so
+            // has a page of the window, or another tab.
+            let has_it = self.focus.contains_focused(window, cx);
+            if self.has_repo() && has_it && !on_diff && !to.contains_focused(window, cx) {
+                window.focus(&to, cx);
+            }
+            return;
+        }
+        for page in [
+            self.review_view.focus_handle(cx),
+            self.new_pull.focus_handle(cx),
+        ] {
+            if page.contains_focused(window, cx) {
+                window.focus(&self.focus, cx);
+            }
+        }
         let middle = self.has_repo() && self.selection.read(cx).shows_graph();
         let plans = self.rebase.read(cx).is_open();
         let shows_graph = middle && !plans;
@@ -882,6 +983,16 @@ impl Workspace {
         let settings = Settings::get(cx);
         let (sidebar, details) = (settings.sidebar_width, settings.details_width);
         let selection = self.selection.read(cx);
+        let page = match selection.selected() {
+            // A file's history or blame opens over it as over the graph.
+            Selected::Pull(_) if selection.page().is_none() => {
+                Some(self.review_view.clone().into_any_element())
+            }
+            Selected::NewPull(_) if selection.page().is_none() => {
+                Some(self.new_pull.clone().into_any_element())
+            }
+            _ => None,
+        };
         let middle: AnyElement = if self.conflict.read(cx).is_open() {
             self.conflict.clone().into_any_element()
         } else if let Some(page) = selection.page() {
@@ -897,7 +1008,10 @@ impl Workspace {
         let right: AnyElement = match selection.selected() {
             Selected::WorkingTree => self.commit_panel.clone().into_any_element(),
             Selected::Commit(_) => self.details.clone().into_any_element(),
-            Selected::Comparison(_) => self.compare.clone().into_any_element(),
+            // A page has no panel beside it.
+            Selected::Comparison(_) | Selected::Pull(_) | Selected::NewPull(_) => {
+                self.compare.clone().into_any_element()
+            }
         };
         let panels = h_resizable("panels")
             .on_resize(|state, _, cx| {
@@ -925,10 +1039,13 @@ impl Workspace {
         // A plan has the graph's place, and the panels beside it too: a file, a blame or a
         // conflict opens over it as over the graph.
         let plans = self.rebase.read(cx).is_open()
+            && page.is_none()
             && self.selection.read(cx).shows_graph()
             && !self.conflict.read(cx).is_open();
         let main = if plans {
             self.rebase.clone().into_any_element()
+        } else if let Some(page) = page {
+            page
         } else {
             panels.into_any_element()
         };
@@ -989,7 +1106,7 @@ impl Render for Workspace {
             .map(|job| {
                 quit::waiting_strip(
                     "Waiting for git to finish before closing this tab…",
-                    &job,
+                    job.progress.clone().map(Into::into),
                     cx,
                 )
             });
@@ -1014,6 +1131,11 @@ impl Render for Workspace {
                         this.rebase
                             .update(cx, |rebase, cx| rebase.begin(window, cx));
                     }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &actions::CreatePullRequest, window, cx| {
+                    this.create_pull_request(window, cx);
                 }),
             )
             .on_action(cx.listener(|this, _: &actions::StashChanges, window, cx| {

@@ -110,14 +110,16 @@ pub fn tip(repo: &Path, name: &str) -> String {
         .to_owned()
 }
 
+/// The store [`tokens`] keeps them in.
+pub fn store(dir: &Path) -> cairn_auth::TokenStore {
+    file_keyring::store(dir.join("accounts"))
+}
+
 /// Tokens in files under `dir`, which git reaches through the test helper. Never the keyring.
 pub fn tokens(dir: &Path) -> Tokens {
     let index = dir.join("accounts");
     let program = env!("CARGO_BIN_EXE_cairn-repo-test-helper");
-    Tokens::new(
-        file_keyring::store(index.clone()),
-        Helper::new(program, index).unwrap(),
-    )
+    Tokens::new(store(dir), Helper::new(program, index).unwrap())
 }
 
 /// What a [`GitServer`] does with a pack once it has sent half of it.

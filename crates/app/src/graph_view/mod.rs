@@ -13,7 +13,7 @@ mod menu;
 mod rows;
 mod scroll;
 mod search;
-mod stone;
+pub(crate) mod stone;
 #[cfg(test)]
 mod tests;
 mod toolbar;
@@ -380,6 +380,7 @@ impl GraphView {
             Selected::WorkingTree => Some(0),
             Selected::Commit(commit) => self.graph.as_ref()?.layout.row_of(commit),
             Selected::Comparison(compare) => self.graph.as_ref()?.layout.row_of(&compare.to.id),
+            Selected::Pull(_) | Selected::NewPull(_) => None,
         }
     }
 
@@ -412,7 +413,7 @@ impl GraphView {
             return;
         };
         let (anchor, other) = match &self.selected {
-            Selected::WorkingTree => (None, None),
+            Selected::WorkingTree | Selected::Pull(_) | Selected::NewPull(_) => (None, None),
             Selected::Commit(commit) => (Some(commit.clone()), None),
             Selected::Comparison(Compare { from, to, .. }) => {
                 if self.anchor.as_ref() == Some(&from.id) {
@@ -507,6 +508,7 @@ impl GraphView {
             Selected::WorkingTree => self.scroll.reveal(0),
             Selected::Commit(commit) => self.reveal(&commit),
             Selected::Comparison(compare) => self.reveal(&compare.to.id),
+            Selected::Pull(_) | Selected::NewPull(_) => {}
         }
     }
 

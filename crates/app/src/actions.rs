@@ -51,6 +51,8 @@ actions!(
         PruneWorktrees,
         UpdateSubmodules,
         SyncSubmodules,
+        PullRequests,
+        CreatePullRequest,
         ContinueOperation,
         SkipStep,
         AbortOperation,
@@ -224,6 +226,8 @@ pub const COMMANDS: &[Command] = &[
     command!(Remote, Fetch, "Fetch", ["secondary-shift-f"], Repository, "download update sync"),
     command!(Remote, Pull, "Pull", ["secondary-shift-l"], Branch, "download merge rebase sync"),
     command!(Remote, Push, "Push", ["secondary-shift-u"], Branch, "upload publish sync"),
+    command!(Remote, PullRequests, "Pull requests", ["secondary-shift-r"], Nothing, "pr dashboard review inbox merge github azure devops forgejo"),
+    command!(Remote, CreatePullRequest, "Create pull request…", ["secondary-shift-e"], Branch, "pr open new github azure devops forgejo"),
     command!(Remote, UpdateSubmodules, "Update submodules…", [], Submodules, "init clone checkout"),
     command!(Remote, SyncSubmodules, "Sync submodule URLs", [], Submodules, "gitmodules remote"),
 ];

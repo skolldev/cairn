@@ -121,6 +121,40 @@ One of the two versions a conflict is between. The user knows it by its branch o
 **Resolution**:
 What the user puts in a Conflict's place: lines of one Side or both, the lines from before, or text of their own.
 
+**Forge**:
+The server a remote is on that keeps pull requests: GitHub, Azure DevOps, or Forgejo and Gitea. Cairn reads from it what people say of a change, and from git what the change is.
+_Avoid_: Provider, host, platform
+
+**Pull request**:
+A branch somebody wants in another, on a Forge.
+_Avoid_: PR in what the user reads, merge request
+
+**Turn**:
+Who has to do something before a pull request can go on: the user, or somebody else. The dashboard is sorted by it.
+_Avoid_: Status, inbox
+
+**Stones**:
+The four things a pull request needs before it goes in: it merges, its checks pass, its threads are resolved, it is approved. Each is placed, waited for, or off. With all four placed it is whole, and ready.
+_Avoid_: Score, health
+
+**Review**:
+What the user says to a pull request at once: a Verdict, a few words, and every Draft. Until it is sent, no Forge knows of it.
+
+**Verdict**:
+What a reviewer decides: approved, changes asked for, or only a comment. Azure DevOps has two more.
+_Avoid_: Vote
+
+**Thread**:
+Comments that answer each other on one place of a change. It is open until somebody resolves it.
+_Avoid_: Discussion, conversation
+
+**Draft**:
+A comment on the change that the user hasn't sent. Cairn keeps it through a restart.
+_Avoid_: Pending comment
+
+**Viewed**:
+A file the user has marked as read in a review. It holds for that content only: once a push changes the file, it isn't viewed any more.
+
 **Budget**:
 The performance one interaction must reach for a phase gate to pass. A Budget is set from measurements, and a Budget with no measurement behind it is unproven and gates nothing until a phase measures it.
 _Avoid_: Target

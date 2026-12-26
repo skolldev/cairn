@@ -2,6 +2,7 @@
 
 mod clone;
 mod links;
+mod pull_request;
 mod push;
 mod submodules;
 
@@ -15,6 +16,7 @@ use crate::{JobState, Tokens};
 
 pub(crate) use clone::{clone, existing_parent, init};
 pub(crate) use links::remote_links;
+pub(crate) use pull_request::fetch_pull;
 pub use push::PushRejection;
 pub(crate) use push::{push, rejection};
 pub(crate) use submodules::update_submodules;

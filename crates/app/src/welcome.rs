@@ -117,6 +117,7 @@ pub fn page(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let list = workspace.recent.update(cx, |recent, cx| {
         recent.list(Place::Empty, cx).into_any_element()
     });
+    let remembers = !workspace.recent.read(cx).entries().is_empty();
     let way = |icon: IconName, action: Box<dyn gpui::Action>| {
         let command = Command::of(action.as_ref()).expect("a listed command");
         let title = command.title;
@@ -182,6 +183,10 @@ pub fn page(workspace: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
                             Box::new(actions::CloneRepository),
                         ))
                         .child(way(IconName::FolderPlus, Box::new(actions::NewRepository)))
+                        // Those of the recent repositories, so not before there are any.
+                        .children(remembers.then(|| {
+                            way(IconName::GitPullRequest, Box::new(actions::PullRequests))
+                        }))
                         .child(
                             div()
                                 .px(px(10.))

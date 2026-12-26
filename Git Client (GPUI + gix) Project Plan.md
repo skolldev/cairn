@@ -2,7 +2,7 @@
 
 Nov 5, 2026 · @Alexander May
 
-> **Status, 23 December 2026.** Phases 1 to 5 are built, and so are the interactive rebase editor, undo, repository tabs, the command palette, the conflict editor, blame, file history, worktrees and submodules from the later phases. The gates are still open: they need two weeks of daily use, both OSes, real GitHub and Azure DevOps remotes, and Budget runs on idle machines. Where the code went another way than this plan, an ADR says why: diffs are git's own output (0010), commit metadata is read for visible rows (0011), the graph always starts with the working tree (0012), there is no cache (0013), highlighting has readers of its own (0014), and conflicts are resolved in Cairn (0015).
+> **Status, 23 December 2026.** Phases 1 to 5 are built, and so are the interactive rebase editor, undo, repository tabs, the command palette, the conflict editor, blame, file history, worktrees, submodules and pull requests from the later phases. The gates are still open: they need two weeks of daily use, both OSes, real GitHub and Azure DevOps remotes, and Budget runs on idle machines. Where the code went another way than this plan, an ADR says why: diffs are git's own output (0010), commit metadata is read for visible rows (0011), the graph always starts with the working tree (0012), there is no cache (0013), highlighting has readers of its own (0014), conflicts are resolved in Cairn (0015), and pull requests, once out of scope, are read, reviewed and merged in it (0017).
 
 ## Goals and non-goals
 
@@ -218,7 +218,7 @@ Nothing below starts until the MVP gate is met. Order them by what you miss most
 | --- | --- | --- |
 | 6: Workflow | Drag-and-drop branch onto branch for merge/rebase, interactive rebase editor, undo/redo, repo tabs, command palette | The interactive rebase editor sets `GIT_SEQUENCE_EDITOR` to the app, which edits the todo list in a UI. Undo is reflog-based |
 | 7: Conflicts | Built-in 3-way merge editor | The biggest single feature after the graph. Until then, the external mergetool covers it |
-| 8: Providers | PR list and create, CI status on commits, avatars for GitHub and Azure DevOps. GitHub OAuth device flow replaces PATs | Brings in the first HTTP client (`ureq` or `reqwest`) |
+| 8: Providers | CI status on commits. GitHub OAuth device flow replaces PATs | Pull requests are built ([ADR 0017](docs/adr/0017-pull-requests-come-from-the-forge-and-their-files-from-git.md)) and brought the first HTTP client, `ureq`. No pictures of people: they would be asked of a server |
 | 9: Power tools | Blame, file history, worktrees, submodules, LFS status, signing setup, sparse checkout, multi-repo workspaces | Pick à la carte |
 | Never | AI commit messages, AI anything, telemetry, accounts | The reason this project exists |
 

@@ -45,9 +45,15 @@ The one authored moment. When the user commits, the new commit's stone comes to 
 
 The mark, the four stones, appears where there is nothing else to show: on the welcome page, where they stack up once in a launch and within 700 ms, and small and still where a list is empty for a good reason.
 
+### The cairn of a pull request
+
+A pull request stands on four stones, from the lowest: it merges, its checks pass, its threads are resolved, it is approved. A stone in place is solid, one that is waited for is an outline, and one with something wrong is red and has slipped out of line, so that it tells without its colour. Only a whole cairn is stone blue, because it is the one to act on. It looks the same in a list and in a review, the words are never further than the pointer, and it isn't used for anything else.
+
+Merging a pull request is the second time a stone lands: the user's own deed again, once, in `PLACE`.
+
 ## Words
 
-Plain, short, and git's own terms where it has them. A button names what it does. An empty list says why it is empty, and what to do if there is something to do. No exclamation marks, no jokes about lost work.
+Plain, short, and git's own terms where it has them. A button names what it does. An empty list says why it is empty, and what to do if there is something to do. A list of pull requests says whose turn it is and why, in words, rather than show a row of badges. No exclamation marks, no jokes about lost work.
 
 ## Never
 

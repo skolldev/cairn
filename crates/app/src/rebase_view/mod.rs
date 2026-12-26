@@ -226,7 +226,7 @@ impl RebaseView {
         }
         let from = match self.selection.read(cx).selected() {
             Selected::Commit(commit) => RebaseFrom::Commit(commit.clone()),
-            Selected::WorkingTree | Selected::Comparison(_) => RebaseFrom::Unpushed,
+            _ => RebaseFrom::Unpushed,
         };
         self.operations.clone().plan_rebase(from, window, cx);
     }

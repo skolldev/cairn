@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use cairn_forge::PullId;
 use cairn_repo::{
     Intent, JobId, JobKind, JobSnapshot, JobState, LocalWrite, PullMode, PushRejection, PushRequest,
 };
@@ -11,7 +12,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::notification::Notification;
 use gpui_component::{Sizable as _, WindowExt as _, h_flex};
 
-use super::{Operations, count};
+use super::{Operations, Way, count};
 
 type Then = Box<dyn FnOnce(&Operations, &mut Window, &mut App)>;
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -268,6 +269,7 @@ impl Operations {
     /// A branch is on a remote for the first time: most often a pull request is next.
     pub(super) fn offer_pull_request(
         &self,
+        local: &str,
         remote: &str,
         branch: &str,
         window: &mut Window,
@@ -276,17 +278,37 @@ impl Operations {
         if self.repo.read(cx).is_default_branch(remote, branch) {
             return;
         }
-        let Some(web) = self.web(Some(remote), cx) else {
-            return;
+        let this = self.clone();
+        let offer = match self.pull_way(local, Some((remote, branch)), cx) {
+            Some(Way::Show(pull)) => self.show_button(pull),
+            Some(Way::Create) => {
+                let local = local.to_owned();
+                offer_button("Create pull request", false, move |_, cx| {
+                    this.new_pull(local.clone(), cx);
+                })
+            }
+            Some(Way::OnTheWeb {
+                url: Some(url),
+                called,
+            }) => offer_button(format!("Create {called}"), false, move |_, cx| {
+                cx.open_url(&url);
+            }),
+            _ => return,
         };
-        let url = web.new_pull_request(branch);
-        let label = match web.pull_request() {
-            "merge request" => "Create merge request",
-            _ => "Create pull request",
-        };
-        let create = offer_button(label, false, move |_, cx| cx.open_url(&url));
         let note = Notification::success(format!("{branch} is on {remote} now."));
-        show(note, [create], window, cx);
+        show(note, [offer], window, cx);
+    }
+
+    /// A pull request was made while the user was elsewhere.
+    pub fn offer_to_show(&self, pull: PullId, window: &mut Window, cx: &mut App) {
+        let note = Notification::success(format!("Pull request #{} is open.", pull.number));
+        show(note, [self.show_button(pull)], window, cx);
+    }
+
+    fn show_button(&self, pull: PullId) -> Offer {
+        let this = self.clone();
+        let label = format!("Show pull request #{}", pull.number);
+        offer_button(label, false, move |_, cx| this.show_pull(pull.clone(), cx))
     }
 
     fn offer(
@@ -323,18 +345,18 @@ fn show(
 /// A button in a notification, which it closes.
 #[derive(Clone, IntoElement)]
 struct Offer {
-    label: &'static str,
+    label: SharedString,
     primary: bool,
     act: Act,
 }
 
 fn offer_button(
-    label: &'static str,
+    label: impl Into<SharedString>,
     primary: bool,
     act: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Offer {
     Offer {
-        label,
+        label: label.into(),
         primary,
         act: Rc::new(act),
     }
@@ -343,8 +365,9 @@ fn offer_button(
 impl RenderOnce for Offer {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let label = self.label;
-        Button::new(label)
-            .debug_selector(move || format!("offer:{label}"))
+        let selector = format!("offer:{label}");
+        Button::new(label.clone())
+            .debug_selector(move || selector)
             .label(label)
             .small()
             .when(self.primary, |button| button.primary())

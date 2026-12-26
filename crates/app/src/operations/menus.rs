@@ -7,7 +7,7 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{Icon, Sizable as _, h_flex};
 
 use super::web::{Web, public_url};
-use super::{Operations, command, count};
+use super::{Operations, Way, command, count};
 use crate::actions;
 use crate::icons::IconName;
 use crate::reach;
@@ -419,7 +419,7 @@ impl Operations {
             .separator();
         let menu = self.compare_ref(menu, entry, cx);
         let menu = self.in_graph(menu, &entry.name, cx).separator();
-        let menu = self.on_the_web(menu, there, cx);
+        let menu = self.on_the_web(menu, &name, there, cx);
         copy(menu, "Copy name", name)
     }
 
@@ -450,7 +450,17 @@ impl Operations {
             .separator();
         let menu = self.compare_ref(menu, entry, cx);
         let menu = self.in_graph(menu, &full, cx).separator();
-        let menu = self.on_the_web(menu, there, cx);
+        // The local branch that tracks it, whose pull request would be the same one.
+        let locals = repo.refs().map_or(&[][..], |refs| &refs.local).iter();
+        let mut tracking = locals.filter(|local| {
+            let upstream = local.upstream.as_ref();
+            upstream.is_some_and(|upstream| upstream.name == full)
+        });
+        let on_it = there.as_ref().map(|(_, branch)| branch.clone());
+        let branch = (tracking.next().map(|local| local.name.short().to_owned()))
+            .or(on_it)
+            .unwrap_or_default();
+        let menu = self.on_the_web(menu, &branch, there, cx);
         copy(menu, "Copy name", short)
     }
 
@@ -544,21 +554,49 @@ impl Operations {
         )
     }
 
-    fn on_the_web(&self, menu: PopupMenu, there: Option<(String, String)>, cx: &App) -> PopupMenu {
-        let Some(web) = self.web(there.as_ref().map(|(remote, _)| remote.as_str()), cx) else {
-            return menu;
+    /// The pull request of a branch, in Cairn where it can, and the branch's own page.
+    fn on_the_web(
+        &self,
+        menu: PopupMenu,
+        branch: &str,
+        there: Option<(String, String)>,
+        cx: &App,
+    ) -> PopupMenu {
+        let on = (there.as_ref()).map(|(remote, name)| (remote.as_str(), name.as_str()));
+        let menu = match self.pull_way(branch, on, cx) {
+            Some(Way::Show(pull)) => {
+                let label = format!("Show pull request #{}", pull.number);
+                item(IconName::GitPullRequest, label).run(
+                    menu,
+                    self.does(move |this, _, cx| this.show_pull(pull.clone(), cx)),
+                )
+            }
+            Some(Way::Create) => {
+                let branch = branch.to_owned();
+                item(IconName::GitPullRequestCreateArrow, "Create pull request…").run(
+                    menu,
+                    self.does(move |this, _, cx| this.new_pull(branch.clone(), cx)),
+                )
+            }
+            Some(Way::OnTheWeb { url, called }) => {
+                let create = format!("Create {called}…");
+                let first = url.is_none().then_some("Push it first");
+                item(IconName::GitPullRequestCreateArrow, create)
+                    .unless(first)
+                    .run(menu, move |_, cx| {
+                        if let Some(url) = &url {
+                            cx.open_url(url);
+                        }
+                    })
+            }
+            None => menu,
         };
-        let site = web.site();
-        let create = format!("Create {}…", web.pull_request());
-        let Some((_, branch)) = there else {
-            return item(IconName::GitPullRequestCreateArrow, create)
-                .unless(Some("Push it first"))
-                .run(menu, |_, _| {});
-        };
-        let url = web.new_pull_request(&branch);
-        let menu = item(IconName::GitPullRequestCreateArrow, create)
-            .run(menu, move |_, cx| cx.open_url(&url));
-        open(menu, format!("Open on {site}"), web.branch(&branch))
+        match (self.web(on.map(|(remote, _)| remote), cx), on) {
+            (Some(web), Some((_, name))) => {
+                open(menu, format!("Open on {}", web.site()), web.branch(name))
+            }
+            _ => menu,
+        }
     }
 
     /// Whether the graph shows only this ref.

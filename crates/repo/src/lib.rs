@@ -15,6 +15,7 @@ mod credentials;
 mod diff;
 mod fallback;
 mod file_history;
+mod forge;
 mod graph;
 mod head_moves;
 mod intent;
@@ -24,6 +25,7 @@ mod local_write;
 mod narrow;
 mod network;
 mod outbox;
+mod outgoing;
 mod queries;
 mod reads;
 mod rebase;
@@ -63,10 +65,11 @@ pub use conflict::{
     Conflict, ConflictAnswer, ConflictKind, ConflictSeen, SideName, SideRole, Stage, Whole,
 };
 pub use file_history::{FileCommit, FileHistory, LineCount};
+pub use forge::{SignIn, branch_in, remotes_in, sign_in, sign_in_within};
 pub use head_moves::{HeadAction, HeadMove};
 pub use intent::{
     BlameRequest, Comparison, DiffRequest, DiffSource, FileHistoryRequest, GraphOptions, Intent,
-    SearchQuery, Seen, SwitchTarget,
+    PullFetch, SearchQuery, Seen, SwitchTarget,
 };
 pub use local_write::{
     CommitRequest, IgnoreFile, IgnoreRule, LocalWrite, MergeMode, MovedRef, PatchTarget, PullMode,
@@ -74,6 +77,7 @@ pub use local_write::{
     ResolveConflict, Side, StashRef, WorktreeHead,
 };
 pub use network::PushRejection;
+pub use outgoing::{Outgoing, OutgoingCommit, first_text, outgoing};
 pub use rebase::{RebaseCommit, RebaseFrom, RebaseRange};
 pub use service::RepoService;
 pub use snapshot::{

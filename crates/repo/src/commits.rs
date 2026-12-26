@@ -71,6 +71,17 @@ pub(crate) fn changed_files(
     args: &[&str],
     ids: &[&Oid],
 ) -> Result<Vec<CommitFile>, String> {
+    Ok(changed_versions(path, stop, args, ids)?.0)
+}
+
+/// The same, and in the same order the blob each file is at on the newer side. All zeroes for a
+/// deleted file, and the commit for a submodule.
+pub(crate) fn changed_versions(
+    path: &Path,
+    stop: &Stop,
+    args: &[&str],
+    ids: &[&Oid],
+) -> Result<(Vec<CommitFile>, Vec<Oid>), String> {
     let list = [
         "diff-tree",
         "-r",
@@ -112,15 +123,15 @@ pub(crate) fn changed_files(
             .map(|(added, removed)| LineStats { added, removed });
         stats.insert(RepoPath::new(name), lines);
     }
-    let mut files: Vec<CommitFile> = changes
+    let mut files: Vec<(CommitFile, Oid)> = changes
         .into_iter()
-        .map(|change| CommitFile {
-            lines: stats.get(&change.path).copied().flatten(),
-            change,
+        .map(|(change, version)| {
+            let lines = stats.get(&change.path).copied().flatten();
+            (CommitFile { change, lines }, version)
         })
         .collect();
-    files.sort_by(|a, b| a.change.path.cmp(&b.change.path));
-    Ok(files)
+    files.sort_by(|(a, _), (b, _)| a.change.path.cmp(&b.change.path));
+    Ok(files.into_iter().unzip())
 }
 
 /// Searches the commits of `layout`, handing `publish` the hits so far now and then. The last

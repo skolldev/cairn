@@ -84,6 +84,7 @@ impl FileText {
             context: 0,
             asked: 0,
             revealed: Vec::new(),
+            noted: Vec::new(),
         };
         let rows = (0..count).map(|line| Row::Line(At { hunk: 0, line }));
         Self(Document::of_file(

@@ -18,6 +18,7 @@ use super::staging::{Act, Staging, Target, count};
 use super::{CONTEXTS, DiffView, WHOLE_FILE};
 use crate::actions::{BlameFile, CloseFile, FileHistory, ToggleDiffLayout, ToggleWhitespace};
 use crate::motion;
+use crate::selection::Selected;
 use crate::settings::DiffLayout;
 use crate::theme::{ActivePalette, Palette};
 
@@ -52,7 +53,7 @@ impl DiffView {
             .children(
                 self.open
                     .as_ref()
-                    .map(|open| self.title(open, diff, &palette)),
+                    .map(|open| self.title(open, diff, self.is_of_pull(cx), &palette)),
             )
             .child(self.tools(cx))
     }
@@ -77,8 +78,28 @@ impl DiffView {
         self.selection.read(cx).history().is_some()
     }
 
+    /// Whether it is a file of a pull request, and the one on disk isn't at the pull request's head:
+    /// opening it in an editor would show something else.
+    pub(super) fn is_off_disk(&self, cx: &gpui::App) -> bool {
+        let head = match self.open.as_ref().map(|open| &open.source) {
+            Some(DiffSource::Between { to, .. }) if self.is_of_pull(cx) => to,
+            _ => return false,
+        };
+        self.operations.repo().read(cx).head() != Some(head)
+    }
+
+    fn is_of_pull(&self, cx: &gpui::App) -> bool {
+        matches!(self.selection.read(cx).selected(), Selected::Pull(_))
+    }
+
     /// The file, what happened to it, and what is compared.
-    fn title(&self, open: &DiffRequest, diff: Option<&FileDiff>, palette: &Palette) -> AnyElement {
+    fn title(
+        &self,
+        open: &DiffRequest,
+        diff: Option<&FileDiff>,
+        of_pull: bool,
+        palette: &Palette,
+    ) -> AnyElement {
         let path = open.path.to_string();
         let (directory, name) = match path.rfind('/') {
             Some(slash) => path.split_at(slash + 1),
@@ -153,7 +174,10 @@ impl DiffView {
                     .children(count("+", added, palette.added))
                     .children(count("\u{2212}", removed, palette.removed))
             }))
-            .child(quiet(compared(&open.source)).text_size(px(12.)))
+            // The page around it says which commits a review is of.
+            .when(!of_pull, |title| {
+                title.child(quiet(compared(&open.source)).text_size(px(12.)))
+            })
             .children(mode.map(|mode| quiet(mode).text_size(px(12.))))
             .into_any_element()
     }
@@ -251,10 +275,13 @@ impl DiffView {
                         move |_, window, cx| focus.dispatch_action(&BlameFile, window, cx)
                     }),
             )
-            .child(
-                tool("diff-edit", IconName::SquarePen, &keys::OpenInEditor)
-                    .on_click(cx.listener(|view, _, window, cx| view.open_in_editor(window, cx))),
-            )
+            .when(!self.is_off_disk(cx), |tools| {
+                tools.child(
+                    tool("diff-edit", IconName::SquarePen, &keys::OpenInEditor).on_click(
+                        cx.listener(|view, _, window, cx| view.open_in_editor(window, cx)),
+                    ),
+                )
+            })
             // The history around it has one of its own.
             .when(!self.in_history(cx), |tools| {
                 tools.child(
@@ -433,7 +460,7 @@ impl DiffView {
     }
 
     /// The menu of a right click.
-    pub(super) fn menu(&self, menu: PopupMenu) -> PopupMenu {
+    pub(super) fn menu(&self, menu: PopupMenu, cx: &gpui::App) -> PopupMenu {
         let mut menu = menu
             .action_context(self.focus.clone())
             .menu("Copy", Box::new(keys::CopySelection));
@@ -451,12 +478,17 @@ impl DiffView {
                 menu = menu.menu_with_enable(label, act.action(), staging.is_ok());
             }
         }
+        if self.in_review() {
+            menu = menu.separator().menu("Comment", Box::new(keys::Comment));
+        }
         let tracked = self.is_tracked();
         menu.separator()
             .menu_with_enable("File history", Box::new(FileHistory), tracked)
             .menu_with_enable("Blame", Box::new(BlameFile), self.can_be_blamed())
-            .separator()
-            .menu("Open in editor", Box::new(keys::OpenInEditor))
+            .when(!self.is_off_disk(cx), |menu| {
+                let edit = Box::new(keys::OpenInEditor);
+                menu.separator().menu("Open in editor", edit)
+            })
     }
 
     /// What could be done to the diff, whether or not it can be now.

@@ -3,7 +3,7 @@
 use std::iter::Peekable;
 use std::path::Path;
 
-use cairn_core::{ChangeKind, FileChange, RepoPath};
+use cairn_core::{ChangeKind, FileChange, Oid, RepoPath};
 use cairn_write::{Git, Invocation, JobClass, Output, RunError, Stop};
 
 /// HEAD vs index: `git diff-index --cached`, with renames found as `git status` finds them.
@@ -281,6 +281,7 @@ struct Raw {
     src_mode: String,
     dst_mode: String,
     src_oid: String,
+    dst_oid: String,
     status: u8,
     score: u8,
     /// The source of a rename.
@@ -309,13 +310,17 @@ impl Raw {
 }
 
 /// Takes the changes at the front of a `-z --raw` output, up to a record that isn't one, such as
-/// the first of `--numstat`.
+/// the first of `--numstat`. Each has the id of what is there after it beside it: a blob, a
+/// submodule's commit, or all zeroes for a deleted file.
 pub(crate) fn parse_raw<'a>(
     records: &mut Peekable<impl Iterator<Item = &'a [u8]>>,
-) -> Result<Vec<FileChange>, String> {
+) -> Result<Vec<(FileChange, Oid)>, String> {
     Ok(raw_records(records)?
         .into_iter()
-        .map(Raw::into_change)
+        .map(|raw| {
+            let id = Oid::from_hex(raw.dst_oid.as_str());
+            (raw.into_change(), id)
+        })
         .collect())
 }
 
@@ -347,7 +352,7 @@ fn raw_records<'a>(
                 .map_err(|_| malformed(header))?
                 .split(' ')
                 .collect();
-        let [src_mode, dst_mode, src_oid, _dst_oid, status] = fields[..] else {
+        let [src_mode, dst_mode, src_oid, dst_oid, status] = fields[..] else {
             return Err(malformed(header));
         };
         let (&letter, score) = status
@@ -379,6 +384,7 @@ fn raw_records<'a>(
             src_mode: src_mode.to_owned(),
             dst_mode: dst_mode.to_owned(),
             src_oid: src_oid.to_owned(),
+            dst_oid: dst_oid.to_owned(),
             status: letter,
             score,
             from,

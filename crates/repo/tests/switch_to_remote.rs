@@ -162,3 +162,33 @@ fn a_local_branch_of_that_name_tracking_nothing_fails_with_gits_error_and_head_s
         "{error}"
     );
 }
+
+/// The review of a pull request asks for the branch its forge names, and a remote can have branches
+/// git itself wouldn't make.
+#[test]
+fn a_name_that_is_an_option_or_leads_out_of_the_remotes_folder_switches_to_nothing() {
+    let (_dir, repo, start) = repo_with_remote_branch();
+    git(&repo, &["branch", "other", "HEAD~1"]);
+    git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/--orphan", "HEAD~1"],
+    );
+    let branches = local_branches(&repo);
+    let harness = Harness::start();
+    open(&harness, &repo);
+    for name in ["--orphan", "../../heads/other", "feature/x..other", "-"] {
+        let remote = RefName::new(format!("refs/remotes/origin/{name}"));
+        harness.service.send(Intent::SwitchToRemote(remote));
+        let job = wait_for_done(&harness);
+        assert!(
+            matches!(job.state, JobState::Done(Err(_))),
+            "{name}: {job:?}"
+        );
+        assert_eq!(
+            current_branch(&repo),
+            format!("refs/heads/{start}"),
+            "{name}"
+        );
+    }
+    assert_eq!(local_branches(&repo), branches);
+}

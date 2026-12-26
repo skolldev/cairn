@@ -120,10 +120,13 @@ impl Operations {
             .check(check)
             .open(&self.repo, window, cx, move |answers, _, _| {
                 let push = make(answers);
-                if let PushRequest::Branch { remote, to, .. } = &push {
-                    let (remote, to) = (remote.clone(), to.clone());
+                if let PushRequest::Branch {
+                    branch, remote, to, ..
+                } = &push
+                {
+                    let (branch, remote, to) = (branch.clone(), remote.clone(), to.clone());
                     this.after(JobKind::Push(push.clone()), move |this, window, cx| {
-                        this.offer_pull_request(&remote, &to, window, cx);
+                        this.offer_pull_request(&branch, &remote, &to, window, cx);
                     });
                 }
                 this.push_now(push);

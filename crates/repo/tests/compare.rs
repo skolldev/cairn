@@ -280,3 +280,72 @@ fn opening_another_repository_forgets_the_comparison() {
     let slots: Vec<String> = rechecked.map(|job| job["slot"].clone()).collect();
     assert_eq!(slots, ["commit"]);
 }
+
+/// The blob of each file is what says that a file was viewed as it is, so it has to be git's own.
+#[test]
+fn each_file_has_the_version_it_is_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    git(dir.path(), &["init", "--quiet", repo.to_str().unwrap()]);
+    let text = |lines: &str| format!("inline {{}}\ndata {}\n{lines}\n", lines.len());
+    let file = |path: &str, lines: &str| format!("M 100644 {}", text(lines).replace("{}", path));
+    let submodule = |id: &str| format!("M 160000 {} library\n", id.repeat(40));
+    let first = [
+        file("\"to move\"", "one\ntwo\nthree\nfour\n"),
+        file("gone", "gone\n"),
+        file("\"caf\\351 x\"", "one\n"),
+        file("mode", "same\n"),
+        file("same", "same\n"),
+        submodule("1"),
+    ];
+    let same_blob = "M 100755 inline mode\ndata 5\nsame\n\n".to_owned();
+    let second = [
+        "R \"to move\" \"moved to here\"\n".to_owned(),
+        "D gone\n".to_owned(),
+        file("\"caf\\351 x\"", "two\n"),
+        file("a", "new\n"),
+        same_blob,
+        submodule("2"),
+    ];
+    let commits = common::import(&repo, &[&first.concat(), &second.concat()]);
+    // git shortens ids for people, and `--raw` is for them too.
+    git(&repo, &["config", "core.abbrev", "7"]);
+    let harness = Harness::start();
+    open(&harness, &repo);
+
+    let compared = compare(
+        &harness,
+        &Comparison {
+            from: commits[0].clone(),
+            to: commits[1].clone(),
+            merge_base: false,
+        },
+    )
+    .unwrap();
+
+    let listed: Vec<_> = (compared.files.iter().zip(&compared.versions))
+        .map(|(file, version)| (common::render(&file.change), version.as_str().to_owned()))
+        .collect();
+    let tree = common::git_read(&repo, &["ls-tree", "-r", "-z", commits[1].as_str()]);
+    let in_tree = |path: &[u8]| {
+        let mut entries = tree.split(|&b| b == 0);
+        let entry = entries.find(|entry| entry.ends_with(&[b"\t", path].concat()));
+        let entry = String::from_utf8_lossy(entry.unwrap()).into_owned();
+        entry.split([' ', '\t']).nth(2).unwrap().to_owned()
+    };
+    let at = |file: &str, path: &[u8]| (file.to_owned(), in_tree(path));
+    assert_eq!(compared.versions.len(), compared.files.len());
+    // Seen red: with the ids of the older side.
+    assert_eq!(
+        listed,
+        [
+            at("A a", b"a"),
+            at(&listed[1].0, b"caf\xe9 x"),
+            ("D gone".to_owned(), "0".repeat(40)),
+            ("M library".to_owned(), "2".repeat(40)),
+            at("M mode", b"mode"),
+            at("R100 moved to here <- to move", b"moved to here"),
+        ]
+    );
+    assert_eq!(compared.files[1].change.path, RepoPath::new(*b"caf\xe9 x"));
+}

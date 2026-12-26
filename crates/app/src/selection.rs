@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cairn_forge::PullId;
 use cairn_repo::{
     BlameRequest, Comparison, DiffRequest, DiffSource, FileHistoryRequest, Intent, Oid, RefName,
     RepoPath, RepoService,
@@ -34,6 +35,17 @@ pub enum Selected {
     Commit(Oid),
     /// What differs between two commits.
     Comparison(Compare),
+    /// A pull request, whose review takes the place of all three panels.
+    Pull(PullId),
+    /// A pull request that isn't there yet, from this local branch, by its short name.
+    NewPull(String),
+}
+
+impl Selected {
+    /// Whether it takes the whole tab, graph and all.
+    pub fn is_page(&self) -> bool {
+        matches!(self, Selected::Pull(_) | Selected::NewPull(_))
+    }
 }
 
 /// Two commits to compare, and what the user knows them by.
@@ -114,7 +126,11 @@ struct Place {
 
 impl Place {
     fn is_like(&self, other: &Place) -> bool {
-        let comparing = |place: &Place| matches!(place.selected, Selected::Comparison(_));
+        let comparing = |place: &Place| match &place.selected {
+            Selected::Comparison(_) => (true, None),
+            page if page.is_page() => (false, Some(page.clone())),
+            _ => (false, None),
+        };
         let subject = |place: &Place| match &place.page {
             Some(Page::History(request)) => (Some(request.clone()), None),
             Some(Page::Blame(blame)) => (None, Some(blame.request.clone())),
@@ -429,6 +445,10 @@ impl Selection {
     /// Closes what is open, and goes back to where the user opened it.
     pub fn close_file(&mut self, cx: &mut Context<Self>) {
         if self.shows_graph() {
+            // Out of a pull request, to the graph.
+            if self.place.selected.is_page() {
+                self.select(Selected::WorkingTree, cx);
+            }
             return;
         }
         let place = match &self.place.under {
@@ -443,7 +463,9 @@ impl Selection {
 
     /// Gives the middle of the window back to the graph, from however deep.
     pub fn show_graph(&mut self, cx: &mut Context<Self>) {
-        if !self.shows_graph() {
+        if self.place.selected.is_page() {
+            self.select(Selected::WorkingTree, cx);
+        } else if !self.shows_graph() {
             let selected = self.place.selected.clone();
             self.go(
                 Place {
