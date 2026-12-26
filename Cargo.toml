@@ -51,7 +51,7 @@ jiff = "0.2.39"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 libc = "0.2.191"
 windows-sys = "0.61.2"
-notify = "8.2.1"
+notify = "9.0.1"
 # Pure-Rust regex engine: no oniguruma C dependency. None of its own syntaxes, because two-face's
 # set holds them all.
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
